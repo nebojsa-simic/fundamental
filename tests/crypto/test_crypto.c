@@ -39,6 +39,198 @@ static void fill(uint8_t *p, unsigned n, uint8_t v)
 		p[i] = v;
 }
 
+static uint8_t hex_nibble(char c)
+{
+	if (c >= '0' && c <= '9')
+		return (uint8_t)(c - '0');
+	if (c >= 'a' && c <= 'f')
+		return (uint8_t)(c - 'a' + 10);
+	return (uint8_t)(c - 'A' + 10);
+}
+
+static void hex_decode(const char *hex, uint8_t *out, size_t out_len)
+{
+	size_t i;
+	for (i = 0; i < out_len; i++)
+		out[i] = (uint8_t)((hex_nibble(hex[2 * i]) << 4) |
+						   hex_nibble(hex[2 * i + 1]));
+}
+
+static void test_rsa_verify(void)
+{
+	static const char modulus_hex[] =
+		"94a98e650baed09d2fb873a034535afd1dad15a544162ad139c3512b118297e0"
+		"72587cb8304b1c39cb071a8a19d264fcb5148e17789bdbe356348e5861cdb55d"
+		"7b447985248ce3afd1c47841bfe8238161a37781a325cc9311a946cbd6953f37"
+		"4f56ac71470a00ec22acee0f33ce4ff4e2a7593f0b6523cbce090faa57f882b9"
+		"24747fd27c4158ed95300e811303946c7dba2f4fd9200a8cd8a749734c859d80"
+		"218ee9318c317c1eced455f790586345de8c8dd1cff6661daf33ea348be08c9e"
+		"5b9c28475d1dee732bbb8ba7debab15f68cde01287a1ad917aac6d8d17a5aeaf"
+		"a723710e928dd49d1e21971aac7c437e7d4f3cdf21959e83538db051603360c3";
+	static const char sig_hex[] =
+		"79eadfd615eb36ed444fb38d5caede9ca649ba1c1c643ec5cf642a96160db82f"
+		"e2a53a10a74a62649e98fa4bfee448ec823ceaf425f35aeeb46726fc89ccddb0"
+		"2b0fb8ebb47b16940f1a4dbaf634b9fccc11d1c0544c70b22845b0ef133113ae"
+		"af2eafc863acfc2c4953fec40a146bd2afa792f00fcd6f320842bc39a13ffedd"
+		"fc326aac092867a726941aafcbe5c316cd60b38097084666e577be7238d0b336"
+		"3767f528255416eb464474e38614a495faaf6314657e69d654b2648e5b9d723d"
+		"33bba47fe907b3c642317e4b1c0ade19e52d26aff63c21165a35299fddcde8be"
+		"4dbe9dc8f18fd590e14a80f857381bd777fa00059e34e98976f68d47386159c2";
+	static const uint8_t hash[32] = {
+		0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40,
+		0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
+		0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad
+	};
+	static const uint8_t signed_hash[32] = {
+		0x55, 0x2b, 0xab, 0x68, 0x64, 0xc7, 0xa7, 0xb6, 0x9a, 0x50, 0x2e,
+		0xd1, 0x85, 0x4b, 0x92, 0x45, 0xc0, 0xe1, 0xa3, 0x0f, 0x00, 0x8a,
+		0xaa, 0x0b, 0x28, 0x1d, 0xa6, 0x25, 0x85, 0xfd, 0xb0, 0x25
+	};
+	fun_crypto_rsa_key key;
+	uint8_t sig[256];
+	uint8_t bad[256];
+	size_t i;
+
+	hex_decode(modulus_hex, key.modulus, 256);
+	key.modulus_len = 256;
+	key.exponent = 65537;
+	hex_decode(sig_hex, sig, 256);
+
+	expect(fun_crypto_rsa_verify(&key, signed_hash, 32, sig, 256) == 0,
+		   "test_rsa_verify_valid");
+
+	expect(fun_crypto_rsa_verify(&key, hash, 32, sig, 256) != 0,
+		   "test_rsa_verify_wrong_hash");
+
+	for (i = 0; i < 256; i++)
+		bad[i] = sig[i];
+	bad[0] ^= 0x01;
+	expect(fun_crypto_rsa_verify(&key, signed_hash, 32, bad, 256) != 0,
+		   "test_rsa_verify_tampered");
+
+	expect(fun_crypto_rsa_verify(&key, signed_hash, 20, sig, 256) != 0,
+		   "test_rsa_verify_bad_hash_len");
+}
+
+static void test_ecdsa_p384(void)
+{
+	static const char pub_x_hex[] =
+		"9783ef6060e5ed0a221bb9caa255b59d8097bae3e3784fd738a1e56e3c0f5f51"
+		"274e771e86336b14b6afdfaf3ca628c7";
+	static const char pub_y_hex[] =
+		"9f619c0f3b196b4d7d069b1da058f8baa8698565a36df6422540e0b9af9433cc"
+		"92a3d9cc940e9b110c361a3b8cfca4ac";
+	static const char r_hex[] =
+		"f1b3fbc74aabb9b6f22d20ed79a18f7566cfb3beb84bd651e7b7b801ee9ba12b"
+		"f3c500de24b602082a143531f65d5e00";
+	static const char s_hex[] =
+		"0178187384b6ec087b8d0e3a7cd15096d2780471e98fb9f50117e5c1160e5d81"
+		"78526a76afea43c9ded1891763189dce";
+	static const char hash_hex[] =
+		"cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed"
+		"8086072ba1e7cc2358baeca134c825a7";
+	fun_crypto_ec_p384_point pub;
+	uint8_t hash[48], r[48], s[48], bad_hash[48];
+	unsigned i;
+
+	hex_decode(pub_x_hex, pub.x, 48);
+	hex_decode(pub_y_hex, pub.y, 48);
+	hex_decode(r_hex, r, 48);
+	hex_decode(s_hex, s, 48);
+	hex_decode(hash_hex, hash, 48);
+
+	expect(fun_crypto_ecdsa_p384_verify(hash, &pub, r, s) == 0,
+		   "test_ecdsa_p384_valid");
+
+	for (i = 0; i < 48; i++)
+		bad_hash[i] = hash[i];
+	bad_hash[0] ^= 0x01;
+	expect(fun_crypto_ecdsa_p384_verify(bad_hash, &pub, r, s) != 0,
+		   "test_ecdsa_p384_tampered");
+}
+
+static void test_x509_rsa_chain(void)
+{
+	fun_crypto_x509_cert leaf, root;
+	fun_crypto_x509_cert chain[2];
+	fun_crypto_x509_cert roots[1];
+	int ok = fun_crypto_x509_parse(test_rsa_leaf_der,
+								   sizeof(test_rsa_leaf_der), &leaf) == 0 &&
+			 fun_crypto_x509_parse(test_rsa_root_der,
+								   sizeof(test_rsa_root_der), &root) == 0;
+	chain[0] = leaf;
+	chain[1] = root;
+	roots[0] = root;
+
+	expect(ok && leaf.key_type == FUN_CRYPTO_X509_KEY_RSA &&
+			   leaf.signature_algorithm == FUN_CRYPTO_X509_SIG_RSA_SHA256 &&
+			   root.key_type == FUN_CRYPTO_X509_KEY_RSA &&
+			   root.rsa_key.modulus_len == 256 &&
+			   root.rsa_key.exponent == 65537,
+		   "test_x509_rsa_parse");
+	expect(ok && fun_crypto_x509_validate_chain_at(chain, 2, roots, 1,
+												   "example.com",
+												   1800000000) == 0,
+		   "test_x509_rsa_chain_valid");
+}
+
+static void test_x509_rsa_chain_tampered(void)
+{
+	fun_crypto_x509_cert leaf, root, bad_leaf;
+	uint8_t tampered[sizeof(test_rsa_leaf_der)];
+	fun_crypto_x509_cert chain[2];
+	fun_crypto_x509_cert roots[1];
+	size_t i;
+	size_t off = 0;
+
+	for (i = 0; i < sizeof(test_rsa_leaf_der); i++)
+		tampered[i] = test_rsa_leaf_der[i];
+
+	int ok = fun_crypto_x509_parse(test_rsa_leaf_der,
+								   sizeof(test_rsa_leaf_der), &leaf) == 0 &&
+			 fun_crypto_x509_parse(test_rsa_root_der,
+								   sizeof(test_rsa_root_der), &root) == 0;
+	if (ok) {
+		off = (size_t)(leaf.signature - leaf.der);
+		tampered[off + leaf.signature_len - 1] ^= 0x01;
+	}
+
+	int parsed = fun_crypto_x509_parse(tampered, sizeof(tampered), &bad_leaf);
+	chain[0] = bad_leaf;
+	chain[1] = root;
+	roots[0] = root;
+	expect(ok && parsed == 0 &&
+			   fun_crypto_x509_validate_chain_at(chain, 2, roots, 1, NULL,
+												 1800000000) ==
+				   ERROR_CODE_TLS_CERTIFICATE_INVALID,
+		   "test_x509_rsa_chain_tampered");
+}
+
+static void test_x509_p384_chain(void)
+{
+	fun_crypto_x509_cert leaf, root;
+	fun_crypto_x509_cert chain[2];
+	fun_crypto_x509_cert roots[1];
+	int ok = fun_crypto_x509_parse(test_p384_leaf_der,
+								   sizeof(test_p384_leaf_der), &leaf) == 0 &&
+			 fun_crypto_x509_parse(test_p384_root_der,
+								   sizeof(test_p384_root_der), &root) == 0;
+	chain[0] = leaf;
+	chain[1] = root;
+	roots[0] = root;
+
+	expect(ok && leaf.key_type == FUN_CRYPTO_X509_KEY_EC_P384 &&
+			   leaf.signature_algorithm ==
+				   FUN_CRYPTO_X509_SIG_ECDSA_SHA384 &&
+			   !leaf.public_key_valid &&
+			   root.key_type == FUN_CRYPTO_X509_KEY_EC_P384,
+		   "test_x509_p384_parse");
+	expect(ok && fun_crypto_x509_validate_chain_at(chain, 2, roots, 1,
+												   "example.com",
+												   1800000000) == 0,
+		   "test_x509_p384_chain_valid");
+}
+
 int main(void)
 {
 	/* ---- SHA-256 ---- */
@@ -593,6 +785,12 @@ int main(void)
 					   ERROR_CODE_TLS_CERTIFICATE_INVALID,
 			   "test_x509_chain_tampered_signature");
 	}
+
+	test_rsa_verify();
+	test_ecdsa_p384();
+	test_x509_rsa_chain();
+	test_x509_rsa_chain_tampered();
+	test_x509_p384_chain();
 
 	fun_console_flush();
 	return g_failures ? 1 : 0;

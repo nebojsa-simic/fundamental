@@ -2,7 +2,8 @@
  *
  * Freestanding DER/ASN.1 decoder for the subset of RFC 5280 needed by the
  * TLS client: certificate fields, Basic Constraints and Subject Alternative
- * Name extensions, and ECDSA-P256/SHA-256 signature verification.
+ * Name extensions, and ECDSA-P256/P384 and RSA PKCS#1 v1.5 signature
+ * verification.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -153,6 +154,17 @@ static const uint8_t OID_PRIME256V1[] = { 0x2A, 0x86, 0x48, 0xCE,
 										  0x3D, 0x03, 0x01, 0x07 };
 static const uint8_t OID_ECDSA_SHA256[] = { 0x2A, 0x86, 0x48, 0xCE,
 											0x3D, 0x04, 0x03, 0x02 };
+static const uint8_t OID_RSA_ENCRYPTION[] = { 0x2A, 0x86, 0x48, 0x86, 0xF7,
+											  0x0D, 0x01, 0x01, 0x01 };
+static const uint8_t OID_SECP384R1[] = { 0x2B, 0x81, 0x04, 0x00, 0x22 };
+static const uint8_t OID_ECDSA_SHA384[] = { 0x2A, 0x86, 0x48, 0xCE,
+											0x3D, 0x04, 0x03, 0x03 };
+static const uint8_t OID_SHA256_RSA[] = { 0x2A, 0x86, 0x48, 0x86, 0xF7,
+										  0x0D, 0x01, 0x01, 0x0B };
+static const uint8_t OID_SHA384_RSA[] = { 0x2A, 0x86, 0x48, 0x86, 0xF7,
+										  0x0D, 0x01, 0x01, 0x0C };
+static const uint8_t OID_SHA512_RSA[] = { 0x2A, 0x86, 0x48, 0x86, 0xF7,
+										  0x0D, 0x01, 0x01, 0x0D };
 static const uint8_t OID_COMMON_NAME[] = { 0x55, 0x04, 0x03 };
 static const uint8_t OID_BASIC_CONSTRAINTS[] = { 0x55, 0x1D, 0x13 };
 static const uint8_t OID_SUBJECT_ALT_NAME[] = { 0x55, 0x1D, 0x11 };
@@ -257,12 +269,6 @@ static int der_read_time(der_cursor *c, int64_t *out)
 }
 
 /* ---- names ---- */
-
-static int is_string_tag(int tag)
-{
-	return tag == DER_UTF8_STRING || tag == DER_PRINTABLE_STRING ||
-		   tag == DER_IA5_STRING || tag == DER_BMP_STRING;
-}
 
 static int ascii_case_equal(const uint8_t *a, size_t a_len, const uint8_t *b,
 							size_t b_len)
@@ -536,6 +542,59 @@ static void extract_common_name(const uint8_t *name, size_t name_len,
 
 /* ---- SPKI / signature ---- */
 
+static int parse_rsa_public_key(fun_crypto_x509_cert *cert, const uint8_t *der,
+								size_t der_len)
+{
+	der_cursor rsapub = { der, der_len, 0 };
+	der_cursor inner;
+	const uint8_t *v;
+	size_t n;
+	const uint8_t *mv;
+	size_t mn;
+	const uint8_t *ev;
+	size_t en;
+	size_t m;
+	uint32_t exponent = 0;
+	size_t i;
+
+	if (der_read(&rsapub, DER_SEQUENCE, &v, &n, NULL, NULL) != 0)
+		return -1;
+	inner.p = v;
+	inner.len = n;
+	inner.pos = 0;
+
+	if (der_read(&inner, DER_INTEGER, &mv, &mn, NULL, NULL) != 0)
+		return -1;
+	if (mn == 0 || (mv[0] & 0x80) != 0)
+		return -1;
+	while (mn > 0 && mv[0] == 0x00) {
+		mv++;
+		mn--;
+	}
+	m = mn;
+	if (m == 0 || m > FUN_CRYPTO_RSA_MAX_MODULUS)
+		return -1;
+
+	if (der_read(&inner, DER_INTEGER, &ev, &en, NULL, NULL) != 0)
+		return -1;
+	if (en == 0 || (ev[0] & 0x80) != 0)
+		return -1;
+	while (en > 0 && ev[0] == 0x00) {
+		ev++;
+		en--;
+	}
+	if (en == 0 || en > 4)
+		return -1;
+	for (i = 0; i < en; i++)
+		exponent = (exponent << 8) | ev[i];
+
+	cert->rsa_key.modulus_len = m;
+	for (i = 0; i < m; i++)
+		cert->rsa_key.modulus[i] = mv[i];
+	cert->rsa_key.exponent = exponent;
+	return 0;
+}
+
 static int parse_spki(fun_crypto_x509_cert *cert, const uint8_t *v, size_t n)
 {
 	der_cursor outer = { v, n, 0 };
@@ -545,6 +604,7 @@ static int parse_spki(fun_crypto_x509_cert *cert, const uint8_t *v, size_t n)
 	size_t oid_len;
 	const uint8_t *bits;
 	size_t bits_len;
+	int key_type = FUN_CRYPTO_X509_KEY_UNKNOWN;
 
 	if (der_read(&outer, DER_SEQUENCE, &av, &an, NULL, NULL) != 0)
 		return -1;
@@ -553,29 +613,66 @@ static int parse_spki(fun_crypto_x509_cert *cert, const uint8_t *v, size_t n)
 		der_cursor alg_inner = { av, an, 0 };
 		if (der_read(&alg_inner, DER_OID, &oid, &oid_len, NULL, NULL) != 0)
 			return -1;
-		if (!oid_equal(oid, oid_len, OID_EC_PUBLIC_KEY,
-					   sizeof(OID_EC_PUBLIC_KEY)))
+		if (oid_equal(oid, oid_len, OID_EC_PUBLIC_KEY,
+					  sizeof(OID_EC_PUBLIC_KEY))) {
+			if (der_read(&alg_inner, DER_OID, &oid, &oid_len, NULL, NULL) != 0)
+				return -1;
+			if (oid_equal(oid, oid_len, OID_PRIME256V1, sizeof(OID_PRIME256V1)))
+				key_type = FUN_CRYPTO_X509_KEY_EC_P256;
+			else if (oid_equal(oid, oid_len, OID_SECP384R1,
+							   sizeof(OID_SECP384R1)))
+				key_type = FUN_CRYPTO_X509_KEY_EC_P384;
+			else
+				return -1;
+		} else if (oid_equal(oid, oid_len, OID_RSA_ENCRYPTION,
+							 sizeof(OID_RSA_ENCRYPTION))) {
+			key_type = FUN_CRYPTO_X509_KEY_RSA;
+			if (der_peek_tag(&alg_inner) == DER_NULL &&
+				der_skip(&alg_inner, DER_NULL) != 0)
+				return -1;
+		} else {
 			return -1;
-		if (der_read(&alg_inner, DER_OID, &oid, &oid_len, NULL, NULL) != 0)
-			return -1;
-		if (!oid_equal(oid, oid_len, OID_PRIME256V1, sizeof(OID_PRIME256V1)))
-			return -1;
+		}
 	}
 
 	if (der_read(&outer, DER_BIT_STRING, &bits, &bits_len, NULL, NULL) != 0)
 		return -1;
-	if (bits_len != 66 || bits[0] != 0 || bits[1] != 0x04)
+	if (bits_len < 1 || bits[0] != 0)
 		return -1;
 
-	bytes_zero(&cert->public_key, sizeof(cert->public_key));
-	{
+	switch (key_type) {
+	case FUN_CRYPTO_X509_KEY_EC_P256: {
 		size_t i;
+		if (bits_len != 66 || bits[1] != 0x04)
+			return -1;
+		bytes_zero(&cert->public_key, sizeof(cert->public_key));
 		for (i = 0; i < 32; i++) {
 			cert->public_key.x[i] = bits[2 + i];
 			cert->public_key.y[i] = bits[34 + i];
 		}
+		cert->public_key_valid = 1;
+		break;
 	}
-	cert->public_key_valid = 1;
+	case FUN_CRYPTO_X509_KEY_EC_P384: {
+		size_t i;
+		if (bits_len != 98 || bits[1] != 0x04)
+			return -1;
+		bytes_zero(&cert->public_key_p384, sizeof(cert->public_key_p384));
+		for (i = 0; i < 48; i++) {
+			cert->public_key_p384.x[i] = bits[2 + i];
+			cert->public_key_p384.y[i] = bits[50 + i];
+		}
+		break;
+	}
+	case FUN_CRYPTO_X509_KEY_RSA:
+		if (parse_rsa_public_key(cert, bits + 1, bits_len - 1) != 0)
+			return -1;
+		break;
+	default:
+		return -1;
+	}
+
+	cert->key_type = key_type;
 	return 0;
 }
 
@@ -589,6 +686,14 @@ static int parse_signature_algorithm(const uint8_t *v, size_t n)
 		return FUN_CRYPTO_X509_SIG_UNKNOWN;
 	if (oid_equal(oid, oid_len, OID_ECDSA_SHA256, sizeof(OID_ECDSA_SHA256)))
 		return FUN_CRYPTO_X509_SIG_ECDSA_SHA256;
+	if (oid_equal(oid, oid_len, OID_ECDSA_SHA384, sizeof(OID_ECDSA_SHA384)))
+		return FUN_CRYPTO_X509_SIG_ECDSA_SHA384;
+	if (oid_equal(oid, oid_len, OID_SHA256_RSA, sizeof(OID_SHA256_RSA)))
+		return FUN_CRYPTO_X509_SIG_RSA_SHA256;
+	if (oid_equal(oid, oid_len, OID_SHA384_RSA, sizeof(OID_SHA384_RSA)))
+		return FUN_CRYPTO_X509_SIG_RSA_SHA384;
+	if (oid_equal(oid, oid_len, OID_SHA512_RSA, sizeof(OID_SHA512_RSA)))
+		return FUN_CRYPTO_X509_SIG_RSA_SHA512;
 	return FUN_CRYPTO_X509_SIG_UNKNOWN;
 }
 
@@ -612,6 +717,29 @@ static int integer_to_fixed32(const uint8_t *v, size_t n, uint8_t out[32])
 		out[j] = 0;
 	for (j = 0; j < rem; j++)
 		out[32 - rem + j] = v[i + j];
+	return 0;
+}
+
+static int integer_to_fixed48(const uint8_t *v, size_t n, uint8_t out[48])
+{
+	size_t i = 0;
+	size_t j;
+	size_t rem;
+
+	if (n == 0 || (v[0] & 0x80) != 0)
+		return -1; /* zero or negative is not a valid component */
+	while (i < n && v[i] == 0x00)
+		i++;
+	if (i == n)
+		return -1;
+	rem = n - i;
+	if (rem > 48)
+		return -1;
+
+	for (j = 0; j < 48; j++)
+		out[j] = 0;
+	for (j = 0; j < rem; j++)
+		out[48 - rem + j] = v[i + j];
 	return 0;
 }
 
@@ -759,8 +887,10 @@ int fun_crypto_x509_parse(const uint8_t *der, size_t der_len,
 	if (der_read(&body, DER_SEQUENCE, &v, &n, NULL, NULL) != 0)
 		return ERROR_CODE_X509_PARSE_ERROR;
 	cert->signature_algorithm = parse_signature_algorithm(v, n);
-	if (cert->signature_algorithm != FUN_CRYPTO_X509_SIG_ECDSA_SHA256)
-		return ERROR_CODE_X509_PARSE_ERROR;
+	/* Unknown signature algorithms are tolerated so that trust anchors with
+	   legacy self-signatures (e.g. SHA-1) can still be loaded; their own
+	   signature is never verified, and chain verification rejects any link
+	   whose signature algorithm is unknown. */
 
 	/* signatureValue */
 	if (der_read(&body, DER_BIT_STRING, &v, &n, NULL, NULL) != 0)
@@ -838,17 +968,87 @@ static int cert_time_valid(const fun_crypto_x509_cert *cert, int64_t now)
 	return 1;
 }
 
+static int verify_signed_by_ec256(const fun_crypto_x509_cert *child,
+								  const fun_crypto_x509_cert *issuer)
+{
+	return verify_der_signature(child->signature, child->signature_len,
+								child->tbs, child->tbs_len,
+								&issuer->public_key);
+}
+
+static int verify_signed_by_ec384(const fun_crypto_x509_cert *child,
+								  const fun_crypto_x509_cert *issuer)
+{
+	der_cursor outer = { child->signature, child->signature_len, 0 };
+	const uint8_t *rv;
+	size_t rn;
+	const uint8_t *sv;
+	size_t sn;
+	uint8_t r[48];
+	uint8_t s[48];
+	uint8_t hash[48];
+
+	if (der_read(&outer, DER_SEQUENCE, &rv, &rn, NULL, NULL) != 0)
+		return -1;
+	{
+		der_cursor seq = { rv, rn, 0 };
+		if (der_read(&seq, DER_INTEGER, &rv, &rn, NULL, NULL) != 0)
+			return -1;
+		if (der_read(&seq, DER_INTEGER, &sv, &sn, NULL, NULL) != 0)
+			return -1;
+	}
+	if (integer_to_fixed48(rv, rn, r) != 0)
+		return -1;
+	if (integer_to_fixed48(sv, sn, s) != 0)
+		return -1;
+
+	fun_crypto_sha384(child->tbs, child->tbs_len, hash);
+	return fun_crypto_ecdsa_p384_verify(hash, &issuer->public_key_p384, r, s);
+}
+
+static int verify_signed_by_rsa(const fun_crypto_x509_cert *child,
+								const fun_crypto_x509_cert *issuer)
+{
+	uint8_t hash[48];
+	size_t hash_len;
+
+	switch (child->signature_algorithm) {
+	case FUN_CRYPTO_X509_SIG_RSA_SHA256:
+		fun_crypto_sha256(child->tbs, child->tbs_len, hash);
+		hash_len = 32;
+		break;
+	case FUN_CRYPTO_X509_SIG_RSA_SHA384:
+		fun_crypto_sha384(child->tbs, child->tbs_len, hash);
+		hash_len = 48;
+		break;
+	default:
+		return -1;
+	}
+
+	return fun_crypto_rsa_verify(&issuer->rsa_key, hash, hash_len,
+								 child->signature, child->signature_len);
+}
+
 static int verify_signed_by(const fun_crypto_x509_cert *child,
 							const fun_crypto_x509_cert *issuer)
 {
-	if (!child->public_key_valid || !issuer->public_key_valid)
+	if (child->key_type == FUN_CRYPTO_X509_KEY_UNKNOWN ||
+		issuer->key_type == FUN_CRYPTO_X509_KEY_UNKNOWN)
 		return -1;
 	if (!name_equal(child->issuer, child->issuer_len, issuer->subject,
 					issuer->subject_len))
 		return -1;
-	return verify_der_signature(child->signature, child->signature_len,
-								child->tbs, child->tbs_len,
-								&issuer->public_key);
+
+	switch (issuer->key_type) {
+	case FUN_CRYPTO_X509_KEY_EC_P256:
+		return verify_signed_by_ec256(child, issuer);
+	case FUN_CRYPTO_X509_KEY_EC_P384:
+		return verify_signed_by_ec384(child, issuer);
+	case FUN_CRYPTO_X509_KEY_RSA:
+		return verify_signed_by_rsa(child, issuer);
+	default:
+		return -1;
+	}
 }
 
 int fun_crypto_x509_validate_chain_at(const fun_crypto_x509_cert *certs,
@@ -864,7 +1064,7 @@ int fun_crypto_x509_validate_chain_at(const fun_crypto_x509_cert *certs,
 		return ERROR_CODE_TLS_CERTIFICATE_INVALID;
 
 	for (i = 0; i < num_certs; i++) {
-		if (!certs[i].public_key_valid)
+		if (certs[i].key_type == FUN_CRYPTO_X509_KEY_UNKNOWN)
 			return ERROR_CODE_TLS_CERTIFICATE_INVALID;
 		if (!cert_time_valid(&certs[i], now_unix))
 			return ERROR_CODE_TLS_CERTIFICATE_EXPIRED;

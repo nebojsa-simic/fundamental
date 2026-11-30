@@ -462,3 +462,37 @@ BigNumber fun_bignumber_modular_inverse(const BigNumber *a,
 	}
 	return result;
 }
+
+/* ------------------------------------------------------------------
+ * Modular exponentiation — MSB-first square-and-multiply
+ * ------------------------------------------------------------------ */
+
+BigNumber fun_bignumber_modular_pow(const BigNumber *base,
+									const BigNumber *exponent,
+									const BigNumber *modulus)
+{
+	uint32_t n = clamp_limbs(exponent->limbs);
+	int total_bits = 0;
+	BigNumber result = fun_bignumber_from_u32(modulus->limbs, 1);
+	BigNumber b = *base;
+	int i;
+
+	/* Iterate only over the exponent's significant bits.  (Exponent values
+	   are often stored at the full modulus width, e.g. RSA e=65537, so
+	   iterating n*32 bits would be orders of magnitude too slow.) */
+	for (i = (int)(n * 32) - 1; i >= 0; i--) {
+		if ((exponent->d[i / 32] >> (i % 32)) & 1) {
+			total_bits = i + 1;
+			break;
+		}
+	}
+	if (total_bits == 0)
+		return result; /* exponent 0 → 1 */
+
+	for (i = total_bits - 1; i >= 0; i--) {
+		result = fun_bignumber_modular_multiply(&result, &result, modulus);
+		if ((exponent->d[i / 32] >> (i % 32)) & 1)
+			result = fun_bignumber_modular_multiply(&result, &b, modulus);
+	}
+	return result;
+}

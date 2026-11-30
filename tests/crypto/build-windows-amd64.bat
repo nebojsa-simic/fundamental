@@ -6,12 +6,15 @@ gcc ^
     -I ../../include ^
     test_crypto.c ^
     ../../src/crypto/sha256.c ^
+    ../../src/crypto/sha384.c ^
     ../../src/crypto/hmac.c ^
     ../../src/crypto/aes.c ^
     ../../src/crypto/aes_gcm.c ^
     ../../src/crypto/ec_p256.c ^
+    ../../src/crypto/ec_p384.c ^
     ../../src/crypto/x509.c ^
     ../../src/crypto/pem.c ^
+    ../../src/crypto/rsa.c ^
     ../../src/bignumber/bignumber.c ^
     ../../arch/memory/windows-amd64/memory.c ^
     ../../arch/timing/windows-amd64/timing.c ^

@@ -32,6 +32,16 @@
 void fun_crypto_sha256(const uint8_t *input, size_t length, uint8_t output[32]);
 
 /* ------------------------------------------------------------------
+ * SHA-384
+ * ------------------------------------------------------------------ */
+
+/*
+ * Compute SHA-384 hash of input.
+ * output must point to a 48-byte buffer.
+ */
+void fun_crypto_sha384(const uint8_t *input, size_t length, uint8_t output[48]);
+
+/* ------------------------------------------------------------------
  * HMAC-SHA256
  * ------------------------------------------------------------------ */
 
@@ -142,6 +152,44 @@ int fun_crypto_ecdsa_verify(const uint8_t hash[32],
 							const uint8_t sig_r[32], const uint8_t sig_s[32]);
 
 /* ------------------------------------------------------------------
+ * ECDSA on NIST P-384
+ * ------------------------------------------------------------------ */
+typedef struct {
+	uint8_t x[48];
+	uint8_t y[48];
+} fun_crypto_ec_p384_point;
+
+/*
+ * Verify an ECDSA signature on P-384 (ecdsa-with-SHA384).
+ * hash: 48-byte message hash. public_key: signer's P-384 public key.
+ * sig_r, sig_s: 48-byte big-endian signature components in [1, n).
+ * Returns 0 if valid, non-zero if invalid.
+ */
+int fun_crypto_ecdsa_p384_verify(const uint8_t hash[48],
+								 const fun_crypto_ec_p384_point *public_key,
+								 const uint8_t sig_r[48],
+								 const uint8_t sig_s[48]);
+
+/* ------------------------------------------------------------------
+ * RSA (PKCS#1 v1.5) signature verification
+ * ------------------------------------------------------------------ */
+#define FUN_CRYPTO_RSA_MAX_MODULUS 512 /* bytes; up to 4096-bit keys */
+
+typedef struct {
+	uint8_t modulus[FUN_CRYPTO_RSA_MAX_MODULUS]; /* big-endian */
+	size_t modulus_len;							 /* bytes */
+	uint32_t exponent;							 /* public exponent */
+} fun_crypto_rsa_key;
+
+/*
+ * Verify an RSA PKCS#1 v1.5 signature.  hash_len is 32 (SHA-256), 48
+ * (SHA-384) or 64 (SHA-512) and selects the DigestInfo prefix.  Returns 0
+ * on valid, non-zero on invalid or malformed.
+ */
+int fun_crypto_rsa_verify(const fun_crypto_rsa_key *key, const uint8_t *hash,
+						  size_t hash_len, const uint8_t *sig, size_t sig_len);
+
+/* ------------------------------------------------------------------
  * X.509 certificate parsing
  * ------------------------------------------------------------------ */
 
@@ -149,6 +197,16 @@ int fun_crypto_ecdsa_verify(const uint8_t hash[32],
 
 #define FUN_CRYPTO_X509_SIG_UNKNOWN 0
 #define FUN_CRYPTO_X509_SIG_ECDSA_SHA256 1
+#define FUN_CRYPTO_X509_SIG_ECDSA_SHA384 2
+#define FUN_CRYPTO_X509_SIG_RSA_SHA256 3
+#define FUN_CRYPTO_X509_SIG_RSA_SHA384 4
+#define FUN_CRYPTO_X509_SIG_RSA_SHA512 5
+
+/* Key type */
+#define FUN_CRYPTO_X509_KEY_UNKNOWN 0
+#define FUN_CRYPTO_X509_KEY_EC_P256 1
+#define FUN_CRYPTO_X509_KEY_EC_P384 2
+#define FUN_CRYPTO_X509_KEY_RSA 3
 
 /*
  * Parsed view of a DER-encoded X.509 certificate.
@@ -191,9 +249,14 @@ typedef struct {
 	const char *issuer_common_name;
 	size_t issuer_common_name_len;
 
-	/* Subject public key. Only NIST P-256 EC keys are supported. */
+	/* Subject public key (P-256 EC). Other variants live below. */
 	fun_crypto_ec_point public_key;
 	int public_key_valid;
+
+	/* Key type and the non-P-256 key variants. */
+	int key_type; /* FUN_CRYPTO_X509_KEY_* */
+	fun_crypto_ec_p384_point public_key_p384;
+	fun_crypto_rsa_key rsa_key;
 
 	/* Signature algorithm and raw signature (BIT STRING contents). */
 	int signature_algorithm;
@@ -205,7 +268,7 @@ typedef struct {
  * Parse a DER-encoded X.509 certificate.
  * Returns 0 on success, ERROR_CODE_X509_PARSE_ERROR on malformed input.
  * Certificates using an unsupported public key or signature algorithm are
- * rejected as well (only P-256 EC keys and ecdsa-with-SHA256 are supported).
+ * rejected as well (P-256/P-384 EC and RSA keys are supported).
  */
 int fun_crypto_x509_parse(const uint8_t *der, size_t der_len,
 						  fun_crypto_x509_cert *cert);
