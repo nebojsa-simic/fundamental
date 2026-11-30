@@ -91,6 +91,8 @@ cd demos/logging
 | **log-analyzer** | File I/O (streaming), String, Hashmap, Async | Intermediate | `cd demos/log-analyzer && .\build-windows-amd64.bat && .\demo.exe` |
 | **network-server** | Network (TCP server), String, Console, Hashmap, Async, Config | Advanced | `cd demos/network-server && .\build-windows-amd64.bat && .\demo.exe` |
 | **pem-inspect** | File I/O, Filesystem, Crypto (PEM/X.509/SHA-256), Console | Intermediate | `cd demos/pem-inspect && .\build-windows-amd64.bat && .\pem-inspect.exe sample.pem` |
+| **gzip-decompress** | Compression (gzip/DEFLATE), File I/O, Async, Console | Intermediate | `cd demos/gzip-decompress && .\build-windows-amd64.bat && .\gzip-decompress.exe input.tar.gz output.tar` |
+| **untar** | Archive (ustar/PAX), Filesystem, File I/O, Async, Console | Intermediate | `cd demos/untar && .\build-windows-amd64.bat && .\untar.exe input.tar dest-dir` |
 
 ### Using the Network Server Demo
 
