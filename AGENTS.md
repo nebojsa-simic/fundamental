@@ -122,6 +122,13 @@ Current test directories:
 - `stream/` - Stream I/O
 - `string*/` - String operations (conversion, operations, template)
 - `file*/` - File I/O (read, write, append, lock)
+- `bignumber/` - Variable-width big-number arithmetic
+- `crypto/` - SHA-256/384, HMAC, AES-GCM, ECDH/ECDSA, RSA, X.509, PEM
+- `network/` - TCP/UDP client
+- `network-server/` - TCP/UDP server
+- `dns/` - DNS A-record resolution
+- `tls/` - TLS 1.2 handshake, record layer, PRF, ClientHello
+- `http/` - HTTP/1.1 GET client (content-length, chunked, redirects, truncation)
 
 ## OpenSpec Workflow
 
@@ -257,6 +264,11 @@ Skills are located in `.opencode/skills/` and cover these domains:
 | **Async** | `fundamental-async.md` | Await results, poll status, spawn processes |
 | **Config** | `fundamental-config.md` | Load configuration, cascade sources, get values |
 | **Shutdown** | `fundamental-shutdown.md` | Graceful shutdown, cleanup handlers, Ctrl+C handling |
+| **Network** | `fundamental-network.md` | Async TCP/UDP client, address parse, TLS connect/upgrade |
+| **HTTP** | `fundamental-http.md` | Async HTTP/1.1 GET over HTTP/HTTPS, redirects, chunked, truncation |
+| **DNS** | `fundamental-dns.md` | Resolve hostnames to IPv4 (A-record) over UDP |
+| **TLS** | `fundamental-tls.md` | TLS 1.2 client, root CA bundle, `tls.ca_bundle` override |
+| **Crypto** | `fundamental-crypto.md` | SHA-256/384, HMAC, AES-GCM, ECDH/ECDSA P-256/P-384, RSA verify, X.509 |
 | **Index** | `fundamental-skills-index.md` | Central index with cross-references |
 
 ### Using Skills

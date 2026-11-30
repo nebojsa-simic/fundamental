@@ -20,6 +20,11 @@ cd demos/console
 cd demos/logging
 .\build-windows-amd64.bat
 .\demo.exe
+
+# DNS + TLS 1.2 + HTTPS, fetching github.com with no external tools
+cd demos/github-fetch
+.\build-windows-amd64.bat
+.\github-fetch.exe github.com
 ```
 
 Each demo includes:
@@ -167,6 +172,31 @@ if (fun_error_is_ok(addr_result.error)) {
 }
 ```
 
+### HTTPS Client (DNS + TLS 1.2 + HTTP)
+
+Zero-dependency HTTPS: resolve, handshake, validate the chain, fetch.
+
+```c
+#include "dns/dns.h"
+#include "http/http.h"
+
+// Resolve -> connect + TLS handshake + GET, all in one async call
+NetworkAddressResult addr = fun_dns_resolve("github.com", 443);
+
+char body[8192];
+HttpResponse resp;
+HttpGet req = {
+    .address = addr.value, .host = "github.com", .path = "/", .use_tls = 1,
+};
+AsyncResult r = fun_http_get(&req, body, sizeof(body), &resp);
+fun_async_await(&r, 20000);
+// resp.status_code, resp.body_length, resp.truncated
+```
+
+Supports redirects (301/302/307/308), `Content-Length` and chunked bodies,
+caller-buffer truncation, and a configurable `User-Agent`. Raw TLS sockets are
+available via `fun_network_tls_connect()` / `fun_network_tls_upgrade()`.
+
 ---
 
 ## Design Principles
@@ -196,52 +226,73 @@ fundamental/
 ├── include/                   # Public API headers
 │   ├── array/                 # Dynamic array interface
 │   ├── async/                 # Async operation primitives
+│   ├── bignumber/             # Variable-width big-number arithmetic
 │   ├── collections/           # Collections utilities (hash, equality)
 │   ├── config/                # Configuration management interface
 │   ├── console/               # Console I/O interface
+│   ├── crypto/                # SHA/HMAC/AES/EC/RSA/X.509/PEM
+│   ├── dns/                   # DNS A-record resolver
 │   ├── error/                 # Error handling system
 │   ├── file/                  # File I/O interface
 │   ├── filesystem/            # Filesystem operations interface
 │   ├── hashmap/               # Hash map interface
+│   ├── http/                  # HTTP/1.1 GET client
 │   ├── logging/               # Logging system interface
 │   ├── memory/                # Memory management interface
-│   ├── network/               # Networking (TCP/UDP) interface
+│   ├── network/               # Networking (TCP/UDP/TLS) interface
+│   ├── random/                # Random bytes (no external libs)
 │   ├── rbtree/                # Red-black tree interface
 │   ├── set/                   # Set data structure interface
 │   ├── shutdown/              # Shutdown framework interface
 │   ├── startup/               # Startup framework interface
 │   ├── stream/                # Stream I/O interface
-│   └── string/                # String operations interface
+│   ├── string/                # String operations interface
+│   └── tls/                   # TLS 1.2 client interface
+├── certs/                     # CA bundle source (ca-bundle.pem)
+├── scripts/                   # Build-time tools (generate-root-certs)
 ├── src/                       # Core implementations
 │   ├── array/                 # Dynamic array implementation
 │   ├── async/                 # Async scheduler and process spawn
+│   ├── bignumber/             # Big-number arithmetic (mod-exp, reduction)
 │   ├── config/                # Config core, INI parser, CLI parser
 │   ├── console/               # Console output implementation
+│   ├── crypto/                # SHA-256/384, HMAC, AES-GCM, EC, RSA, X.509, PEM
+│   ├── dns/                   # DNS query build + response parse
 │   ├── filesystem/            # Path and directory operations
 │   ├── hashmap/               # Hash map implementation
+│   ├── http/                  # HTTP/1.1 GET state machine
 │   ├── logging/               # Logging system implementation
-│   ├── network/               # Network TCP/UDP implementation
+│   ├── network/               # Network TCP/UDP/TLS implementation
 │   ├── platform/              # Platform detection and info
+│   ├── random/                # Timing/SHA-256 PRNG
 │   ├── rbtree/                # Red-black tree implementation
 │   ├── set/                   # Set implementation
 │   ├── shutdown/              # Shutdown framework implementation
 │   ├── startup/               # Startup framework implementation
 │   ├── stream/                # Stream lifecycle and file operations
 │   ├── string/                # String operations (conversion, templating, validation)
+│   ├── tls/                   # TLS 1.2 record layer, PRF, handshake, roots
 │   └── tsv/                   # TSV parsing and handling
 └── tests/                     # Unit tests for all modules
     ├── async/                 # Async and process spawn tests
+    ├── bignumber/             # Big-number tests
     ├── collections/           # Array tests
     ├── config/                # Configuration module tests
     ├── console/               # Console output tests
+    ├── crypto/                # SHA/HMAC/AES/EC/RSA/X.509/PEM tests
+    ├── dns/                   # DNS query/parse + live resolve tests
     ├── filesystem/            # Directory and path tests
     ├── hashmap/               # Hash map tests
+    ├── http/                  # HTTP client tests (content-length/chunked/redirect)
     ├── memory/                # Memory allocation tests
+    ├── network/               # TCP/UDP client tests
+    ├── network-server/        # TCP/UDP server tests
     ├── process_spawn/         # Process execution tests
     ├── rbtree/                # Red-black tree tests
     ├── set/                   # Set operation tests
     ├── stream/                # Stream I/O tests
     ├── string*/               # String operation tests
+    ├── tls/                   # TLS PRF/record/handshake tests
     └── file*/                 # File I/O tests (read, write, append, lock)
 ```
 

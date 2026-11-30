@@ -95,7 +95,12 @@ Platform-specific code goes ONLY in `arch/`. Never put OS-specific logic in `src
 | Platform | Complete | `fun_platform_get()`, OS/arch detection via arch layer |
 | Collections | Complete | Arrays, HashMaps, RB-Trees, Sets |
 | Config | In Dev | `fun_config_load()`, cascading CLI > env > INI |
-| Network | Complete | `fun_network_tcp_connect()`, `fun_network_tcp_send()`, `fun_network_tcp_receive_exact()`, `fun_network_udp_send()` |
+| Network | Complete | `fun_network_tcp_connect()`, `fun_network_tcp_send()`, `fun_network_tcp_receive_exact()`, `fun_network_udp_send()`, `fun_network_tls_connect()`, `fun_network_tls_upgrade()` |
+| HTTP | Complete | `fun_http_get()` — GET over HTTP/HTTPS, redirects, chunked, truncation |
+| DNS | Complete | `fun_dns_resolve()`, `fun_dns_resolve_a()` — A-record (IPv4) |
+| TLS | Complete | TLS 1.2 client, embedded root CA bundle, `tls.ca_bundle` override |
+| Crypto | Complete | SHA-256/384, HMAC, AES-GCM, ECDH/ECDSA P-256/P-384, RSA verify, X.509 |
+| Random | Complete | `fun_random_bytes()` — timing/SHA-256 PRNG (no libs) |
 
 ## Test Organization
 
@@ -106,7 +111,7 @@ Each test directory under `tests/` has:
 - Tests validate both success and error conditions
 - Test names follow `test_<function_under_test>` pattern
 
-Test modules: async, collections, console, filesystem, hashmap, memory, network, process, rbtree, set, stream, string_*, file_*
+Test modules: async, bignumber, collections, console, crypto, dns, filesystem, hashmap, http, memory, network, network-server, process, rbtree, set, stream, string_*, tls, file_*
 
 ## OpenSpec Workflow
 
@@ -132,7 +137,11 @@ Specialized skills in `.opencode/skills/` provide copy-paste examples for common
 | Async | `fundamental-async.md` | Await with timeout, poll |
 | Process | `fundamental-process.md` | Spawn processes, capture stdout/stderr |
 | Config | `fundamental-config.md` | Load config, cascade sources |
-| Network | `fundamental-network.md` | Simple async TCP/UDP client, address parse, overflow-buffered receive |
+| Network | `fundamental-network.md` | Simple async TCP/UDP client, address parse, TLS connect/upgrade, overflow-buffered receive |
+| HTTP | `fundamental-http.md` | Async HTTP/1.1 GET over HTTP/HTTPS, redirects, chunked, truncation |
+| DNS | `fundamental-dns.md` | Resolve hostnames to IPv4 (A-record) over UDP |
+| TLS | `fundamental-tls.md` | TLS 1.2 client, root CA bundle, `tls.ca_bundle` override |
+| Crypto | `fundamental-crypto.md` | SHA-256/384, HMAC, AES-GCM, ECDH/ECDSA, RSA verify, X.509 |
 | Platform | `fundamental-platform.md` | Detect OS/arch, convert to string |
 | Index | `fundamental-skills-index.md` | Central cross-reference |
 
