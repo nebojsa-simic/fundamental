@@ -1,0 +1,25 @@
+@ECHO OFF
+
+REM Compile DNS tests (Windows)
+gcc ^
+    --std=c17 -Os ^
+    -I ../../include ^
+    test_dns.c ^
+    ../../src/dns/dns.c ^
+    ../../arch/network/windows-amd64/network.c ^
+    ../../src/console/console.c ^
+    ../../arch/console/windows-amd64/console.c ^
+    ../../src/string/stringOperations.c ^
+    ../../src/string/stringConversion.c ^
+    ../../src/string/stringTemplate.c ^
+    ../../arch/memory/windows-amd64/memory.c ^
+    -lws2_32 ^
+    -o test.exe
+
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
+
+echo Build successful!
+exit /b 0

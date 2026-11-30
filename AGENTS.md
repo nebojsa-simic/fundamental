@@ -364,6 +364,19 @@ Skills can serve as:
 - All allocated memory must be freed with: `fun_memory_free()`
 - No dynamic allocation in user-facing structures except by design
 
+### String Formatting (MANDATORY)
+
+- NEVER hand-roll number/string formatting (no `append_str`, no manual
+  decimal/hex loops, no `sprintf`/`snprintf` in library code).
+- Use the string module instead:
+  - `fun_string_template("http #{code} ${host}", params, n, out, out_size)`
+    with `${key}` for strings, `#{key}` for int64, `%{key}` for double,
+    `*{key}` for pointers.
+  - `fun_string_from_int(num, base, out, out_size)`,
+    `fun_string_from_double(...)`, `fun_string_join(...)`, `fun_string_copy(...)`.
+- Any time you're about to build a string byte-by-byte, stop and use
+  `fun_string_template` / `fun_string_*`.
+
 ### Architecture Principles
 
 - Cross-platform compatibility: No OS-specific logic in library code (only in `/arch` directory)
@@ -388,3 +401,19 @@ Skills can serve as:
 - Tests should include validation for success and error conditions
 - Test names start with `test_` and follow function-under-test naming
 - Include negative tests (expected failures) to verify error handling
+- Test output convention (match the existing suites, e.g. `tests/crypto`):
+  use the console module + a green check helper, NOT `printf` with
+  `ok/FAIL`. Print one `✓ <test_function_name>` line per test:
+
+  ```c
+  #include "fundamental/console/console.h"
+  #define GREEN_CHECK "\033[0;32m\u2713\033[0m"
+  static void expect(int cond, const char *name) {
+      if (cond) { fun_console_write(GREEN_CHECK); fun_console_write(" ");
+                  fun_console_write_line(name); }
+      else      { fun_console_write("FAIL: "); fun_console_write_line(name);
+                  g_failures++; }
+  }
+  ```
+
+  `main()` ends with `fun_console_flush(); return g_failures ? 1 : 0;`.

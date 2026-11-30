@@ -8,6 +8,7 @@ gcc ^
     --std=c17 -O2 ^
     -I ../../include ^
     demo.c ^
+    ../../src/dns/dns.c ^
     ../../src/http/http.c ^
     ../../src/network/network.c ^
     ../../arch/network/windows-amd64/network.c ^
@@ -58,5 +59,5 @@ if %ERRORLEVEL% neq 0 (
     exit /b 1
 )
 
-echo Build successful! Run: github-fetch.exe [ip-address]
+echo Build successful! Run: github-fetch.exe [host]
 exit /b 0

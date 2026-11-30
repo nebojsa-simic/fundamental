@@ -7,6 +7,7 @@ gcc \
     --std=c17 -O2 \
     -I ../../include \
     demo.c \
+    ../../src/dns/dns.c \
     ../../src/http/http.c \
     ../../src/network/network.c \
     ../../arch/network/linux-amd64/network.c \
@@ -51,4 +52,4 @@ gcc \
     ../../arch/timing/linux-amd64/timing.c \
     -o github-fetch
 
-echo "Build successful! Run: ./github-fetch [ip-address]"
+echo "Build successful! Run: ./github-fetch [host]"
