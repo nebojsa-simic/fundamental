@@ -249,7 +249,8 @@ void hashmap_iterate_example(void)
 **Key Points:**
 - `fun_hashmap_for_each()` is the generic traversal API; there is no
   index-based `get_at()` or `count()` iteration API.
-- The map must not be mutated while the walk is running.
+- Do not mutate or destroy the map while the walk is running; removing an entry
+  from the callback is a use-after-free.
 - NULL map or callback reports `ERROR_CODE_NULL_POINTER`.
 
 ---

@@ -67,9 +67,10 @@ ErrorResult fun_hashmap_contains(const HashMap *map, const void *key,
 size_t fun_hashmap_size(const HashMap *map);
 // Visit every stored entry in unspecified order. Stopping early by returning
 // false from fn is not an error; the function then reports success.
-// The map must not be mutated during the walk (removing an entry invalidates
-// the chain the walk is following).
-// NULL map or fn returns ERROR_CODE_NULL_POINTER.
+// The map must not be mutated or destroyed during the walk: the walk reads the
+// next entry after fn returns, so removing any entry (or destroying the map)
+// from the callback is a use-after-free. An entry inserted during the walk may
+// or may not be visited. NULL map or fn returns ERROR_CODE_NULL_POINTER.
 ErrorResult fun_hashmap_for_each(const HashMap *map, HashMapEachFunction fn,
 								 void *context);
 ErrorResult fun_hashmap_destroy(HashMap *map);

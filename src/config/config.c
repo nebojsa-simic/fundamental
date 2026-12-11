@@ -337,8 +337,9 @@ static const char *config_cascade_lookup(Config *config, const char *key)
  * ------------------------------------------------------------------ */
 ConfigResult fun_config_load(String app_name, int argc, const char **argv)
 {
-	ConfigResult result;
-	result.error = ERROR_RESULT_NO_ERROR;
+	/* Zero the whole result: accessors may be called on result.value even
+	 * when validation fails early, so it must not carry stack garbage. */
+	ConfigResult result = { 0 };
 
 	/* Validate app_name */
 	if (!app_name) {
@@ -423,7 +424,8 @@ ConfigResult fun_config_load(String app_name, int argc, const char **argv)
 	cfg->env_pool = env_pool.value;
 	cfg->env_pool_valid = true;
 
-	/* Parse CLI arguments */
+	/* Parse CLI arguments. CLI values live only in cli_map: INI enumeration
+	 * deliberately reads ini_map, so --config: overrides are never visited. */
 	if (argc > 0 && argv) {
 		fun_cli_parse_args(argc, argv, &cfg->cli_map, cfg->cli_pool,
 						   CONFIG_CLI_POOL_SIZE, &cfg->cli_pool_used);
@@ -660,6 +662,16 @@ size_tResult fun_config_for_each_ini(Config *config, FunConfigIniEachFn each,
 
 	if (!config->ini_map_valid)
 		return result;
+
+	/* Defense in depth: the public Config can be forged, and the bridge
+	 * reinterprets slots as char *. Refuse anything that is not the
+	 * string→string map built by config_create_map(). */
+	if (config->ini_map.key_size != sizeof(char *) ||
+		config->ini_map.value_size != sizeof(char *)) {
+		result.error = fun_error_result(ERROR_CODE_CONFIG_PARSE_ERROR,
+										"INI map has an unexpected layout");
+		return result;
+	}
 
 	ConfigIniWalk walk = { each, context, 0 };
 	ErrorResult walk_error =

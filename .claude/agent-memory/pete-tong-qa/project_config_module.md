@@ -10,7 +10,7 @@ Config module was implemented and verified clean on 2026-03-14. README.md docume
 
 **2026-12-12 UPDATE (issue #8):** Added INI key enumeration
 (`fun_config_for_each_ini()`) and generic map traversal
-(`fun_hashmap_for_each()`). Config tests pass **46/46** on Windows and Linux.
+(`fun_hashmap_for_each()`). Config tests pass **49/49** on Windows and Linux.
 The suite now exercises the real INI load path: `test_config.c` writes
 `cfgenumfixture.ini` next to the test binary with `fopen`, calls
 `fun_config_load("cfgenumfixture", ...)`, and removes the file afterwards. The
@@ -18,7 +18,7 @@ unique app name keeps the fixture from affecting the other config tests.
 
 **Test command:** `pwsh -Command "& C:\Users\nsimi\workspaces-win\fundamental\tests\config\build-windows-amd64.bat"` then `pwsh -Command "& C:\Users\nsimi\workspaces-win\fundamental\tests\config\test.exe"`
 **Full suite:** `pwsh -Command "& C:\Users\nsimi\workspaces-win\fundamental\run-tests-windows-amd64.bat"`
-**Result:** 46/46 config tests pass. Hashmap suite (including
+**Result:** 49/49 config tests pass. Hashmap suite (including
 `fun_hashmap_for_each`) also passes. `openspec validate --specs` may report
 pre-existing "requirement text is very long" warnings across older specs.
 

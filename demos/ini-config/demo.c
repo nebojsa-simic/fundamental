@@ -48,22 +48,24 @@ typedef struct {
 	size_t visited;
 	size_t matched;
 	size_t stop_after; /* 0 = visit every pair */
+	size_t format_failures;
 } EnumState;
 
 /* Format one line with fun_string_template() and print it. */
-static void print_template(String template, StringTemplateParam *params,
+static bool print_template(String template, StringTemplateParam *params,
 						   size_t param_count)
 {
-	char line[256];
+	char line[512];
 	voidResult formatted =
 		fun_string_template(template, params, param_count, line, sizeof(line));
 
 	if (fun_error_is_error(formatted.error)) {
 		fun_console_write_line("FAIL: string formatting");
-		return;
+		return false;
 	}
 
 	fun_console_write_line(line);
+	return true;
 }
 
 /* Print each INI pair and check it against the expected table. Returning false
@@ -74,7 +76,8 @@ static bool enum_visitor(String key, String value, void *context)
 
 	StringTemplateParam pair[] = { { "key", { .stringValue = key } },
 								   { "value", { .stringValue = value } } };
-	print_template("  ${key} = ${value}", pair, 2);
+	if (!print_template("  ${key} = ${value}", pair, 2))
+		state->format_failures++;
 
 	for (size_t i = 0; i < state->expected_count; i++) {
 		if (fun_string_compare(key, state->expected[i].key) == 0 &&
@@ -144,12 +147,12 @@ int cli_main(int argc, const char **argv)
 	fun_console_write_line(
 		"Enumerating every key/value pair loaded from the INI:");
 
-	EnumState walk = { expected, expected_count, 0, 0, 0 };
+	EnumState walk = { expected, expected_count, 0, 0, 0, 0 };
 	size_tResult enumerated =
 		fun_config_for_each_ini(config, enum_visitor, &walk);
 	bool enum_ok = fun_error_is_ok(enumerated.error) &&
 				   enumerated.value == expected_count &&
-				   walk.matched == expected_count;
+				   walk.matched == expected_count && walk.format_failures == 0;
 
 	StringTemplateParam enum_params[] = {
 		{ "count", { .intValue = (int64_t)enumerated.value } },
@@ -162,7 +165,7 @@ int cli_main(int argc, const char **argv)
 	fun_console_write_line("");
 	fun_console_write_line("Early stop after 2 pairs:");
 
-	EnumState stop_walk = { expected, expected_count, 0, 0, 2 };
+	EnumState stop_walk = { expected, expected_count, 0, 0, 2, 0 };
 	size_tResult stopped =
 		fun_config_for_each_ini(config, stop_visitor, &stop_walk);
 	bool early_ok = fun_error_is_ok(stopped.error) && stopped.value == 2 &&
@@ -171,9 +174,11 @@ int cli_main(int argc, const char **argv)
 	StringTemplateParam stop_params[] = {
 		{ "count", { .intValue = (int64_t)stopped.value } }
 	};
-	print_template(early_ok ? "Stopped after #{count} pairs (success)" :
-							  "Stopped after #{count} pairs (FAILED)",
-				   stop_params, 1);
+	bool stop_printed =
+		print_template(early_ok ? "Stopped after #{count} pairs (success)" :
+								  "Stopped after #{count} pairs (FAILED)",
+					   stop_params, 1);
+	early_ok = early_ok && stop_printed;
 
 	int ok =
 		(ok_count == expected_count && has_cpu.value && enum_ok && early_ok);

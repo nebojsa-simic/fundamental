@@ -270,6 +270,9 @@ void list_ini_keys_example(Config *config)
 - Only INI entries are visited; cascade lookups are not affected.
 - Comments, blank lines and malformed lines are simply absent.
 - NULL `config` or NULL callback returns `ERROR_CODE_NULL_POINTER`.
+- Do not modify or destroy the `Config` during the walk.
+- Keys/values are untrusted text: the parser preserves control bytes, so escape
+  them before printing to a terminal or log.
 
 ---
 

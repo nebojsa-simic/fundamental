@@ -360,7 +360,9 @@ size_tResult walk = fun_config_for_each_ini(config, visit_ini_pair, NULL);
 - NULL `Config` or NULL visitor returns `ERROR_CODE_NULL_POINTER`; a missing INI
   file succeeds and visits zero pairs.
 - For generic map traversal, use `fun_hashmap_for_each()` (same callback shape;
-  return `false` to stop). Do not mutate a map during the walk.
+  return `false` to stop). Do not mutate or destroy a map during the walk.
+- INI keys/values are untrusted text: the parser preserves control bytes.
+  Escape or validate them before printing to a terminal or log.
 
 See `.opencode/skills/fundamental-config.md`,
 `.opencode/skills/fundamental-collections.md`, and `demos/ini-config/`.

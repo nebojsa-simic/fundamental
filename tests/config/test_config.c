@@ -806,6 +806,9 @@ static int write_ini_fixture_content(const char *content)
 	if (!ini_fixture_path(path, sizeof(path)))
 		return 0;
 
+	/* Remove first so a stale symlink is unlinked rather than followed */
+	(void)remove(path);
+
 	FILE *file = fopen(path, "wb");
 	if (!file)
 		return 0;
@@ -1137,6 +1140,68 @@ static void test_config_for_each_ini_without_ini_file(void)
 	print_result("test_config_for_each_ini_without_ini_file", ok);
 }
 
+static void test_config_for_each_ini_crlf_fixture(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	int fixture_ok = write_ini_fixture_content("alpha = 1\r\nbeta = 2\r\n");
+	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
+
+	size_t visited = 0;
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(result.error)) {
+		size_tResult walk =
+			fun_config_for_each_ini(&result.value, count_ini_visits, &visited);
+		StringResult alpha = fun_config_get_string(&result.value, "alpha");
+		StringResult beta = fun_config_get_string(&result.value, "beta");
+		ok = fun_error_is_ok(walk.error) && walk.value == 2 && visited == 2 &&
+			 fun_error_is_ok(alpha.error) &&
+			 fun_string_compare(alpha.value, "1") == 0 &&
+			 fun_error_is_ok(beta.error) &&
+			 fun_string_compare(beta.value, "2") == 0;
+	}
+
+	if (fun_error_is_ok(result.error))
+		fun_config_destroy(&result.value);
+	remove_ini_fixture();
+	print_result("test_config_for_each_ini_crlf_fixture", ok);
+}
+
+static void test_config_load_failure_result_is_zeroed(void)
+{
+	ConfigResult result = fun_config_load(NULL, 0, NULL);
+
+	size_t visited = 0;
+	size_tResult walk =
+		fun_config_for_each_ini(&result.value, count_ini_visits, &visited);
+	int ok = result.error.code == ERROR_CODE_NULL_POINTER &&
+			 fun_error_is_ok(walk.error) && walk.value == 0 && visited == 0;
+	print_result("test_config_load_failure_result_is_zeroed", ok);
+}
+
+static void test_config_for_each_ini_rejects_wrong_map_layout(void)
+{
+	Config config = { 0 };
+	HashMapResult map_result = fun_hashmap_create(sizeof(int), sizeof(int), 4,
+												  fun_hash_int, fun_equals_int);
+	if (fun_error_is_error(map_result.error)) {
+		print_result("test_config_for_each_ini_rejects_wrong_map_layout", 0);
+		return;
+	}
+
+	config.ini_map = map_result.value;
+	config.ini_map_valid = true;
+
+	size_t visited = 0;
+	size_tResult walk =
+		fun_config_for_each_ini(&config, count_ini_visits, &visited);
+	int ok = walk.error.code == ERROR_CODE_CONFIG_PARSE_ERROR && visited == 0;
+
+	fun_hashmap_destroy(&config.ini_map);
+	print_result("test_config_for_each_ini_rejects_wrong_map_layout", ok);
+}
+
 /* ------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------ */
@@ -1208,6 +1273,9 @@ int main(void)
 	test_config_for_each_ini_null_arguments();
 	test_config_for_each_ini_empty_ini_file();
 	test_config_for_each_ini_without_ini_file();
+	test_config_for_each_ini_crlf_fixture();
+	test_config_load_failure_result_is_zeroed();
+	test_config_for_each_ini_rejects_wrong_map_layout();
 
 	fun_console_write_line("");
 	fun_console_write("=== Results: ");

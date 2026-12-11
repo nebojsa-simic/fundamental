@@ -205,8 +205,9 @@ typedef bool (*FunConfigIniEachFn)(String key, String value, void *context);
  * Only INI entries are visited; values supplied through the command line
  * (--config:key=value) or environment (APPNAME_KEY) are excluded. Lines the
  * INI parser ignores (blank lines, comments, malformed lines) are absent.
- * Iteration order is unspecified. The Config must not be modified during the
- * walk.
+ * Iteration order is unspecified. The Config must not be modified or destroyed
+ * during the walk; calling fun_config_destroy() from the callback frees the
+ * storage being walked.
  *
  * Keys and values are owned by the Config and remain valid until
  * fun_config_destroy(); copy them if they must outlive the Config.
@@ -235,8 +236,11 @@ voidResult fun_config_destroy(Config *config);
 /*
  * Get the global config instance.
  *
- * Returns a copy of the global Config struct initialized by fun_config_init().
- * Only valid after fun_config_init() has been called during startup.
+ * Returns a shallow copy of the global Config struct initialized by
+ * fun_config_init(). Only valid after fun_config_init() has been called during
+ * startup. The copy shares the global maps and buffers: do not modify it and
+ * do NOT pass it to fun_config_destroy() (that frees the global's storage).
+ * Read-only access, including fun_config_for_each_ini(), is safe.
  *
  * @return Config struct copy
  */

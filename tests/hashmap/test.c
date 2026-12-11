@@ -467,6 +467,17 @@ static bool hashmap_stop_visitor(const void *key, const void *value,
 	return false;
 }
 
+/* Stops on the last of three entries (map order is unspecified). */
+static bool hashmap_stop_last_visitor(const void *key, const void *value,
+									  void *context)
+{
+	(void)key;
+	(void)value;
+	int *count = (int *)context;
+	(*count)++;
+	return *count < 3;
+}
+
 static int g_null_context_calls = 0;
 
 static bool hashmap_null_context_visitor(const void *key, const void *value,
@@ -519,6 +530,41 @@ void test_fun_hashmap_for_each(void)
 		fun_hashmap_for_each(&map.map, hashmap_null_context_visitor, NULL);
 	if (null_context.code != 0 || g_null_context_calls != 1) {
 		failure = "FAIL: NULL context";
+		goto cleanup;
+	}
+
+	/* Stopping on the last entry is still a successful walk. */
+	int stopped_last = 0;
+	ErrorResult last_stop = fun_hashmap_for_each(
+		&map.map, hashmap_stop_last_visitor, &stopped_last);
+	if (last_stop.code != 0 || stopped_last != 3) {
+		failure = "FAIL: stop on last entry";
+		goto cleanup;
+	}
+
+	/* A zero-initialised map is a safe no-op. */
+	HashMap zero_map = { 0 };
+	int zero_calls = 0;
+	ErrorResult zero_walk =
+		fun_hashmap_for_each(&zero_map, hashmap_stop_visitor, &zero_calls);
+	if (zero_walk.code != 0 || zero_calls != 0) {
+		failure = "FAIL: zero-initialised map";
+		goto cleanup;
+	}
+
+	/* A destroyed map is a safe no-op. */
+	intintHashMapResult destroyed_result = fun_hashmap_int_int_create(4);
+	if (destroyed_result.error.code != 0) {
+		failure = "FAIL: ASSERT_RESULT_OK";
+		goto cleanup;
+	}
+	intintHashMap destroyed_map = destroyed_result.value;
+	fun_hashmap_int_int_destroy(&destroyed_map);
+	int destroyed_calls = 0;
+	ErrorResult destroyed_walk = fun_hashmap_for_each(
+		&destroyed_map.map, hashmap_stop_visitor, &destroyed_calls);
+	if (destroyed_walk.code != 0 || destroyed_calls != 0) {
+		failure = "FAIL: destroyed map";
 		goto cleanup;
 	}
 
