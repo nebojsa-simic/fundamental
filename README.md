@@ -357,6 +357,7 @@ fundamental/
 
 - **Dynamic Arrays**: Type-safe vectors with automatic growth, capacity management
 - **Hash Maps**: Associative key-value storage with configurable hash functions
+- **Map Iteration**: `fun_hashmap_for_each()` visits every entry with a callback that can stop early
 - **Red-Black Trees**: Self-balancing ordered trees with O(log n) operations
 - **Sets**: Unique-element containers with fast membership checks
 - Generic hash functions for primitive types and pointers
@@ -385,9 +386,29 @@ fundamental/
 - Type-safe accessors: `fun_config_get_string()`, `fun_config_get_int()`, `fun_config_get_bool()`
 - Ergonomic `get_or_default()` variants for optional configuration values
 - `fun_config_has()` for existence checks without type conversion
+- `fun_config_for_each_ini()` enumerates the key/value pairs loaded from the INI
+  file (CLI/environment values excluded), with early stop and unspecified order
 - INI file auto-located at `{executable_dir}/{app_name}.ini`
 - Environment variables transformed: `"database.host"` → `MYAPP_DATABASE_HOST`
 - Cross-platform: Linux (`getenv`/`readlink`) and Windows (`GetEnvironmentVariableA`/`GetModuleFileNameA`)
+
+Enumerating INI keys (order is unspecified; `false` stops the walk):
+
+```c
+#include "fundamental/config/config.h"
+#include "fundamental/console/console.h"
+
+static bool print_key(String key, String value, void *context)
+{
+    (void)value;
+    (void)context;
+    fun_console_write_line(key);
+    return true;
+}
+
+size_tResult walk = fun_config_for_each_ini(config, print_key, NULL);
+// walk.value == pairs visited; keys/values stay valid until fun_config_destroy()
+```
 
 ### **Logging System**
 
@@ -595,7 +616,7 @@ MIT License
 
 | Module | Capabilities | Status |
 |--------|-------------|--------|
-| **Configuration** | Cascading config from CLI, env, INI files | Complete |
+| **Configuration** | Cascading config from CLI, env, INI files; INI key enumeration | Complete |
 | **Logging** | Centralized logging with levels, timestamps, multiple outputs | Complete |
 | **Startup Framework** | Ordered initialization phases with fail-fast | Complete |
 | **Shutdown Framework** | Coordinated cleanup in reverse init order | Complete |

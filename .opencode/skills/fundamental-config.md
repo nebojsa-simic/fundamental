@@ -30,7 +30,7 @@ I provide copy-paste examples for configuration management using the Fundamental
 **Cascade Priority (highest to lowest):**
 1. CLI arguments (`--config:key=value`)
 2. Environment variables (`APPNAME_KEY=value`)
-3. INI file (`~/.config/appname/appname.ini`)
+3. INI file (`{executable_dir}/{app_name}.ini`)
 
 ---
 
@@ -39,13 +39,13 @@ I provide copy-paste examples for configuration management using the Fundamental
 Load configuration with cascading sources.
 
 ```c
-#include "config/config.h"
-#include "console/console.h"
+#include "fundamental/config/config.h"
+#include "fundamental/console/console.h"
 
-int config_load_example(void)
+int config_load_example(int argc, const char **argv)
 {
-    // Load config (cascade: CLI → env → INI)
-    ConfigResult config_result = fun_config_load("myapp");
+    // Load config (cascade: CLI → env → INI); pass argc/argv to parse --config:
+    ConfigResult config_result = fun_config_load("myapp", argc, argv);
     if (fun_error_is_error(config_result.error)) {
         fun_console_error_line("Failed to load configuration");
         return 1;
@@ -63,7 +63,7 @@ int config_load_example(void)
 **What gets loaded:**
 - CLI: `./myapp --config:database.host=localhost`
 - Env: `MYAPP_DATABASE_HOST=localhost`
-- INI: `~/.config/myapp/myapp.ini`
+- INI: `{executable_dir}/myapp.ini`
 
 ---
 
@@ -72,8 +72,8 @@ int config_load_example(void)
 Get a required string configuration value.
 
 ```c
-#include "config/config.h"
-#include "console/console.h"
+#include "fundamental/config/config.h"
+#include "fundamental/console/console.h"
 
 void required_string_example(Config *config)
 {
@@ -103,7 +103,7 @@ void required_string_example(Config *config)
 Get an optional value with a sensible default.
 
 ```c
-#include "config/config.h"
+#include "fundamental/config/config.h"
 
 void optional_with_default_example(Config *config)
 {
@@ -136,13 +136,11 @@ int64_t max_connections = fun_config_get_int_or_default(config, "pool.max", 10);
 Understanding the cascade priority.
 
 ```ini
-# File: ~/.config/myapp/myapp.ini
-[database]
-host = localhost
-port = 5432
-
-[debug]
-enabled = false
+# File: {executable_dir}/myapp.ini
+# The dialect is flat: section headers are ignored/decorative.
+database.host = localhost
+database.port = 5432
+debug.enabled = false
 ```
 
 ```bash
@@ -177,7 +175,7 @@ bool debug = fun_config_get_bool_or_default(config, "debug.enabled", false);
 Get various configuration value types.
 
 ```c
-#include "config/config.h"
+#include "fundamental/config/config.h"
 
 void get_all_types_example(Config *config)
 {
@@ -207,21 +205,17 @@ void get_all_types_example(Config *config)
 
 ## Task: Nested Configuration Keys
 
-Access nested configuration sections.
+Nested keys are expressed with dots in a flat INI file. Section headers are
+ignored by the parser, so do not rely on them.
 
 ```ini
-# INI file format
-[database]
-host = localhost
-port = 5432
-
-[database.connection]
-timeout = 30
-retries = 3
-
-[logging]
-level = info
-file = /var/log/myapp.log
+# INI file format (flat key=value; dots express hierarchy)
+database.host = localhost
+database.port = 5432
+database.connection.timeout = 30
+database.connection.retries = 3
+logging.level = info
+logging.file = /var/log/myapp.log
 ```
 
 ```c

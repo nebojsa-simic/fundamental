@@ -93,8 +93,8 @@ Platform-specific code goes ONLY in `arch/`. Never put OS-specific logic in `src
 | Filesystem | Complete | `fun_filesystem_create_directory()`, path utils, `fun_filesystem_walk_init/next/close()` |
 | TSV | Complete | `fun_tsv_init()`, `fun_tsv_next()` |
 | Platform | Complete | `fun_platform_get()`, OS/arch detection via arch layer |
-| Collections | Complete | Arrays, HashMaps, RB-Trees, Sets |
-| Config | In Dev | `fun_config_load()`, cascading CLI > env > INI |
+| Collections | Complete | Arrays, HashMaps (incl. `fun_hashmap_for_each()`), RB-Trees, Sets |
+| Config | Complete | `fun_config_load()`, cascading CLI > env > INI, `fun_config_for_each_ini()` |
 | Network | Complete | `fun_network_tcp_connect()`, `fun_network_tcp_send()`, `fun_network_tcp_receive_exact()`, `fun_network_udp_send()`, `fun_network_tls_connect()`, `fun_network_tls_upgrade()` |
 | HTTP | Complete | `fun_http_get()` — GET over HTTP/HTTPS, redirects, chunked, truncation |
 | DNS | Complete | `fun_dns_resolve()`, `fun_dns_resolve_a()` — A-record (IPv4) |
@@ -111,7 +111,7 @@ Each test directory under `tests/` has:
 - Tests validate both success and error conditions
 - Test names follow `test_<function_under_test>` pattern
 
-Test modules: async, bignumber, collections, console, crypto, dns, filesystem, hashmap, http, memory, network, network-server, process, rbtree, set, stream, string_*, tls, file_*
+Test modules: async, bignumber, collections, config, console, crypto, dns, filesystem, hashmap, http, memory, network, network-server, process, rbtree, set, stream, string_*, tls, file_*
 
 ## OpenSpec Workflow
 
@@ -133,10 +133,10 @@ Specialized skills in `.opencode/skills/` provide copy-paste examples for common
 | Console | `fundamental-console.md` | Output, progress bars, errors |
 | Directory | `fundamental-directory.md` | Create, list, remove, iterate |
 | String | `fundamental-string.md` | Copy, join, template, convert |
-| Collections | `fundamental-collections.md` | Arrays, hashmaps, sets, RB-trees |
+| Collections | `fundamental-collections.md` | Arrays, hashmaps (incl. iteration), sets, RB-trees |
 | Async | `fundamental-async.md` | Await with timeout, poll |
 | Process | `fundamental-process.md` | Spawn processes, capture stdout/stderr |
-| Config | `fundamental-config.md` | Load config, cascade sources |
+| Config | `fundamental-config.md` | Load config, cascade sources, enumerate INI keys |
 | Network | `fundamental-network.md` | Simple async TCP/UDP client, address parse, TLS connect/upgrade, overflow-buffered receive |
 | HTTP | `fundamental-http.md` | Async HTTP/1.1 GET over HTTP/HTTPS, redirects, chunked, truncation |
 | DNS | `fundamental-dns.md` | Resolve hostnames to IPv4 (A-record) over UDP |

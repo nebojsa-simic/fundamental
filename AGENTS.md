@@ -111,6 +111,7 @@ Current test directories:
 
 - `async/` - Async operations and process spawn
 - `collections/` - Dynamic arrays
+- `config/` - Configuration cascade, INI parsing, INI key enumeration
 - `console/` - Console I/O
 - `filesystem/` - Directory and path operations
 - `hashmap/` - Hash map operations
@@ -219,8 +220,10 @@ Before archiving a change, verify:
 
 - The CLI will move the directory to `openspec/changes/archive/`
 - The CLI will sync specs to `openspec/specs/`
-- The CLI will commit the changes
+- Some CLI versions also create the git commit; **verify with `git status`**
+  (observed: `openspec` 2.1.1 archives and syncs but does not commit)
 - **DO NOT** run `git add` or `git commit` for OpenSpec archive operations
+  unless the CLI did not commit and the user explicitly asked you to
 
 ### OpenSpec Archive: Never Do This
 
@@ -261,9 +264,9 @@ Skills are located in `.opencode/skills/` and cover these domains:
 | **Console** | `fundamental-console.md` | Output text, progress bars, error messages |
 | **Directory** | `fundamental-directory.md` | Create, list, remove directories, iterate files |
 | **String** | `fundamental-string.md` | Copy, join, template, convert, compare strings |
-| **Collections** | `fundamental-collections.md` | Arrays, hashmaps, sets, red-black trees |
+| **Collections** | `fundamental-collections.md` | Arrays, hashmaps (including `fun_hashmap_for_each`), sets, red-black trees |
 | **Async** | `fundamental-async.md` | Await results, poll status, spawn processes |
-| **Config** | `fundamental-config.md` | Load configuration, cascade sources, get values |
+| **Config** | `fundamental-config.md` | Load configuration, cascade sources, get values, enumerate INI keys |
 | **Shutdown** | `fundamental-shutdown.md` | Graceful shutdown, cleanup handlers, Ctrl+C handling |
 | **Network** | `fundamental-network.md` | Async TCP/UDP client, address parse, TLS connect/upgrade |
 | **HTTP** | `fundamental-http.md` | Async HTTP/1.1 GET over HTTP/HTTPS, redirects, chunked, truncation |
@@ -330,6 +333,37 @@ Skills can serve as:
 - **Usage examples** - See how to use library functions correctly
 - **Learning resource** - Understand library patterns and conventions
 - **Quick reference** - Look up common operations without reading headers
+
+## Module Notes
+
+### Config Key Enumeration
+
+To list the keys that exist in an INI source (not CLI or environment), use
+`fun_config_for_each_ini()` from `fundamental/config/config.h`:
+
+```c
+static bool visit_ini_pair(String key, String value, void *context)
+{
+    (void)context;
+    // key/value point into the Config; valid until fun_config_destroy()
+    fun_console_write_line(key);
+    return true; /* false stops early; that is still a successful walk */
+}
+
+size_tResult walk = fun_config_for_each_ini(config, visit_ini_pair, NULL);
+// walk.value == number of pairs visited (includes the pair that stopped it)
+```
+
+- Only INI pairs are visited; `--config:` and `APPNAME_` values are excluded.
+- Order is unspecified. Lines the parser ignores (comments, blank lines,
+  section headers, malformed lines) are absent.
+- NULL `Config` or NULL visitor returns `ERROR_CODE_NULL_POINTER`; a missing INI
+  file succeeds and visits zero pairs.
+- For generic map traversal, use `fun_hashmap_for_each()` (same callback shape;
+  return `false` to stop). Do not mutate a map during the walk.
+
+See `.opencode/skills/fundamental-config.md`,
+`.opencode/skills/fundamental-collections.md`, and `demos/ini-config/`.
 
 ## Code Style Guidelines
 
