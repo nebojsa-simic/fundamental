@@ -411,6 +411,18 @@ Skills can serve as:
   - Windows: `build-windows-amd64.bat`
   - Linux: `build-linux-amd64.sh`
 - Tests should include validation for success and error conditions
+- **No platform `#ifdef` in shared test sources.** Test code that needs
+  OS services (threads, raw sockets, sleep) goes through the arch layer,
+  exactly like library code, but test-scoped: the test-only loopback
+  peer lives in `tests/test_peer_<platform>.c` behind the
+  portable `tests/network_peer.h`, and each platform build
+  script compiles its own arch unit. Keep test scaffolding under
+  `tests/` — never under the vendored `arch/`, `src/` or `include/`
+  trees, which `fundamental-cli` compiles into user projects. Shared
+  test files (`tests/http`, `tests/network`) contain no
+  `#ifdef _WIN32`, `windows.h`, `pthread.h`, socket types or thread
+  calls. `tests/fileRead` (`test.c` / `test_linux.c`) is the older,
+  file-scoped example.
 - Test names start with `test_` and follow function-under-test naming
 - Include negative tests (expected failures) to verify error handling
 - Test output convention (match the existing suites, e.g. `tests/crypto`):

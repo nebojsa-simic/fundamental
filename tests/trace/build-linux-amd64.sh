@@ -1,7 +1,7 @@
 #!/bin/bash
 
 gcc \
-    --std=c17 -Os \
+    --std=c17 -D_POSIX_C_SOURCE=200809L -Os \
     -I ../../include \
     test.c \
     ../../arch/memory/linux-amd64/memory.c \

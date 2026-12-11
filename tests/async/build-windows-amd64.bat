@@ -12,6 +12,7 @@ gcc ^
     ../../arch/console/windows-amd64/console.c ^
     ../../src/string/stringConversion.c ^
     ../../src/string/stringOperations.c ^
+    ../../arch/timing/windows-amd64/timing.c ^
     -o test.exe 
 
 REM Strip unnecessary symbols

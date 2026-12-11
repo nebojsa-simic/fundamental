@@ -4,14 +4,14 @@ set -e
 PROJECT_ROOT=../..
 
 gcc \
-    --std=c17 -O0 -g \
+    --std=c17 -D_POSIX_C_SOURCE=200809L -O0 -g -pthread \
     -I "$PROJECT_ROOT/include" \
+    -I "$PROJECT_ROOT/tests" \
     test_http.c \
+    "$PROJECT_ROOT/tests/test_peer_linux-amd64.c" \
     "$PROJECT_ROOT/src/http/http.c" \
     "$PROJECT_ROOT/src/network/network.c" \
-    "$PROJECT_ROOT/src/network/server/server.c" \
     "$PROJECT_ROOT/arch/network/linux-amd64/network.c" \
-    "$PROJECT_ROOT/arch/network/server/linux-amd64/server.c" \
     "$PROJECT_ROOT/src/async/async.c" \
     "$PROJECT_ROOT/arch/async/linux-amd64/async.c" \
     "$PROJECT_ROOT/src/config/config.c" \
@@ -29,6 +29,25 @@ gcc \
     "$PROJECT_ROOT/src/string/stringConversion.c" \
     "$PROJECT_ROOT/src/string/stringOperations.c" \
     "$PROJECT_ROOT/src/string/stringValidation.c" \
+    "$PROJECT_ROOT/src/tls/tls_prf.c" \
+    "$PROJECT_ROOT/src/tls/tls_record.c" \
+    "$PROJECT_ROOT/src/tls/tls_keys.c" \
+    "$PROJECT_ROOT/src/tls/tls_handshake.c" \
+    "$PROJECT_ROOT/src/tls/tls_default_roots.c" \
+    "$PROJECT_ROOT/src/crypto/tls_root_certs.c" \
+    "$PROJECT_ROOT/src/crypto/sha256.c" \
+    "$PROJECT_ROOT/src/crypto/sha384.c" \
+    "$PROJECT_ROOT/src/crypto/hmac.c" \
+    "$PROJECT_ROOT/src/crypto/aes.c" \
+    "$PROJECT_ROOT/src/crypto/aes_gcm.c" \
+    "$PROJECT_ROOT/src/crypto/ec_p256.c" \
+    "$PROJECT_ROOT/src/crypto/ec_p384.c" \
+    "$PROJECT_ROOT/src/crypto/rsa.c" \
+    "$PROJECT_ROOT/src/crypto/x509.c" \
+    "$PROJECT_ROOT/src/crypto/pem.c" \
+    "$PROJECT_ROOT/src/bignumber/bignumber.c" \
+    "$PROJECT_ROOT/src/random/random.c" \
+    "$PROJECT_ROOT/arch/timing/linux-amd64/timing.c" \
     "$PROJECT_ROOT/src/console/console.c" \
     "$PROJECT_ROOT/arch/console/linux-amd64/console.c" \
     -o test

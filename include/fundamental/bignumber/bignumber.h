@@ -68,9 +68,11 @@ BigNumber fun_bignumber_shift_right_one(const BigNumber *a);
  * Caller guarantees a, b < modulus and all values share the same
  * limb count.
  *
- * fun_bignumber_modular_inverse requires a != 0 and a prime modulus
- * (it uses Fermat's little theorem, a^(modulus-2) mod modulus). For
- * a == 0 it returns 0, which is not a valid inverse; callers must
+ * fun_bignumber_modular_inverse requires an odd prime modulus and a
+ * non-zero operand. It uses a binary extended GCD with a fixed
+ * iteration count (2 * modulus_bits + 2) and masked, branchless updates,
+ * so its timing does not depend on the operand values. It returns 0 when
+ * there is no inverse; 0 is never a valid inverse, so callers must
  * ensure a != 0.
  * ------------------------------------------------------------------ */
 

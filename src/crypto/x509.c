@@ -1051,6 +1051,38 @@ static int verify_signed_by(const fun_crypto_x509_cert *child,
 	}
 }
 
+/*
+ * True when two certificates carry the same subject DN and the same
+ * public key, i.e. they represent the same identity. Used to recognise
+ * a trust anchor served in the chain without re-verifying its
+ * self-signature (the anchor is trusted by identity, not by signature).
+ */
+static int cert_identity_equal(const fun_crypto_x509_cert *a,
+							   const fun_crypto_x509_cert *b)
+{
+	if (a->subject_len != b->subject_len ||
+		!bytes_equal(a->subject, b->subject, a->subject_len))
+		return 0;
+	if (a->key_type != b->key_type)
+		return 0;
+	switch (a->key_type) {
+	case FUN_CRYPTO_X509_KEY_EC_P256:
+		return a->public_key_valid && b->public_key_valid &&
+			   bytes_equal(a->public_key.x, b->public_key.x, 32) &&
+			   bytes_equal(a->public_key.y, b->public_key.y, 32);
+	case FUN_CRYPTO_X509_KEY_EC_P384:
+		return bytes_equal(a->public_key_p384.x, b->public_key_p384.x, 48) &&
+			   bytes_equal(a->public_key_p384.y, b->public_key_p384.y, 48);
+	case FUN_CRYPTO_X509_KEY_RSA:
+		return a->rsa_key.modulus_len == b->rsa_key.modulus_len &&
+			   bytes_equal(a->rsa_key.modulus, b->rsa_key.modulus,
+						   a->rsa_key.modulus_len) &&
+			   a->rsa_key.exponent == b->rsa_key.exponent;
+	default:
+		return 0;
+	}
+}
+
 int fun_crypto_x509_validate_chain_at(const fun_crypto_x509_cert *certs,
 									  size_t num_certs,
 									  const fun_crypto_x509_cert *trusted_roots,
@@ -1083,10 +1115,28 @@ int fun_crypto_x509_validate_chain_at(const fun_crypto_x509_cert *certs,
 			return ERROR_CODE_TLS_CERTIFICATE_INVALID;
 	}
 
-	for (i = 0; i < num_roots; i++) {
-		if (verify_signed_by(&certs[num_certs - 1], &trusted_roots[i]) == 0) {
-			found_root = 1;
-			break;
+	/* Trust-anchor identity: a served certificate that is the same
+	   identity (subject + public key) as a bundled root is trusted
+	   without signature-verifying it. Only apply this when the chain
+	   has a separate leaf, so a lone self-signed certificate still has
+	   to verify against the bundle instead of being trusted on
+	   identity alone. Otherwise fall back to signature verification. */
+	if (num_certs >= 2) {
+		for (i = 0; i < num_roots; i++) {
+			if (cert_identity_equal(&certs[num_certs - 1],
+									&trusted_roots[i])) {
+				found_root = 1;
+				break;
+			}
+		}
+	}
+	if (!found_root) {
+		for (i = 0; i < num_roots; i++) {
+			if (verify_signed_by(&certs[num_certs - 1], &trusted_roots[i]) ==
+				0) {
+				found_root = 1;
+				break;
+			}
 		}
 	}
 	if (!found_root)

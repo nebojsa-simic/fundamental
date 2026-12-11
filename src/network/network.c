@@ -422,6 +422,8 @@ voidResult fun_network_address_to_string(NetworkAddress address, char *out_buf,
 struct TcpNetworkConnection_s {
 	intptr_t fd; /* socket fd; -1 = not connected */
 	int in_use;
+	int owns_conn; /* running connect op owns this slot (connect entry
+	                * points set it; upgrade entry point clears it) */
 	Memory rx_buf; /* overflow / staging buffer */
 	size_t rx_head; /* offset of first valid byte in rx_buf */
 	size_t rx_len; /* bytes of valid data in rx_buf */
@@ -493,6 +495,7 @@ static void pool_init(void)
 	for (int i = 0; i < NETWORK_POOL_SIZE; i++) {
 		conn_pool[i].fd = -1;
 		conn_pool[i].in_use = 0;
+		conn_pool[i].owns_conn = 0;
 		conn_pool[i].rx_buf = (Memory)0;
 		conn_pool[i].rx_head = 0;
 		conn_pool[i].rx_len = 0;
@@ -518,19 +521,33 @@ static struct TcpNetworkConnection_s *pool_acquire(void)
 	pool_init();
 	for (int i = 0; i < NETWORK_POOL_SIZE; i++) {
 		if (!conn_pool[i].in_use) {
-			conn_pool[i].in_use = 1;
-			conn_pool[i].fd = -1;
-			conn_pool[i].rx_head = 0;
-			conn_pool[i].rx_len = 0;
-			conn_pool[i].op_type = CONN_OP_NONE;
-			conn_pool[i].tcp_connected = 0;
-			conn_pool[i].tls_active = 0;
-			conn_pool[i].tls_hs = (TlsHandshake *)0;
-			conn_pool[i].tls_out_conn = (OutputTcpNetworkConnection)0;
-			conn_pool[i].tls_num_roots = 0;
-			conn_pool[i].tls_plain_head = 0;
-			conn_pool[i].tls_plain_len = 0;
-			return &conn_pool[i];
+			struct TcpNetworkConnection_s *conn = &conn_pool[i];
+			uint8_t *p;
+			size_t j;
+
+			conn->in_use = 1;
+			conn->owns_conn = 0;
+			conn->fd = -1;
+			conn->rx_head = 0;
+			conn->rx_len = 0;
+			conn->rx_cap = 0;
+			conn->op_type = CONN_OP_NONE;
+			p = (uint8_t *)&conn->op;
+			for (j = 0; j < sizeof(conn->op); j++)
+				p[j] = 0;
+			conn->tcp_connected = 0;
+			conn->tls_active = 0;
+			conn->tls_hs = (TlsHandshake *)0;
+			conn->tls_out_conn = (OutputTcpNetworkConnection)0;
+			conn->tls_num_roots = 0;
+			p = (uint8_t *)&conn->tls_keys;
+			for (j = 0; j < sizeof(TlsSessionKeys); j++)
+				p[j] = 0;
+			conn->tls_plain_head = 0;
+			conn->tls_plain_len = 0;
+			conn->tls_plain_cap = 0;
+			conn->tls_tx_cap = 0;
+			return conn;
 		}
 	}
 	return (struct TcpNetworkConnection_s *)0;
@@ -582,6 +599,20 @@ static AsyncStatus poll_connect(AsyncResult *result)
 	struct TcpNetworkConnection_s *conn =
 		(struct TcpNetworkConnection_s *)result->state;
 
+	if (!conn) {
+		result->status = ASYNC_ERROR;
+		result->error = ERROR_RESULT_NETWORK_INVALID_STATE;
+		return ASYNC_ERROR;
+	}
+	if (result->error.code == ERROR_CODE_ASYNC_TIMEOUT) {
+		/* Cancellation: this op owns the slot — release it. */
+		pool_release(conn);
+		result->state = (void *)0;
+		result->status = ASYNC_ERROR;
+		result->error = ERROR_RESULT_ASYNC_TIMEOUT;
+		return ASYNC_ERROR;
+	}
+
 	int rc = fun_network_arch_tcp_poll_connect(conn->fd);
 	if (rc == 0) {
 		/* Still pending */
@@ -602,6 +633,7 @@ static AsyncStatus poll_connect(AsyncResult *result)
 		conn->rx_head = 0;
 		conn->rx_len = 0;
 		conn->op_type = CONN_OP_NONE;
+		conn->owns_conn = 0; /* the caller now owns the connection */
 		*(conn->op.connect.out_conn) = conn;
 		result->status = ASYNC_COMPLETED;
 		result->error = ERROR_RESULT_NO_ERROR;
@@ -713,17 +745,17 @@ static AsyncStatus poll_recv_exact(AsyncResult *result)
 		result->status = ASYNC_PENDING;
 		return ASYNC_PENDING;
 	}
+	if (rc == -2) {
+		/* Peer closed the connection gracefully */
+		conn->op_type = CONN_OP_NONE;
+		result->status = ASYNC_ERROR;
+		result->error = ERROR_RESULT_NETWORK_CLOSED;
+		return ASYNC_ERROR;
+	}
 	if (rc == -1) {
 		conn->op_type = CONN_OP_NONE;
 		result->status = ASYNC_ERROR;
 		result->error = ERROR_RESULT_NETWORK_RECEIVE_FAILED;
-		return ASYNC_ERROR;
-	}
-	if (got == 0) {
-		/* EOF / connection closed */
-		conn->op_type = CONN_OP_NONE;
-		result->status = ASYNC_ERROR;
-		result->error = ERROR_RESULT_NETWORK_CLOSED;
 		return ASYNC_ERROR;
 	}
 	conn->rx_len += got;
@@ -819,6 +851,11 @@ static int tls_hs_recv(void *ctx, uint8_t *data, size_t len, size_t *got)
 		*got = 0;
 		return 1;
 	}
+	if (rc == -2) {
+		/* Graceful close: read_record treats a zero-byte read as EOF. */
+		*got = 0;
+		return 0;
+	}
 	if (rc < 0) {
 		*got = 0;
 		return -1;
@@ -832,6 +869,27 @@ static AsyncStatus poll_tls_handshake(AsyncResult *result)
 	struct TcpNetworkConnection_s *conn =
 		(struct TcpNetworkConnection_s *)result->state;
 	int st;
+
+	if (!conn) {
+		result->status = ASYNC_ERROR;
+		result->error = ERROR_RESULT_NETWORK_INVALID_STATE;
+		return ASYNC_ERROR;
+	}
+	if (result->error.code == ERROR_CODE_ASYNC_TIMEOUT) {
+		/* Cancellation: release the slot only when the entry point that
+		 * started this handshake owns it (connect); an upgrade handshake
+		 * runs on a caller-owned connection. */
+		if (conn->owns_conn) {
+			pool_release(conn);
+		} else if (conn->tls_hs) {
+			fun_tls_handshake_destroy(conn->tls_hs);
+			conn->tls_hs = (TlsHandshake *)0;
+		}
+		result->state = (void *)0;
+		result->status = ASYNC_ERROR;
+		result->error = ERROR_RESULT_ASYNC_TIMEOUT;
+		return ASYNC_ERROR;
+	}
 
 	if (!conn->tcp_connected) {
 		int rc = fun_network_arch_tcp_poll_connect(conn->fd);
@@ -855,7 +913,15 @@ static AsyncStatus poll_tls_handshake(AsyncResult *result)
 	}
 	if (st == TLS_HS_FAILED) {
 		ErrorResult e = fun_tls_handshake_error(conn->tls_hs);
-		pool_release(conn);
+		if (conn->owns_conn) {
+			pool_release(conn);
+		} else {
+			/* Upgrade failed on a caller-owned connection: drop the
+			 * handshake state but leave the socket to the caller. */
+			fun_tls_handshake_destroy(conn->tls_hs);
+			conn->tls_hs = (TlsHandshake *)0;
+		}
+		result->state = (void *)0;
 		result->status = ASYNC_ERROR;
 		result->error = e;
 		return ASYNC_ERROR;
@@ -863,6 +929,7 @@ static AsyncStatus poll_tls_handshake(AsyncResult *result)
 
 	conn->tls_keys = *fun_tls_handshake_keys(conn->tls_hs);
 	conn->tls_active = 1;
+	conn->owns_conn = 0; /* the caller now owns the connection */
 	fun_tls_handshake_destroy(conn->tls_hs);
 	conn->tls_hs = (TlsHandshake *)0;
 	conn->rx_head = 0;
@@ -993,6 +1060,12 @@ static AsyncStatus poll_recv_exact_tls(AsyncResult *result)
 					result->status = ASYNC_PENDING;
 					return ASYNC_PENDING;
 				}
+				if (rc == -2) {
+					conn->op_type = CONN_OP_NONE;
+					result->status = ASYNC_ERROR;
+					result->error = ERROR_RESULT_NETWORK_CLOSED;
+					return ASYNC_ERROR;
+				}
 				if (rc < 0) {
 					conn->op_type = CONN_OP_NONE;
 					result->status = ASYNC_ERROR;
@@ -1018,6 +1091,12 @@ static AsyncStatus poll_recv_exact_tls(AsyncResult *result)
 					conn->op.recv_exact.received = received;
 					result->status = ASYNC_PENDING;
 					return ASYNC_PENDING;
+				}
+				if (rc == -2) {
+					conn->op_type = CONN_OP_NONE;
+					result->status = ASYNC_ERROR;
+					result->error = ERROR_RESULT_NETWORK_CLOSED;
+					return ASYNC_ERROR;
 				}
 				if (rc < 0) {
 					conn->op_type = CONN_OP_NONE;
@@ -1113,6 +1192,7 @@ AsyncResult fun_network_tcp_connect(NetworkAddress address,
 	}
 
 	conn->fd = fd;
+	conn->owns_conn = 1;
 	conn->op_type = CONN_OP_CONNECT;
 	conn->op.connect.out_conn = out_conn;
 	*out_conn = (TcpNetworkConnection)0;
@@ -1283,6 +1363,7 @@ AsyncResult fun_network_tls_connect(NetworkAddress address,
 	}
 
 	conn->fd = fd;
+	conn->owns_conn = 1;
 	conn->tcp_connected = 0;
 	conn->tls_out_conn = out_conn;
 	*out_conn = (TcpNetworkConnection)0;
@@ -1326,6 +1407,7 @@ AsyncResult fun_network_tls_upgrade(TcpNetworkConnection conn,
 	}
 
 	conn->tcp_connected = 1;
+	conn->owns_conn = 0; /* the connection is caller-owned */
 	conn->tls_out_conn = (OutputTcpNetworkConnection)0;
 	conn->tls_num_roots =
 		fun_tls_default_roots(conn->tls_roots, NETWORK_TLS_MAX_ROOTS);

@@ -395,6 +395,26 @@ static AsyncStatus http_poll(AsyncResult *result)
 {
 	HttpState *st = (HttpState *)result->state;
 
+	if (!st) {
+		result->status = ASYNC_ERROR;
+		result->error = ERROR_RESULT_NETWORK_INVALID_STATE;
+		return ASYNC_ERROR;
+	}
+	if (result->error.code == ERROR_CODE_ASYNC_TIMEOUT) {
+		/* Cancellation: forward the marker to a pending sub-op (during
+		 * connect the sub-op owns the connection slot), then release
+		 * what this state owns. */
+		if (st->sub_started && st->sub.status == ASYNC_PENDING) {
+			st->sub.error = ERROR_RESULT_ASYNC_TIMEOUT;
+			st->sub.poll(&st->sub);
+		}
+		close_conn(st);
+		free_state(result, st);
+		result->status = ASYNC_ERROR;
+		result->error = ERROR_RESULT_ASYNC_TIMEOUT;
+		return ASYNC_ERROR;
+	}
+
 	for (;;) {
 		switch (st->phase) {
 		case HTTP_PH_CONNECT: {
@@ -484,10 +504,16 @@ static AsyncStatus http_poll(AsyncResult *result)
 				http_fail(result, st, ERROR_RESULT_BUFFER_TOO_SMALL);
 				return ASYNC_ERROR;
 			}
-			if (st->hdrlen >= 4 && st->hdrbuf[st->hdrlen - 4] == '\r' &&
-				st->hdrbuf[st->hdrlen - 3] == '\n' &&
-				st->hdrbuf[st->hdrlen - 2] == '\r' &&
-				st->hdrbuf[st->hdrlen - 1] == '\n') {
+			if ((st->hdrlen >= 4 &&
+				 st->hdrbuf[st->hdrlen - 4] == '\r' &&
+				 st->hdrbuf[st->hdrlen - 3] == '\n' &&
+				 st->hdrbuf[st->hdrlen - 2] == '\r' &&
+				 st->hdrbuf[st->hdrlen - 1] == '\n') ||
+				/* The status line's CRLF was already consumed by the
+				 * status phase, so a leading blank line (just CRLF)
+				 * means the response head ends with zero headers. */
+				(st->hdrlen == 2 && st->hdrbuf[0] == '\r' &&
+				 st->hdrbuf[1] == '\n')) {
 				const char *loc = (const char *)0;
 				size_t loclen = 0;
 				if (parse_headers(st, &loc, &loclen) != 0) {
@@ -601,9 +627,14 @@ static AsyncStatus http_poll(AsyncResult *result)
 			if (s == ASYNC_PENDING)
 				return ASYNC_PENDING;
 			if (s == ASYNC_ERROR) {
-				/* Closed by peer: normal end of a close-delimited body. */
-				http_finish(result, st);
-				return ASYNC_COMPLETED;
+				if (st->sub.error.code == ERROR_CODE_NETWORK_CLOSED) {
+					/* Closed by peer: normal end of a close-delimited
+					 * body. A TLS alert is treated the same way. */
+					http_finish(result, st);
+					return ASYNC_COMPLETED;
+				}
+				http_fail(result, st, st->sub.error);
+				return ASYNC_ERROR;
 			}
 			body_byte(st, b);
 			break;

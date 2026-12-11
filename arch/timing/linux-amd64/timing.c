@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <time.h>
 
 int64_t fun_timing_now_unix(void)

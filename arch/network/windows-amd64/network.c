@@ -197,7 +197,8 @@ int fun_network_arch_tcp_send(intptr_t fd, const void *data, size_t len,
  * fun_network_arch_tcp_recv
  *
  * Non-blocking recv.
- * Returns 0 = ok (*received set), 1 = would-block, -1 = error/eof.
+ * Returns 0 = ok (*received set), 1 = would-block, -1 = hard error,
+ * -2 = graceful close by the peer (end of stream, no data).
  * ------------------------------------------------------------------ */
 
 int fun_network_arch_tcp_recv(intptr_t fd, void *data, size_t len,
@@ -210,12 +211,7 @@ int fun_network_arch_tcp_recv(intptr_t fd, void *data, size_t len,
 		return -1;
 	}
 	if (n == 0)
-		return -1; /* remote close — returns -1 same as a socket error.
-		            * TODO: distinguish clean EOF (NETWORK_CLOSED) from
-		            * hard errors (NETWORK_RECEIVE_FAILED) by returning a
-		            * separate rc (e.g. -2) so the core can set the correct
-		            * error code. Callers that need to detect graceful close
-		            * vs. receive failure are affected. */
+		return -2; /* remote closed the connection gracefully */
 	*received = (size_t)n;
 	return 0;
 }

@@ -3,6 +3,7 @@
 #include "fundamental/console/console.h"
 #include "fundamental/crypto/crypto.h"
 #include "fundamental/error/error.h"
+#include "fundamental/timing/timing.h"
 
 #include "test_certs.h"
 
@@ -147,6 +148,228 @@ static void test_ecdsa_p384(void)
 	bad_hash[0] ^= 0x01;
 	expect(fun_crypto_ecdsa_p384_verify(bad_hash, &pub, r, s) != 0,
 		   "test_ecdsa_p384_tampered");
+}
+
+/*
+ * Timing bound for one ECDSA P-384 verification, per the crypto spec:
+ * under 100 ms when optimized (-Os/-O2), under 2 s at -O0.
+ */
+static void test_ecdsa_p384_timing(void)
+{
+	static const char pub_x_hex[] =
+		"9783ef6060e5ed0a221bb9caa255b59d8097bae3e3784fd738a1e56e3c0f5f51"
+		"274e771e86336b14b6afdfaf3ca628c7";
+	static const char pub_y_hex[] =
+		"9f619c0f3b196b4d7d069b1da058f8baa8698565a36df6422540e0b9af9433cc"
+		"92a3d9cc940e9b110c361a3b8cfca4ac";
+	static const char r_hex[] =
+		"f1b3fbc74aabb9b6f22d20ed79a18f7566cfb3beb84bd651e7b7b801ee9ba12b"
+		"f3c500de24b602082a143531f65d5e00";
+	static const char s_hex[] =
+		"0178187384b6ec087b8d0e3a7cd15096d2780471e98fb9f50117e5c1160e5d81"
+		"78526a76afea43c9ded1891763189dce";
+	static const char hash_hex[] =
+		"cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed"
+		"8086072ba1e7cc2358baeca134c825a7";
+	fun_crypto_ec_p384_point pub;
+	uint8_t hash[48], r[48], s[48];
+	uint64_t bound_ns;
+	uint64_t t0, t1, elapsed, sample;
+	int batch;
+	int ok = 1;
+
+	hex_decode(pub_x_hex, pub.x, 48);
+	hex_decode(pub_y_hex, pub.y, 48);
+	hex_decode(r_hex, r, 48);
+	hex_decode(s_hex, s, 48);
+	hex_decode(hash_hex, hash, 48);
+
+#if defined(__OPTIMIZE_SIZE__) || defined(__OPTIMIZE__)
+	bound_ns = 100ULL * 1000ULL * 1000ULL; /* 100 ms */
+#else
+	bound_ns = 2000ULL * 1000ULL * 1000ULL; /* 2 s */
+#endif
+
+	/* Warm-up run (not timed). */
+	if (fun_crypto_ecdsa_p384_verify(hash, &pub, r, s) != 0)
+		ok = 0;
+
+	/* The minimum of many independent single-verify samples filters
+	   scheduler and clock noise while still measuring the code's
+	   duration against the same bound. */
+	elapsed = ~(uint64_t)0;
+	for (batch = 0; batch < 12; batch++) {
+		t0 = fun_timing_now_ns();
+		if (fun_crypto_ecdsa_p384_verify(hash, &pub, r, s) != 0)
+			ok = 0;
+		t1 = fun_timing_now_ns();
+
+		sample = t1 - t0;
+		if (sample < elapsed)
+			elapsed = sample;
+	}
+	{
+		char msg[32];
+		fun_string_from_int((int64_t)elapsed, 10, msg, sizeof(msg));
+		expect(ok && elapsed < bound_ns, "test_ecdsa_p384_timing");
+		if (!ok || elapsed >= bound_ns) {
+			fun_console_write("measured ns: ");
+			fun_console_write_line(msg);
+		}
+	}
+}
+
+/*
+ * Trust-anchor identity: a chain that includes the root must validate
+ * without signature-verifying the anchor. The with-root chain performs
+ * exactly one P-384 verification (leaf <- root); the root-removed chain
+ * performs the same one (leaf <- root via the bundle). Before the
+ * identity match the with-root chain performed two, so asserting
+ * min(with_root) < 1.5x min(without_root) discriminates the behaviour.
+ * Min-of-N keeps scheduler spikes out of the comparison; a mean can
+ * fail on a single slow batch.
+ */
+#define ANCHOR_TIMING_SAMPLES 7
+
+static void test_x509_anchor_identity_timing(void)
+{
+	fun_crypto_x509_cert leaf, root;
+	fun_crypto_x509_cert chain_with[2];
+	fun_crypto_x509_cert chain_without[1];
+	fun_crypto_x509_cert roots[1];
+	uint64_t t0, t1;
+	uint64_t best_with = UINT64_MAX;
+	uint64_t best_without = UINT64_MAX;
+	int i;
+	int ok;
+
+	ok = fun_crypto_x509_parse(test_p384_leaf_der,
+							   sizeof(test_p384_leaf_der), &leaf) == 0 &&
+		 fun_crypto_x509_parse(test_p384_root_der,
+							   sizeof(test_p384_root_der), &root) == 0;
+	chain_with[0] = leaf;
+	chain_with[1] = root;
+	chain_without[0] = leaf;
+	roots[0] = root;
+
+	if (!ok) {
+		expect(0, "test_x509_anchor_identity_timing");
+		return;
+	}
+
+	/* Warm-up (also checks both validations succeed). */
+	expect(fun_crypto_x509_validate_chain_at(chain_with, 2, roots, 1, NULL,
+											 1800000000) == 0 &&
+			   fun_crypto_x509_validate_chain_at(chain_without, 1, roots, 1,
+												  NULL, 1800000000) == 0,
+		   "test_x509_anchor_identity_valid");
+
+	for (i = 0; i < ANCHOR_TIMING_SAMPLES; i++) {
+		t0 = fun_timing_now_ns();
+		fun_crypto_x509_validate_chain_at(chain_with, 2, roots, 1, NULL,
+										  1800000000);
+		t1 = fun_timing_now_ns();
+		if (t1 - t0 < best_with)
+			best_with = t1 - t0;
+	}
+
+	for (i = 0; i < ANCHOR_TIMING_SAMPLES; i++) {
+		t0 = fun_timing_now_ns();
+		fun_crypto_x509_validate_chain_at(chain_without, 1, roots, 1, NULL,
+										  1800000000);
+		t1 = fun_timing_now_ns();
+		if (t1 - t0 < best_without)
+			best_without = t1 - t0;
+	}
+
+	expect(best_with * 2 < best_without * 3,
+		   "test_x509_anchor_identity_timing");
+}
+
+/*
+ * A single-certificate chain must not be trusted on identity alone: the
+ * chain has no separate leaf, so the served certificate still has to verify
+ * against the bundle. A forged copy of a root (same subject/SPKI, broken
+ * self-signature) must be rejected.
+ */
+static void test_x509_single_cert_identity_not_trusted(void)
+{
+	fun_crypto_x509_cert root, broken_root;
+	uint8_t broken[sizeof(test_p384_root_der)];
+	size_t i;
+	size_t off;
+	int ok;
+
+	for (i = 0; i < sizeof(test_p384_root_der); i++)
+		broken[i] = test_p384_root_der[i];
+
+	ok = fun_crypto_x509_parse(test_p384_root_der,
+							   sizeof(test_p384_root_der), &root) == 0;
+	if (ok) {
+		off = (size_t)(root.signature - root.der);
+		broken[off + root.signature_len - 1] ^= 0x01;
+	}
+	if (ok && fun_crypto_x509_parse(broken, sizeof(broken), &broken_root) != 0)
+		ok = 0;
+
+	if (ok) {
+		int rc = fun_crypto_x509_validate_chain_at(&broken_root, 1, &root, 1,
+												   NULL, 1800000000);
+		expect(rc != 0, "test_x509_single_cert_identity_not_trusted");
+	} else {
+		expect(0, "test_x509_single_cert_identity_not_trusted");
+	}
+}
+
+/*
+ * Deterministic proof of the trust-anchor identity path: leaf -> root
+ * signature verification needs only the root's intact public key, and
+ * the last chain certificate is accepted by identity (subject + SPKI)
+ * without verifying the anchor's own self-signature. The bundled root
+ * stays pristine; only the served chain copy is corrupted, so the
+ * served root is identical in subject/SPKI to the trusted anchor but
+ * its self-signature no longer verifies. Acceptance therefore proves
+ * the identity path: without it, signature verification against the
+ * pristine anchor key fails.
+ */
+static void test_x509_anchor_identity_bypasses_broken_self_signature(void)
+{
+	fun_crypto_x509_cert leaf, root, broken_root;
+	fun_crypto_x509_cert chain[2];
+	fun_crypto_x509_cert out_roots[1];
+	uint8_t broken[sizeof(test_p384_root_der)];
+	size_t i;
+	size_t off;
+	int ok;
+
+	for (i = 0; i < sizeof(test_p384_root_der); i++)
+		broken[i] = test_p384_root_der[i];
+
+	ok = fun_crypto_x509_parse(test_p384_leaf_der, sizeof(test_p384_leaf_der),
+							   &leaf) == 0 &&
+		 fun_crypto_x509_parse(test_p384_root_der, sizeof(test_p384_root_der),
+							   &root) == 0;
+	if (ok) {
+		off = (size_t)(root.signature - root.der);
+		broken[off + root.signature_len - 1] ^= 0x01;
+	}
+	if (ok && fun_crypto_x509_parse(broken, sizeof(broken), &broken_root) != 0)
+		ok = 0;
+
+	if (!ok) {
+		expect(0, "test_x509_anchor_identity_broken_self_signature");
+		return;
+	}
+
+	/* Served chain carries the corrupted copy; the trusted anchor is
+	   the pristine parsed root. */
+	chain[0] = leaf;
+	chain[1] = broken_root;
+	out_roots[0] = root;
+
+	expect(fun_crypto_x509_validate_chain_at(chain, 2, out_roots, 1, NULL,
+											 1800000000) == 0,
+		   "test_x509_anchor_identity_broken_self_signature");
 }
 
 static void test_x509_rsa_chain(void)
@@ -788,6 +1011,10 @@ int main(void)
 
 	test_rsa_verify();
 	test_ecdsa_p384();
+	test_ecdsa_p384_timing();
+	test_x509_anchor_identity_timing();
+	test_x509_single_cert_identity_not_trusted();
+	test_x509_anchor_identity_bypasses_broken_self_signature();
 	test_x509_rsa_chain();
 	test_x509_rsa_chain_tampered();
 	test_x509_p384_chain();

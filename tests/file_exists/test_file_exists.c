@@ -2,15 +2,8 @@
 #include "fundamental/memory/memory.h"
 #include "fundamental/console/console.h"
 
-#ifdef _WIN32
-#include <io.h>
+#include <stdio.h>
 #include <sys/stat.h>
-#include <direct.h>
-#else
-#include <sys/stat.h>
-#include <dirent.h>
-#include <unistd.h>
-#endif
 
 #define GREEN_CHECK "\033[0;32m✓\033[0m"
 #define RED_CROSS "\033[0;31m✗\033[0m"
@@ -70,6 +63,66 @@ static void suppress_unused(void)
 	(void)directory_exists_stdlib;
 }
 
+// ============================================================================
+// Fixture setup / teardown
+//
+// The assertions below expect fixture paths under test_output_file_exists/, but
+// that directory is ignored by git (and empty directories cannot be committed),
+// so the test creates what it needs and removes it again afterwards. The
+// directory name is unique to this suite so a parallel run of another test
+// (tests/filesystem also uses test_output/) cannot delete our fixtures.
+// ============================================================================
+
+static int g_failures = 0;
+
+// Create an empty fixture file, truncating an existing one.
+static int create_fixture_file(const char *path)
+{
+	FILE *file = fopen(path, "wb");
+	if (file == NULL) {
+		return 0;
+	}
+	fclose(file);
+	return 1;
+}
+
+static int create_fixture_dir(const char *path)
+{
+	MAKE_PATH(dir_path, path);
+	return fun_error_is_ok(fun_filesystem_create_directory(dir_path));
+}
+
+static void remove_fixture_dir(const char *path)
+{
+	MAKE_PATH(dir_path, path);
+	(void)fun_filesystem_remove_directory(dir_path);
+}
+
+static void setup_fixtures(void)
+{
+	if (!create_fixture_dir("test_output_file_exists") ||
+		!create_fixture_dir("test_output_file_exists/existing_dir") ||
+		!create_fixture_dir("test_output_file_exists/dir_exists_test") ||
+		!create_fixture_dir("test_output_file_exists/path_exists_dir") ||
+		!create_fixture_file("test_output_file_exists/file_exists_test.txt") ||
+		!create_fixture_file("test_output_file_exists/existing_file.txt") ||
+		!create_fixture_file("test_output_file_exists/path_exists_file.txt")) {
+		fun_console_write_line("FAIL: fixture setup");
+		g_failures++;
+	}
+}
+
+static void cleanup_fixtures(void)
+{
+	(void)remove("test_output_file_exists/file_exists_test.txt");
+	(void)remove("test_output_file_exists/existing_file.txt");
+	(void)remove("test_output_file_exists/path_exists_file.txt");
+	remove_fixture_dir("test_output_file_exists/existing_dir");
+	remove_fixture_dir("test_output_file_exists/dir_exists_test");
+	remove_fixture_dir("test_output_file_exists/path_exists_dir");
+	remove_fixture_dir("test_output_file_exists");
+}
+
 // Helper function to print test result
 static void print_test_result(const char *test_name, int passed)
 {
@@ -81,6 +134,7 @@ static void print_test_result(const char *test_name, int passed)
 		fun_console_write(RED_CROSS);
 		fun_console_write(" ");
 		fun_console_write_line(test_name);
+		g_failures++;
 	}
 }
 
@@ -93,7 +147,7 @@ static void test_fun_file_exists_existing_file(void)
 	int passed = 0;
 
 	// Test file exists
-	MAKE_PATH(test_path, "test_output/file_exists_test.txt");
+	MAKE_PATH(test_path, "test_output_file_exists/file_exists_test.txt");
 	boolResult result = fun_file_exists(test_path);
 
 	if (fun_error_is_ok(result.error) && result.value == true) {
@@ -108,7 +162,7 @@ static void test_fun_file_exists_nonexistent_file(void)
 	int passed = 0;
 
 	// Test file doesn't exist
-	MAKE_PATH(test_path, "test_output/nonexistent_file.txt");
+	MAKE_PATH(test_path, "test_output_file_exists/nonexistent_file.txt");
 	boolResult result = fun_file_exists(test_path);
 
 	if (fun_error_is_ok(result.error) && result.value == false) {
@@ -123,7 +177,7 @@ static void test_fun_file_exists_directory_path(void)
 	int passed = 0;
 
 	// Test that file_exists returns false for directory
-	MAKE_PATH(test_path, "test_output/existing_dir");
+	MAKE_PATH(test_path, "test_output_file_exists/existing_dir");
 	boolResult result = fun_file_exists(test_path);
 
 	if (fun_error_is_ok(result.error) && result.value == false) {
@@ -157,7 +211,7 @@ static void test_fun_directory_exists_existing_directory(void)
 	int passed = 0;
 
 	// Test directory exists
-	MAKE_PATH(test_path, "test_output/dir_exists_test");
+	MAKE_PATH(test_path, "test_output_file_exists/dir_exists_test");
 	boolResult result = fun_directory_exists(test_path);
 
 	if (fun_error_is_ok(result.error) && result.value == true) {
@@ -172,7 +226,7 @@ static void test_fun_directory_exists_nonexistent_directory(void)
 	int passed = 0;
 
 	// Test directory doesn't exist
-	MAKE_PATH(test_path, "test_output/nonexistent_dir");
+	MAKE_PATH(test_path, "test_output_file_exists/nonexistent_dir");
 	boolResult result = fun_directory_exists(test_path);
 
 	if (fun_error_is_ok(result.error) && result.value == false) {
@@ -187,7 +241,7 @@ static void test_fun_directory_exists_file_path(void)
 	int passed = 0;
 
 	// Test that directory_exists returns false for file
-	MAKE_PATH(test_path, "test_output/existing_file.txt");
+	MAKE_PATH(test_path, "test_output_file_exists/existing_file.txt");
 	boolResult result = fun_directory_exists(test_path);
 
 	if (fun_error_is_ok(result.error) && result.value == false) {
@@ -221,7 +275,7 @@ static void test_fun_path_exists_existing_file(void)
 	int passed = 0;
 
 	// Test path exists (as file)
-	MAKE_PATH(test_path, "test_output/path_exists_file.txt");
+	MAKE_PATH(test_path, "test_output_file_exists/path_exists_file.txt");
 	boolResult result = fun_path_exists(test_path);
 
 	if (fun_error_is_ok(result.error) && result.value == true) {
@@ -236,7 +290,7 @@ static void test_fun_path_exists_existing_directory(void)
 	int passed = 0;
 
 	// Test path exists (as directory)
-	MAKE_PATH(test_path, "test_output/path_exists_dir");
+	MAKE_PATH(test_path, "test_output_file_exists/path_exists_dir");
 	boolResult result = fun_path_exists(test_path);
 
 	if (fun_error_is_ok(result.error) && result.value == true) {
@@ -251,7 +305,7 @@ static void test_fun_path_exists_nonexistent_path(void)
 	int passed = 0;
 
 	// Test path doesn't exist
-	MAKE_PATH(test_path, "test_output/nonexistent_path");
+	MAKE_PATH(test_path, "test_output_file_exists/nonexistent_path");
 	boolResult result = fun_path_exists(test_path);
 
 	if (fun_error_is_ok(result.error) && result.value == false) {
@@ -286,6 +340,7 @@ int main(void)
 
 	fun_console_write_line("=== File Existence Tests ===");
 	fun_console_write_line("");
+	setup_fixtures();
 
 	fun_console_write_line("-- fun_file_exists tests --");
 	test_fun_file_exists_existing_file();
@@ -307,8 +362,14 @@ int main(void)
 	test_fun_path_exists_nonexistent_path();
 	test_fun_path_exists_invalid_path();
 
-	fun_console_write_line("");
-	fun_console_write_line("=== Tests Complete ===");
+	cleanup_fixtures();
 
-	return 0;
+	fun_console_write_line("");
+	if (g_failures == 0) {
+		fun_console_write_line("=== Tests Complete ===");
+	} else {
+		fun_console_write_line("=== Tests FAILED ===");
+	}
+
+	return g_failures ? 1 : 0;
 }

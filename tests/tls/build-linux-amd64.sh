@@ -1,6 +1,6 @@
 #!/bin/bash
 set -e
-gcc --std=c17 -Os \
+gcc --std=c17 -D_POSIX_C_SOURCE=200809L -Os \
     -I ../../include \
     test_tls.c \
     ../../src/tls/tls_prf.c \

@@ -3,7 +3,7 @@
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$SCRIPT_DIR/../.."
-gcc --std=c17 -Os \
+gcc --std=c17 -D_POSIX_C_SOURCE=200809L -Os \
     -I "$ROOT/include" \
     "$SCRIPT_DIR/test_crypto.c" \
     "$ROOT/src/crypto/sha256.c" \

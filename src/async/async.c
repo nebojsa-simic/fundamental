@@ -1,13 +1,38 @@
 #include "fundamental/async/async.h"
 #include "fundamental/error/error.h"
 
-/* Arch-layer declaration (implemented per platform in arch/async/) */
+/* Arch-layer declarations (implemented per platform in arch/async/) */
 extern unsigned long long arch_async_now_ms(void);
+extern void arch_async_sleep_ms(unsigned int ms);
+
+/*
+ * Poll backoff for a still-pending operation. A short spin lets multi-step
+ * poll implementations (e.g. file reads that yield for a few polls) finish
+ * without a timer delay; after that the loop sleeps so a long wait does not
+ * spin at 100% CPU. Note that Windows Sleep() can round a 1 ms request up to
+ * the ~15.6 ms timer tick.
+ */
+#define ASYNC_POLL_SPIN_BUDGET 8
+#define ASYNC_POLL_SLEEP_MS 1
 
 static void set_timeout_error(AsyncResult *result)
 {
 	result->status = ASYNC_ERROR;
 	result->error = ERROR_RESULT_ASYNC_TIMEOUT;
+}
+
+/*
+ * Cancel a still-pending operation at its await deadline: pre-mark the
+ * result with the timeout error and give the poll function one final call
+ * so it can release the resources it owns, then re-assert the timeout
+ * status/error so the deadline remains authoritative regardless of what
+ * the final poll did.
+ */
+static void cancel_pending(AsyncResult *result)
+{
+	set_timeout_error(result);
+	result->poll(result);
+	set_timeout_error(result);
 }
 
 voidResult fun_async_await(AsyncResult *result, int timeout_ms)
@@ -18,7 +43,7 @@ voidResult fun_async_await(AsyncResult *result, int timeout_ms)
 	if (timeout_ms == 0) {
 		result->status = result->poll(result);
 		if (result->status == ASYNC_PENDING) {
-			set_timeout_error(result);
+			cancel_pending(result);
 			out.error = ERROR_RESULT_ASYNC_TIMEOUT;
 		} else if (result->status == ASYNC_ERROR) {
 			out.error = result->error;
@@ -31,14 +56,20 @@ voidResult fun_async_await(AsyncResult *result, int timeout_ms)
 		deadline = arch_async_now_ms() + (unsigned long long)timeout_ms;
 	}
 
+	unsigned int spins = 0;
 	while (result->status == ASYNC_PENDING) {
 		result->status = result->poll(result);
 
-		if (result->status == ASYNC_PENDING && timeout_ms > 0) {
-			if (arch_async_now_ms() >= deadline) {
-				set_timeout_error(result);
+		if (result->status == ASYNC_PENDING) {
+			if (timeout_ms > 0 && arch_async_now_ms() >= deadline) {
+				cancel_pending(result);
 				out.error = ERROR_RESULT_ASYNC_TIMEOUT;
 				return out;
+			}
+			if (spins < ASYNC_POLL_SPIN_BUDGET) {
+				spins++;
+			} else {
+				arch_async_sleep_ms(ASYNC_POLL_SLEEP_MS);
 			}
 		}
 	}
@@ -60,6 +91,7 @@ voidResult fun_async_await_all(AsyncResult **results, size_t count,
 		deadline = arch_async_now_ms() + (unsigned long long)timeout_ms;
 	}
 
+	unsigned int spins = 0;
 	while (1) {
 		int still_pending = 0;
 
@@ -77,10 +109,10 @@ voidResult fun_async_await_all(AsyncResult **results, size_t count,
 		}
 
 		if (timeout_ms == 0) {
-			/* single pass — mark all still-pending as timed out */
+			/* single pass — cancel all still-pending operations */
 			for (size_t i = 0; i < count; i++) {
 				if (results[i]->status == ASYNC_PENDING) {
-					set_timeout_error(results[i]);
+					cancel_pending(results[i]);
 					if (out.error.code == ERROR_CODE_NO_ERROR) {
 						out.error = ERROR_RESULT_ASYNC_TIMEOUT;
 					}
@@ -92,13 +124,19 @@ voidResult fun_async_await_all(AsyncResult **results, size_t count,
 		if (timeout_ms > 0 && arch_async_now_ms() >= deadline) {
 			for (size_t i = 0; i < count; i++) {
 				if (results[i]->status == ASYNC_PENDING) {
-					set_timeout_error(results[i]);
+					cancel_pending(results[i]);
 					if (out.error.code == ERROR_CODE_NO_ERROR) {
 						out.error = ERROR_RESULT_ASYNC_TIMEOUT;
 					}
 				}
 			}
 			return out;
+		}
+
+		if (spins < ASYNC_POLL_SPIN_BUDGET) {
+			spins++;
+		} else {
+			arch_async_sleep_ms(ASYNC_POLL_SLEEP_MS);
 		}
 	}
 

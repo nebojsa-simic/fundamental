@@ -1,11 +1,18 @@
 #!/bin/sh
+set -e
 gcc \
     --std=c17 -Os \
+    -D_POSIX_C_SOURCE=200809L \
     -I ../../include \
     test.c \
     ../../arch/memory/linux-amd64/memory.c \
     ../../src/async/async.c \
     ../../arch/async/linux-amd64/async.c \
+    ../../src/console/console.c \
+    ../../arch/console/linux-amd64/console.c \
+    ../../src/string/stringConversion.c \
+    ../../src/string/stringOperations.c \
+    ../../arch/timing/linux-amd64/timing.c \
     -o test 
 
 strip --strip-unneeded test
