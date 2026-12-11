@@ -5,6 +5,8 @@
  * cascade priority, type getters, defaults, and key existence.
  */
 
+#include <stdio.h>
+
 #include "fundamental/config/config.h"
 #include "fundamental/console/console.h"
 #include "fundamental/error/error.h"
@@ -774,6 +776,368 @@ static void test_config_has_does_not_return_value(void)
 }
 
 /* ------------------------------------------------------------------
+ * INI enumeration tests
+ * ------------------------------------------------------------------ */
+
+extern int fun_platform_get_executable_dir(char *out_dir, size_t buf_size);
+
+/* Unique app name so the fixture cannot affect other config tests */
+#define INI_FIXTURE_APP "cfgenumfixture"
+#define INI_FIXTURE_FILE "cfgenumfixture.ini"
+#define INI_FIXTURE_MAX_PATH (CONFIG_PATH_MAX + 32)
+
+/* Build the fixture path next to the test binary (where config looks) */
+static int ini_fixture_path(char *out, size_t out_size)
+{
+	char dir[CONFIG_PATH_MAX];
+	if (fun_platform_get_executable_dir(dir, sizeof(dir)) != 0)
+		return 0;
+
+	StringTemplateParam params[] = { { "dir", { .stringValue = dir } } };
+	voidResult templated = fun_string_template("${dir}/" INI_FIXTURE_FILE,
+											   params, 1, out, out_size);
+	return fun_error_is_ok(templated.error);
+}
+
+/* Write the fixture file with the given content. Returns 1 on success. */
+static int write_ini_fixture_content(const char *content)
+{
+	char path[INI_FIXTURE_MAX_PATH];
+	if (!ini_fixture_path(path, sizeof(path)))
+		return 0;
+
+	FILE *file = fopen(path, "wb");
+	if (!file)
+		return 0;
+
+	size_t len = fun_string_length(content);
+	int ok = fwrite(content, 1, len, file) == len;
+	fclose(file);
+	return ok;
+}
+
+/* Fixture with comments, blank lines, quoted/unspaced values, a duplicate and
+ * an empty key, and a malformed line. */
+static int write_ini_fixture(void)
+{
+	return write_ini_fixture_content("; semicolon comment\n"
+									 "# hash comment\n"
+									 "\n"
+									 "[dependencies]\n"
+									 "name = fun\n"
+									 "version = 0.1.0\n"
+									 "app.name = \"My Application\"\n"
+									 "no.spaces=value-without-spaces\n"
+									 "duplicate = first\n"
+									 "duplicate = last\n"
+									 " = empty key is ignored\n"
+									 "this line is malformed\n");
+}
+
+static void remove_ini_fixture(void)
+{
+	char path[INI_FIXTURE_MAX_PATH];
+	if (ini_fixture_path(path, sizeof(path)))
+		(void)remove(path);
+}
+
+typedef struct {
+	const char *key;
+	const char *value;
+	int found;
+} ExpectedPair;
+
+typedef struct {
+	ExpectedPair pairs[8];
+	size_t pair_count;
+	size_t visited;
+	size_t unexpected;
+	size_t max_visits; /* 0 = visit everything */
+} IniWalkExpectation;
+
+static bool ini_expect_visitor(String key, String value, void *context)
+{
+	IniWalkExpectation *expect = (IniWalkExpectation *)context;
+	expect->visited++;
+
+	int matched = 0;
+	for (size_t i = 0; i < expect->pair_count; i++) {
+		if (fun_string_compare(key, expect->pairs[i].key) == 0) {
+			matched = 1;
+			if (fun_string_compare(value, expect->pairs[i].value) == 0)
+				expect->pairs[i].found++;
+			else
+				expect->pairs[i].found = -1;
+			break;
+		}
+	}
+	if (!matched)
+		expect->unexpected++;
+
+	if (expect->max_visits > 0 && expect->visited >= expect->max_visits)
+		return false;
+	return true;
+}
+
+static void init_ini_expectation(IniWalkExpectation *expect)
+{
+	expect->pair_count = 5;
+	expect->visited = 0;
+	expect->unexpected = 0;
+	expect->max_visits = 0;
+	expect->pairs[0] = (ExpectedPair){ "name", "fun", 0 };
+	expect->pairs[1] = (ExpectedPair){ "version", "0.1.0", 0 };
+	expect->pairs[2] = (ExpectedPair){ "app.name", "My Application", 0 };
+	expect->pairs[3] = (ExpectedPair){ "no.spaces", "value-without-spaces", 0 };
+	/* Duplicate keys keep the last value and are visited once */
+	expect->pairs[4] = (ExpectedPair){ "duplicate", "last", 0 };
+}
+
+static int expectation_ok(const IniWalkExpectation *expect, size_tResult walk,
+						  size_t expected_visits)
+{
+	if (fun_error_is_error(walk.error) || walk.value != expected_visits ||
+		expect->visited != expected_visits || expect->unexpected != 0)
+		return 0;
+
+	for (size_t i = 0; i < expect->pair_count; i++) {
+		if (expect->pairs[i].found != 1)
+			return 0;
+	}
+	return 1;
+}
+
+static void test_config_for_each_ini_matches_fixture(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	int fixture_ok = write_ini_fixture();
+	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
+
+	IniWalkExpectation expect;
+	init_ini_expectation(&expect);
+
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(result.error)) {
+		size_tResult walk =
+			fun_config_for_each_ini(&result.value, ini_expect_visitor, &expect);
+		ok = expectation_ok(&expect, walk, 5);
+	}
+
+	if (fun_error_is_ok(result.error))
+		fun_config_destroy(&result.value);
+	remove_ini_fixture();
+	print_result("test_config_for_each_ini_matches_fixture", ok);
+}
+
+static void test_config_for_each_ini_excludes_cli_and_env(void)
+{
+	init_mock_env();
+	set_mock_env("CFGENUMFIXTURE_ENV_ONLY", "from-env");
+	fun_arch_set_envp(mock_env);
+
+	const char *argv[] = { "prog", "--config:cli.only=from-cli" };
+	int fixture_ok = write_ini_fixture();
+	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 2, argv);
+
+	IniWalkExpectation expect;
+	init_ini_expectation(&expect);
+
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(result.error)) {
+		/* Populate the lazy env cache so exclusion is actually observable */
+		StringResult env_value =
+			fun_config_get_string(&result.value, "env_only");
+
+		size_tResult walk =
+			fun_config_for_each_ini(&result.value, ini_expect_visitor, &expect);
+
+		ok = fun_error_is_ok(env_value.error) &&
+			 fun_string_compare(env_value.value, "from-env") == 0 &&
+			 expectation_ok(&expect, walk, 5);
+	}
+
+	if (fun_error_is_ok(result.error))
+		fun_config_destroy(&result.value);
+	remove_ini_fixture();
+	print_result("test_config_for_each_ini_excludes_cli_and_env", ok);
+}
+
+static void test_config_for_each_ini_keeps_ini_value_for_cli_override(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	/* "name" exists in the fixture and is overridden on the command line */
+	const char *argv[] = { "prog", "--config:name=from-cli" };
+	int fixture_ok = write_ini_fixture();
+	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 2, argv);
+
+	IniWalkExpectation expect;
+	init_ini_expectation(&expect);
+
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(result.error)) {
+		size_tResult walk =
+			fun_config_for_each_ini(&result.value, ini_expect_visitor, &expect);
+		StringResult effective = fun_config_get_string(&result.value, "name");
+
+		/* Enumeration still visits the INI pair with its own value while
+		 * normal lookup returns the higher-priority CLI value. */
+		ok = expectation_ok(&expect, walk, 5) &&
+			 fun_error_is_ok(effective.error) &&
+			 fun_string_compare(effective.value, "from-cli") == 0;
+	}
+
+	if (fun_error_is_ok(result.error))
+		fun_config_destroy(&result.value);
+	remove_ini_fixture();
+	print_result("test_config_for_each_ini_keeps_ini_value_for_cli_override",
+				 ok);
+}
+
+static void test_config_for_each_ini_early_stop(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	int fixture_ok = write_ini_fixture();
+	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
+
+	IniWalkExpectation expect;
+	init_ini_expectation(&expect);
+	expect.max_visits = 1;
+
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(result.error)) {
+		size_tResult walk =
+			fun_config_for_each_ini(&result.value, ini_expect_visitor, &expect);
+		/* Early stop is success and the count covers visited pairs only */
+		ok = fun_error_is_ok(walk.error) && walk.value == 1 &&
+			 expect.visited == 1;
+	}
+
+	if (fun_error_is_ok(result.error))
+		fun_config_destroy(&result.value);
+	remove_ini_fixture();
+	print_result("test_config_for_each_ini_early_stop", ok);
+}
+
+static void test_config_for_each_ini_null_arguments(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	ConfigResult result = fun_config_load("nosuchinitestapp999", 0, NULL);
+	if (fun_error_is_error(result.error)) {
+		print_result("test_config_for_each_ini_null_arguments", 0);
+		return;
+	}
+
+	IniWalkExpectation expect;
+	init_ini_expectation(&expect);
+
+	size_tResult null_config =
+		fun_config_for_each_ini(NULL, ini_expect_visitor, &expect);
+	size_tResult null_visitor =
+		fun_config_for_each_ini(&result.value, NULL, &expect);
+
+	int ok = null_config.error.code == ERROR_CODE_NULL_POINTER &&
+			 null_visitor.error.code == ERROR_CODE_NULL_POINTER &&
+			 expect.visited == 0;
+
+	fun_config_destroy(&result.value);
+	print_result("test_config_for_each_ini_null_arguments", ok);
+}
+
+static size_t g_null_context_visits = 0;
+
+static bool count_null_context_ini(String key, String value, void *context)
+{
+	(void)key;
+	(void)value;
+	if (context == NULL)
+		g_null_context_visits++;
+	return true;
+}
+
+static void test_config_for_each_ini_null_context(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	int fixture_ok = write_ini_fixture();
+	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
+
+	g_null_context_visits = 0;
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(result.error)) {
+		size_tResult walk = fun_config_for_each_ini(
+			&result.value, count_null_context_ini, NULL);
+		ok = fun_error_is_ok(walk.error) && walk.value == 5 &&
+			 g_null_context_visits == 5;
+	}
+
+	if (fun_error_is_ok(result.error))
+		fun_config_destroy(&result.value);
+	remove_ini_fixture();
+	print_result("test_config_for_each_ini_null_context", ok);
+}
+
+static bool count_ini_visits(String key, String value, void *context)
+{
+	(void)key;
+	(void)value;
+	size_t *count = (size_t *)context;
+	(*count)++;
+	return true;
+}
+
+static void test_config_for_each_ini_empty_ini_file(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	int fixture_ok =
+		write_ini_fixture_content("; only comments\n# and blank lines\n\n");
+	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
+
+	size_t visited = 0;
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(result.error)) {
+		size_tResult walk =
+			fun_config_for_each_ini(&result.value, count_ini_visits, &visited);
+		ok = fun_error_is_ok(walk.error) && walk.value == 0 && visited == 0;
+	}
+
+	if (fun_error_is_ok(result.error))
+		fun_config_destroy(&result.value);
+	remove_ini_fixture();
+	print_result("test_config_for_each_ini_empty_ini_file", ok);
+}
+
+static void test_config_for_each_ini_without_ini_file(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	ConfigResult result = fun_config_load("nosuchinitestapp999", 0, NULL);
+	if (fun_error_is_error(result.error)) {
+		print_result("test_config_for_each_ini_without_ini_file", 0);
+		return;
+	}
+
+	size_t visited = 0;
+	size_tResult walk =
+		fun_config_for_each_ini(&result.value, count_ini_visits, &visited);
+	int ok = fun_error_is_ok(walk.error) && walk.value == 0 && visited == 0;
+
+	fun_config_destroy(&result.value);
+	print_result("test_config_for_each_ini_without_ini_file", ok);
+}
+
+/* ------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------ */
 int main(void)
@@ -834,6 +1198,16 @@ int main(void)
 	test_config_has_returns_true();
 	test_config_has_returns_false();
 	test_config_has_does_not_return_value();
+
+	/* INI enumeration */
+	test_config_for_each_ini_matches_fixture();
+	test_config_for_each_ini_excludes_cli_and_env();
+	test_config_for_each_ini_keeps_ini_value_for_cli_override();
+	test_config_for_each_ini_early_stop();
+	test_config_for_each_ini_null_context();
+	test_config_for_each_ini_null_arguments();
+	test_config_for_each_ini_empty_ini_file();
+	test_config_for_each_ini_without_ini_file();
 
 	fun_console_write_line("");
 	fun_console_write("=== Results: ");

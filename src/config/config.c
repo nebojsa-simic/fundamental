@@ -620,6 +620,57 @@ boolResult fun_config_has(Config *config, String key)
 }
 
 /* ------------------------------------------------------------------
+ * fun_config_for_each_ini
+ * ------------------------------------------------------------------ */
+
+typedef struct {
+	FunConfigIniEachFn each;
+	void *context;
+	size_t visited;
+} ConfigIniWalk;
+
+/* Bridge hashmap entries (char* key/value slots) to the public callback */
+static bool config_ini_walk_bridge(const void *key, const void *value,
+								   void *context)
+{
+	ConfigIniWalk *walk = (ConfigIniWalk *)context;
+	const char *key_str = *(const char *const *)key;
+	const char *value_str = *(const char *const *)value;
+
+	/* Defensive: the INI parser never stores NULL slots, but skip rather
+	 * than dereference if a future source does. */
+	if (!key_str || !value_str)
+		return true;
+
+	walk->visited++;
+	return walk->each(key_str, value_str, walk->context);
+}
+
+size_tResult fun_config_for_each_ini(Config *config, FunConfigIniEachFn each,
+									 void *context)
+{
+	size_tResult result;
+	result.value = 0;
+	result.error = ERROR_RESULT_NO_ERROR;
+
+	if (!config || !each) {
+		result.error = ERROR_RESULT_NULL_POINTER;
+		return result;
+	}
+
+	if (!config->ini_map_valid)
+		return result;
+
+	ConfigIniWalk walk = { each, context, 0 };
+	ErrorResult walk_error =
+		fun_hashmap_for_each(&config->ini_map, config_ini_walk_bridge, &walk);
+
+	result.value = walk.visited;
+	result.error = walk_error;
+	return result;
+}
+
+/* ------------------------------------------------------------------
  * fun_config_destroy (tasks 26, 2.13, 81-86)
  * ------------------------------------------------------------------ */
 voidResult fun_config_destroy(Config *config)

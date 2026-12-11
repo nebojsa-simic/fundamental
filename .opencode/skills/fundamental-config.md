@@ -25,6 +25,7 @@ I provide copy-paste examples for configuration management using the Fundamental
 | Get int | `fun_config_get_int()` | See below |
 | Get bool | `fun_config_get_bool()` | See below |
 | Get with default | `fun_config_get_*_or_default()` | See below |
+| Enumerate INI keys | `fun_config_for_each_ini()` | See below |
 
 **Cascade Priority (highest to lowest):**
 1. CLI arguments (`--config:key=value`)
@@ -234,18 +235,62 @@ StringResult level = fun_config_get_string(config, "logging.level");
 
 ---
 
+## Task: Enumerate Keys Loaded from the INI File
+
+Visit every key/value pair from the INI source. CLI (`--config:...`) and
+environment values are excluded, and iteration order is unspecified.
+
+Keys and values point into the `Config`'s owned buffer: they stay valid until
+`fun_config_destroy()`, so copy anything that must outlive the config.
+
+```c
+#include "fundamental/config/config.h"
+#include "fundamental/console/console.h"
+
+typedef struct {
+    int count;
+} KeyCounter;
+
+/* Return true to continue, false to stop early (still a successful result) */
+static bool print_key(String key, String value, void *context)
+{
+    (void)value;
+    KeyCounter *counter = (KeyCounter *)context;
+    counter->count++;
+    fun_console_write_line(key);
+    return true;
+}
+
+void list_ini_keys_example(Config *config)
+{
+    KeyCounter counter = { 0 };
+    size_tResult walk = fun_config_for_each_ini(config, print_key, &counter);
+
+    if (fun_error_is_ok(walk.error)) {
+        // walk.value == counter.count == number of pairs visited
+    }
+}
+```
+
+**Key Points:**
+- Only INI entries are visited; cascade lookups are not affected.
+- Comments, blank lines and malformed lines are simply absent.
+- NULL `config` or NULL callback returns `ERROR_CODE_NULL_POINTER`.
+
+---
+
 ## Complete Example
 
 ```c
-#include "config/config.h"
-#include "console/console.h"
-#include "memory/memory.h"
-#include "string/string.h"
+#include "fundamental/config/config.h"
+#include "fundamental/console/console.h"
+#include "fundamental/memory/memory.h"
+#include "fundamental/string/string.h"
 
 int main(int argc, const char **argv)
 {
-    // Load configuration
-    ConfigResult config_result = fun_config_load("myapp");
+    // Load configuration (CLI args are optional; pass 0/NULL to skip)
+    ConfigResult config_result = fun_config_load("myapp", argc, argv);
     if (fun_error_is_error(config_result.error)) {
         fun_console_error_line("Failed to load configuration");
         return 1;
@@ -258,7 +303,7 @@ int main(int argc, const char **argv)
         fun_console_error_line("ERROR: database.host is required");
         fun_console_error_line("Set via: --config:database.host=VALUE");
         fun_console_error_line("     or: export MYAPP_DATABASE_HOST=VALUE");
-        fun_console_error_line("     or: Add [database] host=VALUE to myapp.ini");
+        fun_console_error_line("     or: add database.host=VALUE to myapp.ini");
         fun_config_destroy(config);
         return 1;
     }
@@ -278,14 +323,16 @@ int main(int argc, const char **argv)
     
     StringTemplateParam params[] = {
         { "host", { .stringValue = host_result.value } },
-        { "port", { .intValue = port } }
+        { "port", { .intValue = port } },
+        { "timeout", { .intValue = timeout } }
     };
     
     fun_string_template(
         "postgresql://${host}:#{port}/main?timeout=#{timeout}",
         params,
         3,
-        connection_string
+        connection_string,
+        256
     );
     
     if (debug) {
@@ -309,4 +356,4 @@ int main(int argc, const char **argv)
 
 - **[fundamental-string.md](fundamental-string.md)** - String templating
 - **[fundamental-console.md](fundamental-console.md)** - Output for errors
-- **[config/config.h](../../include/config/config.h)** - Complete config API
+- **[fundamental/config/config.h](../../include/fundamental/config/config.h)** - Complete config API

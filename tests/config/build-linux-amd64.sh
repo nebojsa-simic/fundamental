@@ -26,6 +26,10 @@ SOURCES=(
     "$PROJECT_ROOT/arch/filesystem/linux-amd64/file_exists.c"
     "$PROJECT_ROOT/src/filesystem/file_exists.c"
     "$PROJECT_ROOT/arch/filesystem/linux-amd64/directory.c"
+    "$PROJECT_ROOT/src/console/console.c"
+    "$PROJECT_ROOT/arch/console/linux-amd64/console.c"
+    "$PROJECT_ROOT/src/string/stringConversion.c"
+    "$PROJECT_ROOT/src/string/stringTemplate.c"
 )
 
 # Build

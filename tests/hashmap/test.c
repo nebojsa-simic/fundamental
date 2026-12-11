@@ -5,6 +5,8 @@ DEFINE_HASHMAP_TYPE(int, int)
 
 #define GREEN_CHECK "\033[0;32m✓\033[0m"
 
+static int g_failures = 0;
+
 void print_test_result(const char *test_name)
 {
 	fun_console_write(GREEN_CHECK);
@@ -446,6 +448,104 @@ void test_fun_hashmap_memory_leak_prevention(void)
 	print_test_result("fun_hashmap_memory_leak_prevention");
 }
 
+static bool hashmap_sum_visitor(const void *key, const void *value,
+								void *context)
+{
+	(void)value;
+	int *sum = (int *)context;
+	*sum += *(const int *)key;
+	return true;
+}
+
+static bool hashmap_stop_visitor(const void *key, const void *value,
+								 void *context)
+{
+	(void)key;
+	(void)value;
+	int *count = (int *)context;
+	(*count)++;
+	return false;
+}
+
+static int g_null_context_calls = 0;
+
+static bool hashmap_null_context_visitor(const void *key, const void *value,
+										 void *context)
+{
+	(void)key;
+	(void)value;
+	if (context == NULL)
+		g_null_context_calls++;
+	return false;
+}
+
+void test_fun_hashmap_for_each(void)
+{
+	const char *failure = NULL;
+
+	intintHashMapResult create_result = fun_hashmap_int_int_create(16);
+	if (create_result.error.code != 0) {
+		fun_console_write_line("FAIL: ASSERT_RESULT_OK");
+		g_failures++;
+		return;
+	}
+	intintHashMap map = create_result.value;
+
+	if (fun_hashmap_int_int_put(&map, 1, 10).code != 0 ||
+		fun_hashmap_int_int_put(&map, 2, 20).code != 0 ||
+		fun_hashmap_int_int_put(&map, 3, 30).code != 0) {
+		failure = "FAIL: ASSERT_ERROR_OK";
+		goto cleanup;
+	}
+
+	int sum = 0;
+	ErrorResult each =
+		fun_hashmap_for_each(&map.map, hashmap_sum_visitor, &sum);
+	if (each.code != 0 || sum != 6) {
+		failure = "FAIL: full traversal";
+		goto cleanup;
+	}
+
+	int visited = 0;
+	ErrorResult stopped =
+		fun_hashmap_for_each(&map.map, hashmap_stop_visitor, &visited);
+	if (stopped.code != 0 || visited != 1) {
+		failure = "FAIL: early stop";
+		goto cleanup;
+	}
+
+	g_null_context_calls = 0;
+	ErrorResult null_context =
+		fun_hashmap_for_each(&map.map, hashmap_null_context_visitor, NULL);
+	if (null_context.code != 0 || g_null_context_calls != 1) {
+		failure = "FAIL: NULL context";
+		goto cleanup;
+	}
+
+	if (fun_hashmap_for_each(NULL, hashmap_sum_visitor, &sum).code !=
+		ERROR_CODE_NULL_POINTER) {
+		failure = "FAIL: NULL map";
+		goto cleanup;
+	}
+	if (fun_hashmap_for_each(&map.map, NULL, NULL).code !=
+		ERROR_CODE_NULL_POINTER) {
+		failure = "FAIL: NULL callback";
+		goto cleanup;
+	}
+
+cleanup:
+	if (fun_hashmap_int_int_destroy(&map).code != 0 && !failure)
+		failure = "FAIL: ASSERT_ERROR_OK";
+
+	if (failure) {
+		fun_console_write_line(failure);
+		g_failures++;
+		return;
+	}
+
+	print_test_result("fun_hashmap_for_each");
+}
+
 int main(void)
 {
 	fun_console_write_line("Running HashMap Module Unit Tests");
@@ -464,9 +564,10 @@ int main(void)
 	test_fun_hashmap_collision_handling();
 	test_fun_hashmap_int_int_size_queries();
 	test_fun_hashmap_memory_leak_prevention();
+	test_fun_hashmap_for_each();
 
 	fun_console_write_line("");
 	fun_console_write_line("=================================");
 	fun_console_write_line("All hashmap tests completed");
-	return 0;
+	return g_failures ? 1 : 0;
 }

@@ -188,6 +188,42 @@ boolResult fun_config_get_bool_or_default(Config *config, String key,
 boolResult fun_config_has(Config *config, String key);
 
 /*
+ * Visitor callback for fun_config_for_each_ini().
+ *
+ * key and value point into the Config's owned INI storage; they must not be
+ * freed or modified by the caller. They remain valid until
+ * fun_config_destroy() is called. Copy them if they must outlive the Config.
+ *
+ * Return true to continue iteration, false to stop early. Stopping early is
+ * not an error.
+ */
+typedef bool (*FunConfigIniEachFn)(String key, String value, void *context);
+
+/*
+ * Visit every key/value pair loaded from the INI file.
+ *
+ * Only INI entries are visited; values supplied through the command line
+ * (--config:key=value) or environment (APPNAME_KEY) are excluded. Lines the
+ * INI parser ignores (blank lines, comments, malformed lines) are absent.
+ * Iteration order is unspecified. The Config must not be modified during the
+ * walk.
+ *
+ * Keys and values are owned by the Config and remain valid until
+ * fun_config_destroy(); copy them if they must outlive the Config.
+ *
+ * @param config   Pointer to Config (must not be NULL).
+ * @param each     Callback invoked once per pair (must not be NULL).
+ * @param context  Caller pointer passed unchanged to each callback (may be NULL).
+ *
+ * @return size_tResult.value = number of pairs visited, including the pair on
+ *         which the callback returned false.
+ *         Error codes: ERROR_CODE_NULL_POINTER
+ */
+CanReturnError(size_t)
+	fun_config_for_each_ini(Config *config, FunConfigIniEachFn each,
+							void *context);
+
+/*
  * Free all resources held by the Config.
  *
  * After calling this, the Config is invalid. Passing NULL is a no-op.
