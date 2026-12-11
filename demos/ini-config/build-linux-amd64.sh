@@ -18,6 +18,8 @@ gcc --std=c17 -Os -nostdlib -ffreestanding -I ../../include demo.c \
     ../../arch/console/linux-amd64/console.c \
     ../../src/string/stringOperations.c \
     ../../src/string/stringValidation.c \
+    ../../src/string/stringConversion.c \
+    ../../src/string/stringTemplate.c \
     ../../arch/memory/linux-amd64/memory.c \
     -o demo
 strip --strip-unneeded demo

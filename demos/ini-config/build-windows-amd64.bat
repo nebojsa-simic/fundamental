@@ -20,6 +20,8 @@ gcc --std=c17 -Os -nostdlib -ffreestanding ^
     ../../arch/console/windows-amd64/console.c ^
     ../../src/string/stringOperations.c ^
     ../../src/string/stringValidation.c ^
+    ../../src/string/stringConversion.c ^
+    ../../src/string/stringTemplate.c ^
     ../../arch/memory/windows-amd64/memory.c ^
     -lkernel32 ^
     -o demo.exe

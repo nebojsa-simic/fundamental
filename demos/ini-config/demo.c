@@ -42,6 +42,62 @@ static int check_key(Config *config, const char *key, const char *expected)
 	return 1;
 }
 
+typedef struct {
+	const ExpectedKey *expected;
+	size_t expected_count;
+	size_t visited;
+	size_t matched;
+	size_t stop_after; /* 0 = visit every pair */
+} EnumState;
+
+/* Format one line with fun_string_template() and print it. */
+static void print_template(String template, StringTemplateParam *params,
+						   size_t param_count)
+{
+	char line[256];
+	voidResult formatted =
+		fun_string_template(template, params, param_count, line, sizeof(line));
+
+	if (fun_error_is_error(formatted.error)) {
+		fun_console_write_line("FAIL: string formatting");
+		return;
+	}
+
+	fun_console_write_line(line);
+}
+
+/* Print each INI pair and check it against the expected table. Returning false
+ * stops the walk early; that is still a successful walk. */
+static bool enum_visitor(String key, String value, void *context)
+{
+	EnumState *state = (EnumState *)context;
+
+	StringTemplateParam pair[] = { { "key", { .stringValue = key } },
+								   { "value", { .stringValue = value } } };
+	print_template("  ${key} = ${value}", pair, 2);
+
+	for (size_t i = 0; i < state->expected_count; i++) {
+		if (fun_string_compare(key, state->expected[i].key) == 0 &&
+			fun_string_compare(value, state->expected[i].expected) == 0) {
+			state->matched++;
+			break;
+		}
+	}
+
+	state->visited++;
+	return state->stop_after == 0 || state->visited < state->stop_after;
+}
+
+/* Count pairs without printing; used to demonstrate early stop. */
+static bool stop_visitor(String key, String value, void *context)
+{
+	(void)key;
+	(void)value;
+	EnumState *state = (EnumState *)context;
+	state->visited++;
+	return state->visited < state->stop_after;
+}
+
 int cli_main(int argc, const char **argv)
 {
 	(void)argc;
@@ -82,7 +138,45 @@ int cli_main(int argc, const char **argv)
 	fun_console_write("fun_config_has(\"cpu\") = ");
 	fun_console_write_line(has_cpu.value ? "true" : "false");
 
-	int ok = (ok_count == expected_count && has_cpu.value);
+	/* Walk the INI source itself: every parsed key/value pair must show up,
+	 * while CLI/env values and ignored lines stay absent. */
+	fun_console_write_line("");
+	fun_console_write_line(
+		"Enumerating every key/value pair loaded from the INI:");
+
+	EnumState walk = { expected, expected_count, 0, 0, 0 };
+	size_tResult enumerated =
+		fun_config_for_each_ini(config, enum_visitor, &walk);
+	bool enum_ok = fun_error_is_ok(enumerated.error) &&
+				   enumerated.value == expected_count &&
+				   walk.matched == expected_count;
+
+	StringTemplateParam enum_params[] = {
+		{ "count", { .intValue = (int64_t)enumerated.value } },
+		{ "expected", { .intValue = (int64_t)expected_count } }
+	};
+	print_template("Enumerated #{count} pairs (expected #{expected})",
+				   enum_params, 2);
+
+	/* Early stop: returning false ends the walk successfully. */
+	fun_console_write_line("");
+	fun_console_write_line("Early stop after 2 pairs:");
+
+	EnumState stop_walk = { expected, expected_count, 0, 0, 2 };
+	size_tResult stopped =
+		fun_config_for_each_ini(config, stop_visitor, &stop_walk);
+	bool early_ok = fun_error_is_ok(stopped.error) && stopped.value == 2 &&
+					stop_walk.visited == 2;
+
+	StringTemplateParam stop_params[] = {
+		{ "count", { .intValue = (int64_t)stopped.value } }
+	};
+	print_template(early_ok ? "Stopped after #{count} pairs (success)" :
+							  "Stopped after #{count} pairs (FAILED)",
+				   stop_params, 1);
+
+	int ok =
+		(ok_count == expected_count && has_cpu.value && enum_ok && early_ok);
 	fun_console_write_line(ok ? "PASS: all INI keys retrieved" :
 								"FAIL: INI keys missing");
 
