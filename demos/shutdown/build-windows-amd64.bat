@@ -2,7 +2,7 @@
 REM Shutdown Framework Demo - Build Script
 REM Dependencies: shutdown, console, memory, file, string, async, startup
 
-gcc --std=c17 -Os -nostdlib -ffreestanding -mno-stack-arg-probe ^
+gcc --std=c17 -Os -nostdlib -ffreestanding ^
     -Wl,--subsystem,console ^
     -I ../../include demo.c ^
     ../../arch/startup/windows-amd64/windows.c ^

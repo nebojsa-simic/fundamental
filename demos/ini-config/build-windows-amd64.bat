@@ -1,7 +1,7 @@
 @ECHO OFF
 REM INI config end-to-end demo - Build Script
 REM Dependencies: config, hashmap, filesystem, console, string, memory
-gcc --std=c17 -Os -nostdlib -ffreestanding -mno-stack-arg-probe ^
+gcc --std=c17 -Os -nostdlib -ffreestanding ^
     -Wl,--subsystem,console ^
     -I ../../include ^
     demo.c ^

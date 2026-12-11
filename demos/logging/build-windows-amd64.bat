@@ -1,7 +1,7 @@
 @ECHO OFF
 REM Minimal Logging Demo - Build Script
 REM Dependencies: logging, console, string (all 4 files), memory
-gcc --std=c17 -Os -nostdlib -ffreestanding -mno-stack-arg-probe ^
+gcc --std=c17 -Os -nostdlib -ffreestanding ^
     -Wl,--subsystem,console ^
     -I ../../include ^
     -D FUNDAMENTAL_LOG_LEVEL=LOG_LEVEL_DEBUG ^

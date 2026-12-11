@@ -5,7 +5,7 @@ set SCRIPT_DIR=%~dp0
 set PROJECT_ROOT=%SCRIPT_DIR%..\..
 
 set CC=gcc
-set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -O0 -nostdlib -ffreestanding -mno-stack-arg-probe -Wl,--subsystem,console
+set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -O0 -nostdlib -ffreestanding -Wl,--subsystem,console
 
 set SOURCES=^
     %SCRIPT_DIR%demo.c ^

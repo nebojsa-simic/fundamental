@@ -1,5 +1,5 @@
 @echo off
-gcc --std=c17 -Os -nostdlib -ffreestanding -mno-stack-arg-probe ^
+gcc --std=c17 -Os -nostdlib -ffreestanding ^
     -Wl,--subsystem,console ^
     -I ../../include ^
     main.c ^

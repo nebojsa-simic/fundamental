@@ -3,7 +3,7 @@
 set PROJECT_ROOT=..\..
 
 gcc ^
-    --std=c17 -Os -nostdlib -ffreestanding -mno-stack-arg-probe ^
+    --std=c17 -Os -nostdlib -ffreestanding ^
     -Wl,--subsystem,console ^
     -I %PROJECT_ROOT%/include ^
     demo.c ^

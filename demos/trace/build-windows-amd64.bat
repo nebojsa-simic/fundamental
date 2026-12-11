@@ -4,7 +4,7 @@ REM Dependencies: trace, tls, timing, thread_pool, sync, string, console, memory
 REM Built with -nostdlib so no libc/libgcc/CRT is linked. If trace.c
 REM reintroduces _Thread_local/__thread, this fails with
 REM "undefined reference to __emutls_get_address".
-gcc --std=c17 -Os -nostdlib -ffreestanding -mno-stack-arg-probe ^
+gcc --std=c17 -Os -nostdlib -ffreestanding ^
     -Wl,--subsystem,console ^
     -I ../../include ^
     demo.c ^

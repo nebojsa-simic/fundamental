@@ -1,7 +1,7 @@
 @echo off
-gcc -c --std=c17 -Os -fno-math-errno -ffreestanding -mno-stack-arg-probe -I ../../include model.c -o model.o
+gcc -c --std=c17 -Os -fno-math-errno -ffreestanding -I ../../include model.c -o model.o
 
-gcc --std=c17 -Os -fno-math-errno -nostdlib -ffreestanding -mno-stack-arg-probe ^
+gcc --std=c17 -Os -fno-math-errno -nostdlib -ffreestanding ^
     -Wl,--subsystem,console ^
     -I ../../include ^
     main.c tokenizer.c ^

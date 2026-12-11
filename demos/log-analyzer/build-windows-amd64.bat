@@ -2,7 +2,7 @@
 REM Log Analyzer Demo - Build Script
 REM Dependencies: file (read), string, console, hashmap, memory, async
 
-gcc --std=c17 -Os -nostdlib -ffreestanding -mno-stack-arg-probe ^
+gcc --std=c17 -Os -nostdlib -ffreestanding ^
     -Wl,--subsystem,console ^
     -I ../../include demo.c ^
     ../../arch/startup/windows-amd64/windows.c ^

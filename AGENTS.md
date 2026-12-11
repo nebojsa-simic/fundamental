@@ -129,6 +129,7 @@ Current test directories:
 - `dns/` - DNS A-record resolution
 - `tls/` - TLS 1.2 handshake, record layer, PRF, ClientHello
 - `http/` - HTTP/1.1 GET client (content-length, chunked, redirects, truncation)
+- `stackprobe/` - Freestanding Windows stack-probe helper and freestanding startup
 
 ## OpenSpec Workflow
 

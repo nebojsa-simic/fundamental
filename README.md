@@ -626,17 +626,30 @@ To compile with `-nostdlib` flag for true zero-stdlib binaries:
 ### Windows (MinGW)
 
 ```batch
-gcc -nostdlib -fno-builtin -mno-stack-arg-probe ^
+gcc -nostdlib -fno-builtin ^
     -Wl,--subsystem,console ^
     your_code.c ^
+    arch/startup/windows-amd64/windows.c ^
     -lkernel32 -lntdll
 ```
 
 **Important flags:**
 
-- `-mno-stack-arg-probe` - Disables ___chkstk_ms calls (stack probing)
 - `-lntdll` - Provides low-level Windows runtime (NtCreateFile, etc.)
 - `-lkernel32` - Windows API (CreateFile, etc.)
+
+The startup object provides the `mainCRTStartup` entry point and calls
+`cli_main(argc, argv)`, so define `cli_main` instead of `main` (all freestanding
+demos do this).
+
+Stack probing stays enabled (the default). Large stack frames call
+`___chkstk_ms`; that same startup object provides the helper, so no `libgcc`
+link and no `-mno-stack-arg-probe` are needed. If you supply your own entry
+point instead of linking `arch/startup/windows-amd64/windows.c`, you must also
+provide `___chkstk_ms` yourself; the startup object's definition is strong, so
+do not link both. Do **not** disable probing: large frames
+(for example the TLS handshake path) can otherwise skip the stack guard page
+and fault.
 
 ### Linux
 

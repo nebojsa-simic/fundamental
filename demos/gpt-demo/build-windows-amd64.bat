@@ -1,13 +1,13 @@
 @echo off
-gcc -c --std=c17 -Os -fno-math-errno -ffreestanding -mno-stack-arg-probe -mavx512f -mavx512bw -mavx512dq -mavx512vl -mfma -I ../../include model.c -o model.o
+gcc -c --std=c17 -Os -fno-math-errno -ffreestanding -mavx512f -mavx512bw -mavx512dq -mavx512vl -mfma -I ../../include model.c -o model.o
 
-gcc -c --std=c17 -Os -fno-math-errno -ffreestanding -mno-stack-arg-probe -mavx512f -mavx512bw -mavx512dq -mavx512vl -mfma -I ../../include ^
+gcc -c --std=c17 -Os -fno-math-errno -ffreestanding -mavx512f -mavx512bw -mavx512dq -mavx512vl -mfma -I ../../include ^
     ../../arch/math/avx512/vector.c -o vector_avx512.o
 
-gcc -c --std=c17 -Os -fno-math-errno -ffreestanding -mno-stack-arg-probe -mavx2 -mfma -I ../../include ^
+gcc -c --std=c17 -Os -fno-math-errno -ffreestanding -mavx2 -mfma -I ../../include ^
     ../../arch/math/avx2/vector.c -o vector_avx2.o
 
-gcc --std=c17 -Os -fno-math-errno -nostdlib -ffreestanding -mno-stack-arg-probe ^
+gcc --std=c17 -Os -fno-math-errno -nostdlib -ffreestanding ^
     -Wl,--subsystem,console ^
     -mavx512f -mavx512bw -mavx512dq -mavx512vl -mfma -I ../../include ^
     main.c tokenizer.c ^

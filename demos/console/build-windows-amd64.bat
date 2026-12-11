@@ -1,7 +1,7 @@
 @ECHO OFF
 REM Minimal Console Demo - Build Script
 REM Dependencies: console, string (operations), memory
-gcc --std=c17 -Os -nostdlib -ffreestanding -mno-stack-arg-probe ^
+gcc --std=c17 -Os -nostdlib -ffreestanding ^
     -Wl,--subsystem,console ^
     -I ../../include demo.c ^
     ../../arch/startup/windows-amd64/windows.c ^
