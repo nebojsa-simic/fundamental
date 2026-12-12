@@ -1,8 +1,9 @@
 @ECHO OFF
 
-REM pem-inspect demo — Windows AMD64 build
-REM Dependencies: crypto (PEM/X.509/SHA-256/EC), file (read), filesystem
-REM               (path, file_size), async, console, memory, string, timing
+REM pem-inspect demo - Windows AMD64 build
+REM Dependencies: crypto (PEM/X.509, SHA-256/384, EC P-256/P-384, RSA),
+REM               file (read), filesystem (path, file_size), async, console,
+REM               memory, string, timing
 
 gcc ^
     --std=c17 -Os ^
@@ -11,7 +12,10 @@ gcc ^
     ../../src/crypto/pem.c ^
     ../../src/crypto/x509.c ^
     ../../src/crypto/sha256.c ^
+    ../../src/crypto/sha384.c ^
     ../../src/crypto/ec_p256.c ^
+    ../../src/crypto/ec_p384.c ^
+    ../../src/crypto/rsa.c ^
     ../../src/bignumber/bignumber.c ^
     ../../arch/timing/windows-amd64/timing.c ^
     ../../src/filesystem/path.c ^

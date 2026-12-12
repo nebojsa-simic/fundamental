@@ -11,6 +11,7 @@ tests/*/test_*
 # Test output files
 **/testData/
 demos/*/demo
+demos/*/pem-inspect
 
 # Logs
 .logs/
