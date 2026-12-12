@@ -92,7 +92,7 @@ ErrorResult fun_path_from_string(char *path, OutputPath output)
 	}
 
 	size_t component_start = start;
-	size_t max_components = 256;
+	size_t max_components = FUN_PATH_MAX_COMPONENTS;
 
 	for (size_t i = start; i <= path_len; i++) {
 		if (i == path_len || is_separator(path[i])) {
@@ -210,7 +210,7 @@ ErrorResult fun_path_join(Path base, Path relative, OutputPath output)
 	output->count = 0;
 	output->is_absolute = base.is_absolute;
 
-	size_t max_components = 256;
+	size_t max_components = FUN_PATH_MAX_COMPONENTS;
 
 	for (size_t i = 0; i < base.count && output->count < max_components; i++) {
 		if (base.components[i] != NULL) {
@@ -256,7 +256,7 @@ ErrorResult fun_path_normalize(Path path, OutputPath output)
 	output->count = 0;
 	output->is_absolute = path.is_absolute;
 
-	size_t max_components = 256;
+	size_t max_components = FUN_PATH_MAX_COMPONENTS;
 	const char *temp_components[256];
 	size_t temp_count = 0;
 
@@ -307,7 +307,7 @@ ErrorResult fun_path_get_parent(Path path, OutputPath output)
 		return ERROR_RESULT_NO_ERROR;
 	}
 
-	size_t max_components = 256;
+	size_t max_components = FUN_PATH_MAX_COMPONENTS;
 	size_t parent_count = (path.count > 1) ? path.count - 1 : 0;
 
 	for (size_t i = 0; i < parent_count && output->count < max_components;

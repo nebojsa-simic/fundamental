@@ -30,7 +30,7 @@ int main(int argc, char **argv)
 	const char *output_path = argv[2];
 
 	char path_buffer[512];
-	const char *components[64];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
 	Path path = { .components = components, .count = 0, .is_absolute = false };
 
 	if (!path_for(input_path, path_buffer, sizeof(path_buffer), &path))

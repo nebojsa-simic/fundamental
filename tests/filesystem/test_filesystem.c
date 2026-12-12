@@ -665,7 +665,7 @@ static void test_path_too_long(void)
 	// Each component is 31 chars + separator = 32 bytes
 	// Need about 17 components to exceed 512 bytes
 	static char long_path_string[600];
-	static const char *components[64];
+	static const char *components[FUN_PATH_MAX_COMPONENTS];
 
 	// Build "/component1/component2/..." pattern
 	long_path_string[0] = '/';

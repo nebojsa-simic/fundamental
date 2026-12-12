@@ -472,24 +472,37 @@ ConfigResult fun_config_load(String app_name, int argc, const char **argv)
 			ini_filename[0] = '\0';
 		}
 
-		/* Build exe_dir Path */
+		/* Build exe_dir Path. fun_path_from_cstr() never writes more than
+		 * FUN_PATH_MAX_COMPONENTS entries, so the array must be that large;
+		 * the assertion keeps the two from drifting apart. */
 		char exe_dir_buf[CONFIG_PATH_MAX];
-		const char *exe_dir_comps[16];
+		const char *exe_dir_comps[FUN_PATH_MAX_COMPONENTS];
+		_Static_assert(sizeof(exe_dir_comps) / sizeof(exe_dir_comps[0]) ==
+						   FUN_PATH_MAX_COMPONENTS,
+					   "exe_dir_comps must match FUN_PATH_MAX_COMPONENTS");
 		Path exe_dir_path = { exe_dir_comps, 0, false };
-		fun_path_from_cstr(exe_dir, exe_dir_buf, sizeof(exe_dir_buf),
-						   &exe_dir_path);
+		ErrorResult exe_dir_err = fun_path_from_cstr(
+			exe_dir, exe_dir_buf, sizeof(exe_dir_buf), &exe_dir_path);
 
 		/* Join exe_dir + ini_filename → full ini Path */
 		const char *ini_comp[] = { ini_filename };
 		Path ini_file_path = { ini_comp, 1, false };
-		const char *joined_comps[20];
+		const char *joined_comps[FUN_PATH_MAX_COMPONENTS + 1];
+		_Static_assert(sizeof(joined_comps) / sizeof(joined_comps[0]) ==
+						   FUN_PATH_MAX_COMPONENTS + 1,
+					   "joined_comps must match FUN_PATH_MAX_COMPONENTS + 1");
 		Path joined_path = { joined_comps, 0, false };
-		fun_path_join(exe_dir_path, ini_file_path, &joined_path);
+		ErrorResult join_err =
+			fun_path_join(exe_dir_path, ini_file_path, &joined_path);
 
-		/* Convert to string for platform read call */
+		/* Convert to string for platform read call. A path that could not be
+		 * built is treated as "no INI source" rather than truncated. */
 		char ini_path[CONFIG_PATH_MAX];
-		ErrorResult path_err =
-			fun_path_to_string(joined_path, ini_path, sizeof(ini_path));
+		ini_path[0] = '\0';
+		ErrorResult path_err = ERROR_RESULT_NO_ERROR;
+		if (fun_error_is_ok(exe_dir_err) && fun_error_is_ok(join_err))
+			path_err =
+				fun_path_to_string(joined_path, ini_path, sizeof(ini_path));
 
 		/* Remember the path so fun_config_set_ini() can persist to it, even
 		 * when the file does not exist yet. Only a fully built path

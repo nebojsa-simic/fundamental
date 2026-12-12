@@ -23,7 +23,7 @@
 
 #include "fundamental/console/console.h"
 
-#include "env_fallback_test.h"
+#include "platform_tests.h"
 
 /* Internal to the config module; no public header exposes them. */
 extern void fun_arch_set_envp(const char **envp);
@@ -67,8 +67,8 @@ void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed)
 	/* The process environment is the real one on this platform. */
 	if (!SetEnvironmentVariableA(FALLBACK_NAME, value)) {
 		fun_console_write_line("      SetEnvironmentVariableA failed");
-		fun_test_env_fallback_report("test_env_fallback_no_envp_value", 0,
-									 passed, failed);
+		fun_test_platform_report("test_env_fallback_no_envp_value", 0, passed,
+								 failed);
 		return;
 	}
 	fun_arch_set_envp(NULL);
@@ -76,13 +76,27 @@ void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed)
 	(void)memset(out, 0, sizeof(out));
 	ok = fun_platform_env_lookup(FALLBACK_NAME, out, sizeof(out)) == 0 &&
 		 strcmp(out, value) == 0;
-	fun_test_env_fallback_report("test_env_fallback_no_envp_value", ok, passed,
-								 failed);
+	fun_test_platform_report("test_env_fallback_no_envp_value", ok, passed,
+							 failed);
 
 	(void)memset(out, 0, sizeof(out));
 	ok = fun_platform_env_lookup(FALLBACK_ABSENT_NAME, out, sizeof(out)) == -1;
-	fun_test_env_fallback_report("test_env_fallback_no_envp_absent", ok, passed,
-								 failed);
+	fun_test_platform_report("test_env_fallback_no_envp_absent", ok, passed,
+							 failed);
+
+	/* A variable that exists with an empty value is present, so it must be
+	 * found and return "" rather than fall through to lower-priority
+	 * sources. GetEnvironmentVariableA() returns 0 for both cases; only the
+	 * not-found case carries ERROR_ENVVAR_NOT_FOUND. */
+	if (SetEnvironmentVariableA(FALLBACK_NAME, "")) {
+		(void)memset(out, 'x', sizeof(out));
+		ok = fun_platform_env_lookup(FALLBACK_NAME, out, sizeof(out)) == 0 &&
+			 out[0] == '\0';
+	} else {
+		ok = 0;
+	}
+	fun_test_platform_report("test_env_fallback_empty_value", ok, passed,
+							 failed);
 
 	restore_environment();
 }

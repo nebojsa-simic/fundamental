@@ -35,7 +35,7 @@
 #include "fundamental/console/console.h"
 #include "fundamental/string/string.h"
 
-#include "env_fallback_test.h"
+#include "platform_tests.h"
 
 /* Internal to the config module; no public header exposes them. */
 extern void fun_arch_set_envp(const char **envp);
@@ -98,11 +98,11 @@ static int g_child_failed = 0;
 static void child_check(const char *name, int ok)
 {
 	if (ok) {
-		fun_console_write(ENV_FALLBACK_GREEN_CHECK);
+		fun_console_write(PLATFORM_TEST_GREEN_CHECK);
 		fun_console_write("   ");
 		fun_console_write_line(name);
 	} else {
-		fun_console_write(ENV_FALLBACK_RED_CROSS);
+		fun_console_write(PLATFORM_TEST_RED_CROSS);
 		fun_console_write("   ");
 		fun_console_write_line(name);
 		g_child_failed++;
@@ -138,6 +138,8 @@ static void write_entry(char *block, size_t *offset, size_t capacity,
 	size_t len = strlen(text);
 	size_t i;
 
+	if (*offset + 1 >= capacity)
+		return;
 	for (i = 0; i < len && *offset + 1 < capacity; i++)
 		block[*offset + i] = text[i];
 	block[*offset + i] = '\0';
@@ -442,7 +444,7 @@ void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed)
 	if (argc > 1 && argv[1] && strncmp(argv[1], "--child-", 8) == 0) {
 		/* Unknown child mode: fail loudly instead of falling through and
 		 * forking another generation. */
-		fun_console_write(ENV_FALLBACK_RED_CROSS);
+		fun_console_write(PLATFORM_TEST_RED_CROSS);
 		fun_console_write("   unknown child mode ");
 		fun_console_write_line(argv[1]);
 		fun_console_flush();
@@ -459,8 +461,8 @@ void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed)
 	if (!ok)
 		fun_console_write_line("      straddle block layout mismatch");
 	ok = ok && spawn_child(self, "--child-big", envp) == 0;
-	fun_test_env_fallback_report("test_env_fallback_straddling_name", ok,
-								 passed, failed);
+	fun_test_platform_report("test_env_fallback_straddling_name", ok, passed,
+							 failed);
 
 	/* Straddling value at the cap. */
 	ok = build_cut_block(envp, &layout) == 0;
@@ -469,8 +471,8 @@ void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed)
 	if (!ok)
 		fun_console_write_line("      cut block layout mismatch");
 	ok = ok && spawn_child(self, "--child-cut", envp) == 0;
-	fun_test_env_fallback_report("test_env_fallback_straddling_value", ok,
-								 passed, failed);
+	fun_test_platform_report("test_env_fallback_straddling_value", ok, passed,
+							 failed);
 
 	/* Block smaller than the cap. */
 	{
@@ -480,6 +482,6 @@ void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed)
 		small_envp[2] = NULL;
 		ok = spawn_child(self, "--child-small", small_envp) == 0;
 	}
-	fun_test_env_fallback_report("test_env_fallback_small_block", ok, passed,
-								 failed);
+	fun_test_platform_report("test_env_fallback_small_block", ok, passed,
+							 failed);
 }

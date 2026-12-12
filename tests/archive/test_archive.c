@@ -707,7 +707,7 @@ static void test_create_file(void)
 	CreateDirectoryA("_tmp_cf", NULL);
 
 	char buffer[64];
-	const char *components[16];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
 	Path path = { .components = components, .count = 0, .is_absolute = false };
 
 	ErrorResult converted =

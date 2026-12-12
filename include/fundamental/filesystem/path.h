@@ -33,6 +33,17 @@ typedef struct {
 } Path;
 
 /**
+ * Maximum number of components fun_path_from_cstr() and fun_path_join()
+ * will write into a Path's components array.
+ *
+ * A caller that supplies its own array must size it to hold at least this
+ * many pointers (join output: FUN_PATH_MAX_COMPONENTS + 1). Library call
+ * sites use this constant and assert their array size against it, so the
+ * two cannot silently drift apart.
+ */
+#define FUN_PATH_MAX_COMPONENTS 256
+
+/**
  * OutputPath is a typedef for Path* to follow library conventions
  * for output parameters.
  */
@@ -62,7 +73,7 @@ DEFINE_RESULT_TYPE(Path);
  * 
  * Example:
  * Path path;
- * const char *components[16];
+ * const char *components[FUN_PATH_MAX_COMPONENTS];
  * path.components = components;
  * ErrorResult result = fun_path_from_string("/home/user/docs", &path);
  */
@@ -82,7 +93,7 @@ ErrorResult fun_path_from_string(char *path, OutputPath output);
  *
  * Example:
  * char buf[512];
- * const char *comps[16];
+ * const char *comps[FUN_PATH_MAX_COMPONENTS];
  * Path path = { comps, 0, false };
  * ErrorResult r = fun_path_from_cstr("tests/foo/test.c", buf, sizeof(buf), &path);
  */

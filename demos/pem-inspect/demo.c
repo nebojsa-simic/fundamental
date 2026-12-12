@@ -134,7 +134,7 @@ static size_t count_pem_blocks(const char *data, size_t len)
 static int read_whole_file(const char *path, Memory *out, uint64_t *out_size)
 {
 	char path_buf[512];
-	const char *components[64];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
 	Path parsed = { components, 0, false };
 	uint64_t size = 0;
 	voidResult size_result;

@@ -214,16 +214,28 @@ boolResult fun_config_has(Config *config, String key);
  * The INI file is never created. A file that is missing now, was missing at
  * load, was deleted after load, or was deleted before the write fails with
  * ERROR_CODE_CONFIG_INI_NOT_FOUND. A path that is a symbolic link, junction or
- * other reparse point is refused the same way, so a file swapped for a link
- * after load is never written through. App names containing '/', '\' or ':'
- * keep the read behaviour but never become a write target: the write reports
- * ERROR_CODE_CONFIG_INI_NOT_FOUND. A file or rewritten result larger than
- * CONFIG_INI_BUFFER_SIZE fails with ERROR_CODE_BUFFER_TOO_SMALL and is left
- * untouched; a file that changes size during the call fails rather than being
- * truncated. Any failure detected before the platform write leaves the file
- * byte-identical; a failure inside the platform write can leave it partially
- * written (no atomic replacement; on Linux the platform write truncates on
- * open, so a failure there can leave the file empty). The write does not fsync.
+ * other reparse point, or that is not a regular file (directory, FIFO, device),
+ * is refused the same way, so a file swapped for a link after load is never
+ * written through and a non-regular target can never block the call.
+ * fun_config_load() applies the same rule to reads: an INI path that is a
+ * link or a non-regular file is treated as absent. App names containing '/',
+ * '\' or ':' keep the read behaviour but never become a write target: the
+ * write reports ERROR_CODE_CONFIG_INI_NOT_FOUND. A file or rewritten result
+ * larger than CONFIG_INI_BUFFER_SIZE fails with ERROR_CODE_BUFFER_TOO_SMALL
+ * and is left untouched; a file that changes size during the call fails rather
+ * than being truncated. Any failure detected before the platform write leaves
+ * the file byte-identical; a failure inside the platform write can leave it
+ * partially written (no atomic replacement; on Linux the platform write
+ * truncates on open, so a failure there can leave the file empty). The write
+ * does not fsync.
+ *
+ * Value limits are silent: an INI file larger than CONFIG_INI_BUFFER_SIZE is
+ * parsed as its first CONFIG_INI_BUFFER_SIZE bytes, an environment value
+ * longer than the 1024-byte lookup buffer is truncated on Linux (Windows
+ * reports the key as not found), and the Linux /proc/self/environ fallback
+ * sees only the first 64 KiB of the process environment block. Callers that
+ * must reject over-long values have to validate the returned string length
+ * themselves.
  *
  * This does not refresh the Config: accessors keep returning the values read by
  * fun_config_load() until the caller loads the configuration again.

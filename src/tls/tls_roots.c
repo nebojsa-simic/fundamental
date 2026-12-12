@@ -69,7 +69,10 @@ size_t fun_tls_parse_pem_roots(const char *pem, size_t pem_len,
 static int read_whole_file(const char *path, Memory *out, uint64_t *out_size)
 {
 	char path_buf[512];
-	const char *components[64];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	_Static_assert(sizeof(components) / sizeof(components[0]) ==
+					   FUN_PATH_MAX_COMPONENTS,
+				   "components must match FUN_PATH_MAX_COMPONENTS");
 	Path parsed = { components, 0, false };
 	uint64_t size = 0;
 	voidResult size_result;

@@ -267,9 +267,65 @@ static void test_path_get_filename_single(void)
 	print_test_result(test_name, passed);
 }
 
+/* A path with more components than FUN_PATH_MAX_COMPONENTS must be rejected
+ * instead of writing past the caller's array (the shape of the config
+ * executable-directory overflow). */
+static void test_path_component_capacity(void)
+{
+	const char *test_name =
+		"fun_path_from_cstr - rejects more than FUN_PATH_MAX_COMPONENTS";
+	char buffer[2048];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	Path path = { components, 0, false };
+	size_t offset = 0;
+
+	for (size_t i = 0; i < FUN_PATH_MAX_COMPONENTS + 44; i++) {
+		buffer[offset++] = 'd';
+		buffer[offset++] = '/';
+	}
+	buffer[offset] = '\0';
+
+	ErrorResult result =
+		fun_path_from_cstr(buffer, buffer, sizeof(buffer), &path);
+
+	int passed = (result.code == ERROR_CODE_BUFFER_TOO_SMALL) &&
+				 path.count == FUN_PATH_MAX_COMPONENTS;
+
+	print_test_result(test_name, passed);
+}
+
+/* Join must never write more components than the output can hold. */
+static void test_path_join_component_capacity(void)
+{
+	const char *test_name = "fun_path_join - caps at FUN_PATH_MAX_COMPONENTS";
+	const char *base_components[FUN_PATH_MAX_COMPONENTS];
+	const char *rel_components[8];
+	const char *out_components[FUN_PATH_MAX_COMPONENTS + 1];
+	Path base, relative, output;
+
+	for (size_t i = 0; i < FUN_PATH_MAX_COMPONENTS; i++)
+		base_components[i] = "d";
+	for (size_t i = 0; i < 8; i++)
+		rel_components[i] = "e";
+
+	base = (Path){ base_components, FUN_PATH_MAX_COMPONENTS, false };
+	relative = (Path){ rel_components, 8, false };
+	output = (Path){ out_components, 0, false };
+
+	ErrorResult result = fun_path_join(base, relative, &output);
+	int passed = (result.code == ERROR_CODE_NO_ERROR) &&
+				 output.count <= FUN_PATH_MAX_COMPONENTS;
+
+	print_test_result(test_name, passed);
+}
+
 int main(void)
 {
 	printf("=== Path Operations Tests ===\n\n");
+
+	// Capacity tests
+	test_path_component_capacity();
+	test_path_join_component_capacity();
 
 	// Join tests
 	test_path_join_base_relative();

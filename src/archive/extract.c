@@ -85,7 +85,7 @@ static ErrorResult make_path(char *buffer, const char *text, Path *path,
 static ErrorResult ensure_directory(const char *path)
 {
 	char mutable[FUN_ARCHIVE_PATH_CAPACITY];
-	const char *components[256];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
 	Path directory;
 
 	ErrorResult parsed = make_path(mutable, path, &directory, components);
@@ -98,14 +98,14 @@ static ErrorResult ensure_directory(const char *path)
 static ErrorResult ensure_parent_directory(const char *path)
 {
 	char mutable[FUN_ARCHIVE_PATH_CAPACITY];
-	const char *components[256];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
 	Path full;
 
 	ErrorResult parsed = make_path(mutable, path, &full, components);
 	if (fun_error_is_error(parsed))
 		return parsed;
 
-	const char *parent_components[256];
+	const char *parent_components[FUN_PATH_MAX_COMPONENTS];
 	Path parent = { .components = parent_components,
 					.count = 0,
 					.is_absolute = false };
@@ -124,7 +124,7 @@ static ErrorResult ensure_parent_directory(const char *path)
 static ErrorResult create_empty_file(const char *path)
 {
 	char mutable[FUN_ARCHIVE_PATH_CAPACITY];
-	const char *components[256];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
 	Path file;
 
 	ErrorResult parsed = make_path(mutable, path, &file, components);

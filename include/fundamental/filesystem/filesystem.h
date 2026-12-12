@@ -179,7 +179,7 @@ ErrorResult fun_path_get_filename(Path path, OutputPath output);
  * 
  * Example:
  * Path path;
- * const char *components[16];
+ * const char *components[FUN_PATH_MAX_COMPONENTS];
  * path.components = components;
  * fun_path_from_string("/home/user/docs", &path);
  */
