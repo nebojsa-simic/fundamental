@@ -390,7 +390,7 @@ fundamental/
   file (CLI/environment values excluded), with early stop and unspecified order
 - INI file auto-located at `{executable_dir}/{app_name}.ini`
 - Environment variables transformed: `"database.host"` → `MYAPP_DATABASE_HOST`
-- Cross-platform: Linux (`getenv`/`readlink`) and Windows (`GetEnvironmentVariableA`/`GetModuleFileNameA`)
+- Cross-platform: Linux (captured `envp` or `/proc/self/environ` fallback, `readlink`) and Windows (`GetEnvironmentVariableA`/`GetModuleFileNameA`)
 
 Enumerating INI keys (order is unspecified; `false` stops the walk):
 

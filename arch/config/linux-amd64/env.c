@@ -36,6 +36,14 @@ extern char **__environ __attribute__((weak));
 #define O_NOFOLLOW 0400000
 #define SEEK_END 2
 
+/*
+ * Bytes requested from /proc/self/environ when no startup environment was
+ * captured. The fallback buffer is one byte larger, because
+ * fun_platform_read_text_file() terminates what it read with
+ * buffer[bytes_read] and needs room for that byte.
+ */
+#define ENV_FALLBACK_CAPACITY 65536
+
 /* ---- Syscall helpers ---- */
 static inline long syscall1(long n, long a1)
 {
@@ -138,10 +146,13 @@ int fun_platform_env_lookup(const char *env_var_name, char *out_buf,
 		return -1;
 	}
 
-	char env_buf[65536];
+	/* The read helper writes buffer[bytes_read], so the limit must stay one
+	 * byte below the buffer capacity. Deriving it from sizeof(env_buf)
+	 * keeps the two in step if the capacity ever changes. */
+	char env_buf[ENV_FALLBACK_CAPACITY + 1];
 	size_t bytes_read = 0;
 	int ret = fun_platform_read_text_file("/proc/self/environ", env_buf,
-										  sizeof(env_buf), &bytes_read);
+										  sizeof(env_buf) - 1, &bytes_read);
 	if (ret != 0)
 		return -1;
 
@@ -183,7 +194,15 @@ int fun_platform_get_executable_dir(char *out_dir, size_t buf_size)
 }
 
 /*
- * Read an entire text file into a buffer.
+ * Read an entire text file into a buffer and terminate it.
+ *
+ * @param path           Path to the file
+ * @param buffer         Output buffer
+ * @param max_size       Maximum bytes to read; the buffer must be at least
+ *                       max_size + 1 bytes because buffer[max_size] receives
+ *                       the terminator
+ * @param out_bytes_read Set to actual bytes read on success
+ * @return 0 on success, -1 if the file does not exist, -2 on other error
  */
 int fun_platform_read_text_file(const char *path, char *buffer, size_t max_size,
 								size_t *out_bytes_read)

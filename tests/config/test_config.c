@@ -13,6 +13,8 @@
 #include "fundamental/error/error.h"
 #include "fundamental/string/string.h"
 
+#include "env_fallback_test.h"
+
 /* Mock environment for tests - simulates env vars set at startup */
 static const char *mock_env[256];
 static int mock_env_count = 0;
@@ -2205,8 +2207,13 @@ static void test_config_ini_set_line_unit(void)
 /* ------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------ */
-int main(void)
+int main(int argc, char **argv)
 {
+	/* Environment fallback regression test (platform unit, issue #9).
+	 * Runs first: the Linux unit re-executes this binary, and a child
+	 * must exit before the banner and the rest of the suite run again. */
+	fun_test_env_fallback_run(argc, argv, &passed, &failed);
+
 	fun_console_write_line("=== Config Module Tests ===");
 	fun_console_write_line("");
 

@@ -16,6 +16,7 @@ set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -O0
 REM Source files
 set SOURCES=^
     %SCRIPT_DIR%test_config.c ^
+    %SCRIPT_DIR%test_env_fallback_windows-amd64.c ^
     %PROJECT_ROOT%\src\config\config.c ^
     %PROJECT_ROOT%\src\config\iniParser.c ^
     %PROJECT_ROOT%\src\config\cliParser.c ^

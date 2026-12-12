@@ -59,7 +59,9 @@ int fun_platform_env_lookup(const char *env_var_name, char *out_buf,
  * Returns 0 on success, -1 on error. */
 int fun_platform_get_executable_dir(char *out_dir, size_t buf_size);
 
-/* Read entire text file into buffer. Null-terminates result.
+/* Read entire text file into buffer.
+ * Null-terminates result, so the caller's buffer must be at least
+ * max_size + 1 bytes.
  * Returns 0 on success, -1 file not found, -2 other error. */
 int fun_platform_read_text_file(const char *path, char *buffer, size_t max_size,
 								size_t *out_bytes_read);

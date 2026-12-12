@@ -1,5 +1,16 @@
 #!/bin/bash
 # Build script for config module tests - Linux AMD64
+#
+# CFLAGS_EXTRA / LDFLAGS_EXTRA are appended to the single compile/link line
+# for the whole unit, so flags such as -fsanitize=address also instrument
+# arch/config/linux-amd64/env.c (the unit under test). When an ASan request
+# is made, the script fails unless the binary really contains instrumented
+# code, so a silent no-op cannot produce a "clean" sanitizer run.
+#
+# Sanitizer flags belong in CFLAGS_EXTRA: LDFLAGS only links the runtime and
+# would leave every source uninstrumented (a false pass for this gate).
+# Run the resulting binary with ASAN_OPTIONS=detect_leaks=0 to avoid leak
+# reports from unrelated, pre-existing suites.
 
 set -e
 
@@ -8,11 +19,13 @@ PROJECT_ROOT="$SCRIPT_DIR/../.."
 
 # Compiler flags
 CC=gcc
-CFLAGS="-I$PROJECT_ROOT/include -Wall -Wextra -g -O0"
+CFLAGS="-I$PROJECT_ROOT/include -Wall -Wextra -g -O0 $CFLAGS_EXTRA"
+LDFLAGS="$LDFLAGS_EXTRA"
 
 # Source files
 SOURCES=(
     "$SCRIPT_DIR/test_config.c"
+    "$SCRIPT_DIR/test_env_fallback_linux-amd64.c"
     "$PROJECT_ROOT/src/config/config.c"
     "$PROJECT_ROOT/src/config/iniParser.c"
     "$PROJECT_ROOT/src/config/cliParser.c"
@@ -34,6 +47,28 @@ SOURCES=(
 
 # Build
 echo "Building config tests..."
-$CC $CFLAGS "${SOURCES[@]}" -o "$SCRIPT_DIR/test"
+$CC $CFLAGS "${SOURCES[@]}" $LDFLAGS -o "$SCRIPT_DIR/test"
+
+# A sanitizer request must actually instrument the sources. Linking only
+# (-fsanitize in LDFLAGS_EXTRA) would satisfy a naive symbol check, so
+# reject it explicitly and look for a symbol only instrumented code emits.
+case "$LDFLAGS_EXTRA" in
+    *-fsanitize=*)
+        if [[ "$CFLAGS_EXTRA" != *-fsanitize=* ]]; then
+            echo "ERROR: sanitizer flags must be in CFLAGS_EXTRA (got them in LDFLAGS_EXTRA)" >&2
+            exit 1
+        fi
+        ;;
+esac
+
+case "$CFLAGS_EXTRA" in
+    *-fsanitize=address*)
+        if ! nm "$SCRIPT_DIR/test" 2>/dev/null | grep -q '__asan_report_store1'; then
+            echo "ERROR: -fsanitize=address was requested but no source was instrumented" >&2
+            exit 1
+        fi
+        echo "NOTE: run with ASAN_OPTIONS=detect_leaks=0 (other suites leak)."
+        ;;
+esac
 
 echo "Build successful!"
