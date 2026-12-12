@@ -1,4 +1,8 @@
 @echo off
+REM GGUF suite - Windows AMD64.
+REM This directory builds the model-dependent suite here (test_gguf.c needs the
+REM GPT-OSS model under models/) and the model-free close suite on Linux
+REM (build-linux-amd64.sh). Both are intentional.
 gcc --std=c17 -Os -I ../../include test_gguf.c ^
     ../../src/gguf/gguf.c ^
     ../../src/gguf/gguf_dequant.c ^

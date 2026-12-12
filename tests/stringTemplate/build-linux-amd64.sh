@@ -7,6 +7,8 @@ gcc \
     ../../src/string/stringOperations.c \
     ../../src/string/stringConversion.c \
     ../../src/string/stringTemplate.c \
+    ../../src/console/console.c \
+    ../../arch/console/linux-amd64/console.c \
     -o test
 
 strip --strip-unneeded test

@@ -58,15 +58,21 @@ bool test_fun_stream_write_basic(void)
 
 	// Verify file was actually written correctly by checking if we can read it back
 	{
-		char read_buffer[512] = { 0 };
+		MemoryResult read_mem = fun_memory_allocate(data_size);
+		if (fun_error_is_error(read_mem.error)) {
+			return false;
+		}
 		Read rp = { .file_path = "testData/test_output.txt",
-					.output = read_buffer,
+					.output = read_mem.value,
 					.bytes_to_read = data_size,
 					.offset = 0 };
 		AsyncResult rr = fun_read_file_in_memory(rp);
 		fun_async_await(&rr, -1);
-		if (rr.status != ASYNC_COMPLETED ||
-			fun_memory_compare(read_buffer, test_data, data_size).value != 0) {
+		bool matches =
+			rr.status == ASYNC_COMPLETED &&
+			fun_memory_compare(read_mem.value, test_data, data_size).value == 0;
+		fun_memory_free((Memory *)&read_mem.value);
+		if (!matches) {
 			return false;
 		}
 	}
@@ -123,15 +129,21 @@ bool test_fun_stream_write_large_data(void)
 
 	// Verification by reading back
 	{
-		unsigned char read_buffer[2048] = { 0 };
+		MemoryResult read_mem = fun_memory_allocate(2048);
+		if (fun_error_is_error(read_mem.error)) {
+			return false;
+		}
 		Read rp2 = { .file_path = "testData/large_output.txt",
-					 .output = read_buffer,
+					 .output = read_mem.value,
 					 .bytes_to_read = 2048,
 					 .offset = 0 };
 		AsyncResult rr = fun_read_file_in_memory(rp2);
 		fun_async_await(&rr, -1);
-		if (rr.status != ASYNC_COMPLETED ||
-			fun_memory_compare(read_buffer, large_data, 2048).value != 0) {
+		bool matches =
+			rr.status == ASYNC_COMPLETED &&
+			fun_memory_compare(read_mem.value, large_data, 2048).value == 0;
+		fun_memory_free((Memory *)&read_mem.value);
+		if (!matches) {
 			return false;
 		}
 	}

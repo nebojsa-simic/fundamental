@@ -19,6 +19,10 @@ SOURCES="
     $PROJECT_ROOT/src/platform/platform.c
     $PROJECT_ROOT/arch/platform/linux-amd64/platform.c
     $PROJECT_ROOT/src/string/stringOperations.c
+    $PROJECT_ROOT/src/string/stringConversion.c
+    $PROJECT_ROOT/src/string/stringTemplate.c
+    $PROJECT_ROOT/src/console/console.c
+    $PROJECT_ROOT/arch/console/linux-amd64/console.c
     $PROJECT_ROOT/arch/memory/linux-amd64/memory.c
 "
 

@@ -57,6 +57,15 @@ static void test_read_file_no_permission(void)
 	assert(fd >= 0);
 	close(fd);
 
+	/* Mode bits are advisory on some filesystems (and for root); the test
+	 * only proves anything where the OS actually enforces them. */
+	if (access(TEST_FILE_PATH, R_OK) == 0) {
+		printf("skipped read_file_no_permission "
+			   "(filesystem does not enforce permissions)\n");
+		delete_test_file(TEST_FILE_PATH);
+		return;
+	}
+
 	MemoryResult mem_res = fun_memory_allocate(1024);
 	assert(mem_res.error.code == 0 && mem_res.value != NULL);
 	Memory buffer = mem_res.value;
@@ -84,6 +93,13 @@ static void test_write_to_readonly_file(void)
 	int fd = open(TEST_READ_ONLY_PATH, O_CREAT | O_WRONLY, 0444);
 	assert(fd >= 0);
 	close(fd);
+
+	if (access(TEST_READ_ONLY_PATH, W_OK) == 0) {
+		printf("skipped write_to_readonly_file "
+			   "(filesystem does not enforce permissions)\n");
+		delete_test_file(TEST_READ_ONLY_PATH);
+		return;
+	}
 
 	const char *data = "Test write";
 	MemoryResult mem_res = fun_memory_allocate(strlen(data));

@@ -29,17 +29,22 @@ static bool test_write_with_async_durability(void)
 				   (fun_error_is_ok(result.error));
 
 	if (success) {
-		char read_buf[256] = { 0 };
+		MemoryResult read_mem = fun_memory_allocate(data_size);
+		if (fun_error_is_error(read_mem.error)) {
+			fun_memory_free(&mem_result.value);
+			return false;
+		}
 		Read readParams = { .file_path = "test_durability_async.txt",
-							.output = read_buf,
+							.output = read_mem.value,
 							.bytes_to_read = data_size,
 							.offset = 0 };
 		AsyncResult rr = fun_read_file_in_memory(readParams);
 		fun_async_await(&rr, -1);
 		if (rr.status != ASYNC_COMPLETED ||
-			fun_memory_compare(read_buf, data, data_size).value != 0) {
+			fun_memory_compare(read_mem.value, data, data_size).value != 0) {
 			success = false;
 		}
+		fun_memory_free((Memory *)&read_mem.value);
 	}
 
 	fun_memory_free(&mem_result.value);
@@ -75,17 +80,22 @@ static bool test_write_with_sync_durability(void)
 				   (fun_error_is_ok(result.error));
 
 	if (success) {
-		char read_buf[256] = { 0 };
+		MemoryResult read_mem = fun_memory_allocate(data_size);
+		if (fun_error_is_error(read_mem.error)) {
+			fun_memory_free(&mem_result.value);
+			return false;
+		}
 		Read readParams = { .file_path = "test_durability_sync.txt",
-							.output = read_buf,
+							.output = read_mem.value,
 							.bytes_to_read = data_size,
 							.offset = 0 };
 		AsyncResult rr = fun_read_file_in_memory(readParams);
 		fun_async_await(&rr, -1);
 		if (rr.status != ASYNC_COMPLETED ||
-			fun_memory_compare(read_buf, data, data_size).value != 0) {
+			fun_memory_compare(read_mem.value, data, data_size).value != 0) {
 			success = false;
 		}
+		fun_memory_free((Memory *)&read_mem.value);
 	}
 
 	fun_memory_free(&mem_result.value);
@@ -121,17 +131,22 @@ static bool test_write_with_full_durability(void)
 				   (fun_error_is_ok(result.error));
 
 	if (success) {
-		char read_buf[256] = { 0 };
+		MemoryResult read_mem = fun_memory_allocate(data_size);
+		if (fun_error_is_error(read_mem.error)) {
+			fun_memory_free(&mem_result.value);
+			return false;
+		}
 		Read readParams = { .file_path = "test_durability_full.txt",
-							.output = read_buf,
+							.output = read_mem.value,
 							.bytes_to_read = data_size,
 							.offset = 0 };
 		AsyncResult rr = fun_read_file_in_memory(readParams);
 		fun_async_await(&rr, -1);
 		if (rr.status != ASYNC_COMPLETED ||
-			fun_memory_compare(read_buf, data, data_size).value != 0) {
+			fun_memory_compare(read_mem.value, data, data_size).value != 0) {
 			success = false;
 		}
+		fun_memory_free((Memory *)&read_mem.value);
 	}
 
 	fun_memory_free(&mem_result.value);
@@ -189,10 +204,14 @@ static bool test_append_with_sync_durability(void)
 				   (fun_error_is_ok(ar.error));
 
 	if (success) {
-		char buf[256] = { 0 };
 		size_t total = size1 + size2;
+		MemoryResult read_mem = fun_memory_allocate(total);
+		if (fun_error_is_error(read_mem.error)) {
+			fun_memory_free(&mem2.value);
+			return false;
+		}
 		Read readParams = { .file_path = "test_append_durability.txt",
-							.output = buf,
+							.output = read_mem.value,
 							.bytes_to_read = total,
 							.offset = 0 };
 		AsyncResult rr = fun_read_file_in_memory(readParams);
@@ -201,8 +220,9 @@ static bool test_append_with_sync_durability(void)
 		fun_memory_copy((Memory)data1, expected, size1);
 		fun_memory_copy((Memory)data2, expected + size1, size2);
 		if (rr.status != ASYNC_COMPLETED ||
-			fun_memory_compare(buf, expected, total).value != 0)
+			fun_memory_compare(read_mem.value, expected, total).value != 0)
 			success = false;
+		fun_memory_free((Memory *)&read_mem.value);
 	}
 
 	fun_memory_free(&mem2.value);

@@ -24,9 +24,10 @@ gcc \
     $PROJECT_ROOT/arch/filesystem/linux-amd64/directory.c \
     $PROJECT_ROOT/src/hashmap/hashmap.c \
     $PROJECT_ROOT/arch/memory/linux-amd64/memory.c \
-    $PROJECT_ROOT/src/string/stringConversion.c \
     $PROJECT_ROOT/src/string/stringOperations.c \
     $PROJECT_ROOT/src/string/stringValidation.c \
+    ../../src/console/console.c \
+    ../../arch/console/linux-amd64/console.c \
     -o test
 
 strip --strip-unneeded test

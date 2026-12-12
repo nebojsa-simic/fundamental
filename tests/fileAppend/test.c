@@ -26,17 +26,23 @@ bool test_fun_append_memory_to_file_basic(void)
 				   (fun_error_is_ok(append_result.error));
 
 	if (success) {
-		char read_buffer[256] = { 0 };
+		MemoryResult read_mem = fun_memory_allocate(data_size);
+		if (fun_error_is_error(read_mem.error)) {
+			fun_memory_free(&mem_result.value);
+			return false;
+		}
 		Read readParams = { .file_path = "test_append_output.txt",
-							.output = read_buffer,
+							.output = read_mem.value,
 							.bytes_to_read = data_size,
 							.offset = 0 };
 		AsyncResult rr = fun_read_file_in_memory(readParams);
 		fun_async_await(&rr, -1);
 		if (rr.status != ASYNC_COMPLETED ||
-			fun_memory_compare(read_buffer, new_data, data_size).value != 0) {
+			fun_memory_compare(read_mem.value, new_data, data_size).value !=
+				0) {
 			success = false;
 		}
+		fun_memory_free((Memory *)&read_mem.value);
 	}
 
 	fun_memory_free(&mem_result.value);
@@ -58,6 +64,27 @@ bool test_fun_append_memory_to_file_to_existing(void)
 	}
 	fun_memory_copy((Memory)append_data, mem_result.value, data_size);
 
+	/* The read-back below expects the file to start with "Initial data". */
+	static const char initial_data[] = "Initial data";
+	MemoryResult initial_mem = fun_memory_allocate(sizeof(initial_data) - 1);
+	if (fun_error_is_error(initial_mem.error)) {
+		fun_memory_free(&mem_result.value);
+		return false;
+	}
+	fun_memory_copy((Memory)initial_data, initial_mem.value,
+					sizeof(initial_data) - 1);
+	Write seed = { .file_path = "test_append_existing.txt",
+				   .input = initial_mem.value,
+				   .bytes_to_write = sizeof(initial_data) - 1,
+				   .mode = FILE_MODE_AUTO };
+	AsyncResult seed_result = fun_write_memory_to_file(seed);
+	fun_async_await(&seed_result, -1);
+	fun_memory_free(&initial_mem.value);
+	if (seed_result.status != ASYNC_COMPLETED) {
+		fun_memory_free(&mem_result.value);
+		return false;
+	}
+
 	Append params = { .file_path = "test_append_existing.txt",
 					  .input = mem_result.value,
 					  .bytes_to_append = data_size,
@@ -69,17 +96,22 @@ bool test_fun_append_memory_to_file_to_existing(void)
 	bool success = (fun_error_is_ok(append_result.error));
 
 	if (success) {
-		char read_buffer[256] = { 0 };
+		MemoryResult read_mem = fun_memory_allocate(12);
+		if (fun_error_is_error(read_mem.error)) {
+			fun_memory_free(&mem_result.value);
+			return false;
+		}
 		Read readParams = { .file_path = "test_append_existing.txt",
-							.output = read_buffer,
+							.output = read_mem.value,
 							.bytes_to_read = 12,
 							.offset = 0 };
 		AsyncResult rr = fun_read_file_in_memory(readParams);
 		fun_async_await(&rr, -1);
 		if (rr.status != ASYNC_COMPLETED ||
-			fun_memory_compare(read_buffer, "Initial data", 12).value != 0) {
+			fun_memory_compare(read_mem.value, "Initial data", 12).value != 0) {
 			success = false;
 		}
+		fun_memory_free((Memory *)&read_mem.value);
 	}
 
 	fun_memory_free(&mem_result.value);
@@ -115,18 +147,23 @@ bool test_fun_append_memory_to_file_large_data(void)
 				   (fun_error_is_ok(append_result.error));
 
 	if (success) {
-		char read_buffer[1024];
+		MemoryResult read_mem = fun_memory_allocate(data_size);
+		if (fun_error_is_error(read_mem.error)) {
+			fun_memory_free(&mem_result.value);
+			return false;
+		}
 		Read readParams = { .file_path = "test_large_append.txt",
-							.output = read_buffer,
+							.output = read_mem.value,
 							.bytes_to_read = data_size,
 							.offset = 0 };
 		AsyncResult rr = fun_read_file_in_memory(readParams);
 		fun_async_await(&rr, -1);
 		if (rr.status != ASYNC_COMPLETED ||
-			fun_memory_compare(read_buffer, mem_result.value, data_size).value !=
-				0) {
+			fun_memory_compare(read_mem.value, mem_result.value, data_size)
+					.value != 0) {
 			success = false;
 		}
+		fun_memory_free((Memory *)&read_mem.value);
 	}
 
 	fun_memory_free(&mem_result.value);

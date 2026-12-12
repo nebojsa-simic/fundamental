@@ -1,4 +1,7 @@
 #!/bin/sh
+# Linux build for the thread-pool tests. The test uses the console module for
+# reporting, so console and the string units it relies on must be linked too.
+# Hosted build: arch TLS keeps the C runtime's thread-local storage.
 
 gcc \
     --std=c17 -Os \
@@ -8,6 +11,9 @@ gcc \
     ../../arch/sync/linux-amd64/sync.c \
     ../../src/thread_pool/thread_pool.c \
     ../../arch/thread_pool/linux-amd64/thread_pool.c \
+    ../../src/console/console.c \
+    ../../arch/console/linux-amd64/console.c \
+    ../../src/string/stringOperations.c \
     -o test
 
 strip --strip-unneeded test

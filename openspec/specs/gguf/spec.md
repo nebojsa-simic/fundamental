@@ -2,21 +2,35 @@
 
 ## Purpose
 Reader for the GGUF model file format: opening files, reading tensor metadata, and dequantizing weights.
+
 ## Requirements
+
 ### Requirement: GGUF file open and close
+
 The system SHALL provide `fun_gguf_open(String path)` to memory-map a GGUF file and `fun_gguf_close(GGufFile *file)` to release resources.
 
 #### Scenario: Open valid GGUF file
+
 - **WHEN** `fun_gguf_open` is called with a valid GGUF v3 file path
 - **THEN** it returns a non-NULL GGufFile pointer
 
 #### Scenario: Open invalid file
+
 - **WHEN** `fun_gguf_open` is called with a non-GGUF file
 - **THEN** it returns an error
 
 #### Scenario: Close releases mmap
+
 - **WHEN** `fun_gguf_close` is called on an open file
 - **THEN** the memory mapping and file handles are released
+- **AND** on Linux the unmap request SHALL cover the full mapped length, so the
+  mapping no longer appears in the process memory map after close
+
+#### Scenario: Freestanding close needs no libc
+
+- **WHEN** the Linux GGUF backend is linked into a `-nostdlib` binary
+- **THEN** opening and closing a file SHALL work without `open`, `fstat`,
+  `mmap`, `munmap` or `close` resolving from libc
 
 ### Requirement: GGUF metadata query
 The system SHALL provide functions to query metadata key-value pairs by key name: string, int32, uint32, and float32 types.
@@ -61,4 +75,3 @@ The system SHALL dequantize MXFP4-encoded tensors to float32 arrays.
 #### Scenario: Dequant MXFP4 tensor
 - **WHEN** `fun_gguf_dequant_mxfp4` is called with an MXFP4 tensor name and a float32 output buffer
 - **THEN** the buffer contains unpacked float32 values, each decoded from a 4-bit sign-exponent-mantissa representation scaled by a per-block E8M0 exponent
-

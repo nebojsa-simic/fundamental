@@ -367,6 +367,35 @@ size_tResult walk = fun_config_for_each_ini(config, visit_ini_pair, NULL);
 See `.opencode/skills/fundamental-config.md`,
 `.opencode/skills/fundamental-collections.md`, and `demos/ini-config/`.
 
+### Freestanding Linux runtime invariants
+
+`demos/trace` and `demos/gpt-demo` are built with `-nostdlib -ffreestanding`.
+Never drop that linkage: a link failure means a library unit is reaching libc,
+not that the demo should start linking a C runtime. Every unit those demos link
+must reach the kernel directly:
+
+- The clock lives in `arch/timing/linux-amd64/timing.c` and reads
+  `CLOCK_MONOTONIC`/`CLOCK_REALTIME` with syscall 228. Do not call libc
+  `clock_gettime`, and do not add `_POSIX_C_SOURCE` to make `<time.h>` visible.
+- Thread-local storage lives in `arch/tls/linux-amd64/tls.c`. Hosted builds use
+  compiler TLS; freestanding builds have no thread control block, so the arch
+  layer owns `%fs`. `arch/startup/linux-amd64/linux.c` installs the main
+  thread's block with `arch_prctl(ARCH_SET_FS, ...)`, and
+  `arch/thread_pool/linux-amd64/thread_pool.c` installs one block per worker
+  with `CLONE_SETTLS`. A freestanding binary that calls `fun_tls_u64_*` must
+  link the startup unit. Do not add `__thread`/`_Thread_local` outside
+  `arch/tls`.
+- `arch/gguf/linux-amd64/mmap.c` and the other freestanding file units use raw
+  syscalls. `get_page_size()` in `arch/file/linux-amd64/page_size.h` returns
+  the 4 KiB base page in freestanding builds, matching the page size
+  `arch/memory/linux-amd64/memory.c` already assumes. Do not add `sysconf`.
+- `tests/freestanding` builds one test source with `-nostdlib` on Linux and
+  Windows. It is the regression gate for the clock, TLS isolation and the
+  thread pool; extend it before changing any of the above.
+
+Demo-specific traps (line endings, executable bits, ignored binaries) live in
+`demos/AGENTS.md`, which OpenCode loads on demand when working under `demos/`.
+
 ## Code Style Guidelines
 
 ### Import Standards

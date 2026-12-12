@@ -188,7 +188,8 @@ static const uint8_t *find_tensor_info(const GGufFile *f, String name,
 
 extern void *_gguf_platform_open(const char *path, uint64_t *out_size,
 								 void *handles[2]);
-extern void _gguf_platform_close(void *data, void *handles[2]);
+extern void _gguf_platform_close(void *data, uint64_t mapped_size,
+								 void *handles[2]);
 
 GGufFileHandleResult fun_gguf_open(String path)
 {
@@ -219,7 +220,8 @@ GGufFileHandleResult fun_gguf_open(String path)
 	f->mapped_size = size;
 
 	if (size < 24) {
-		_gguf_platform_close((void *)f->data, f->platform_handles);
+		_gguf_platform_close((void *)f->data, f->mapped_size,
+							 f->platform_handles);
 		fun_memory_free((Memory *)&f);
 		result.error.code = ERROR_CODE_GGUF_PARSE_ERROR;
 		result.error.message = "File too small";
@@ -230,7 +232,8 @@ GGufFileHandleResult fun_gguf_open(String path)
 	uint32_t magic = read_le32(p);
 	p += 4;
 	if (magic != GGUF_MAGIC) {
-		_gguf_platform_close((void *)f->data, f->platform_handles);
+		_gguf_platform_close((void *)f->data, f->mapped_size,
+							 f->platform_handles);
 		fun_memory_free((Memory *)&f);
 		result.error.code = ERROR_CODE_GGUF_INVALID_MAGIC;
 		result.error.message = "Invalid GGUF magic";
@@ -304,7 +307,8 @@ void fun_gguf_close(GGufFile *file)
 {
 	if (!file)
 		return;
-	_gguf_platform_close((void *)file->data, file->platform_handles);
+	_gguf_platform_close((void *)file->data, file->mapped_size,
+						 file->platform_handles);
 	fun_memory_free((Memory *)&file);
 }
 

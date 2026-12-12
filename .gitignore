@@ -10,8 +10,22 @@ tests/*/test_*
 
 # Test output files
 **/testData/
+
+# Demo build outputs. Linux binaries are extensionless; Windows adds .exe.
+# Every entry stays demos/-scoped so a same-named file elsewhere is not hidden.
 demos/*/demo
+demos/*/demo.exe
+demos/*/bignumber-calc
+demos/*/bignumber-calc.exe
+demos/*/github-fetch
+demos/*/github-fetch.exe
 demos/*/pem-inspect
+demos/*/pem-inspect.exe
+demos/*/gzip-decompress.exe
+demos/*/untar.exe
+demos/*/gguf-probe.exe
+demos/*/meta-probe.exe
+demos/*/tools/inspect_gguf.exe
 
 # Logs
 .logs/
