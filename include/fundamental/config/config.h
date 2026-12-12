@@ -93,7 +93,9 @@ DEFINE_RESULT_TYPE(String);
  * A missing INI file is not an error.
  *
  * @param app_name  Application name for env prefix (e.g., "myapp" → MYAPP_).
- *                  Must not be NULL or empty.
+ *                  Must not be NULL or empty. A name containing '/', '\' or
+ *                  ':' is still read as before but is never used as a write
+ *                  target by fun_config_set_ini().
  * @param argc      Argument count (pass 0 to skip CLI parsing).
  * @param argv      Argument vector (pass NULL to skip CLI parsing).
  *
@@ -211,12 +213,17 @@ boolResult fun_config_has(Config *config, String key);
  *
  * The INI file is never created. A file that is missing now, was missing at
  * load, was deleted after load, or was deleted before the write fails with
+ * ERROR_CODE_CONFIG_INI_NOT_FOUND. A path that is a symbolic link, junction or
+ * other reparse point is refused the same way, so a file swapped for a link
+ * after load is never written through. App names containing '/', '\' or ':'
+ * keep the read behaviour but never become a write target: the write reports
  * ERROR_CODE_CONFIG_INI_NOT_FOUND. A file or rewritten result larger than
  * CONFIG_INI_BUFFER_SIZE fails with ERROR_CODE_BUFFER_TOO_SMALL and is left
  * untouched; a file that changes size during the call fails rather than being
  * truncated. Any failure detected before the platform write leaves the file
  * byte-identical; a failure inside the platform write can leave it partially
- * written (no atomic replacement). The write does not fsync.
+ * written (no atomic replacement; on Linux the platform write truncates on
+ * open, so a failure there can leave the file empty). The write does not fsync.
  *
  * This does not refresh the Config: accessors keep returning the values read by
  * fun_config_load() until the caller loads the configuration again.

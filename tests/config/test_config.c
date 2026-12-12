@@ -1863,6 +1863,32 @@ static void test_config_set_ini_same_text_other_key(void)
 	print_result("test_config_set_ini_same_text_other_key", ok);
 }
 
+static void test_config_set_ini_rejects_path_app_name(void)
+{
+	/* A separator would let a write target escape the executable directory */
+	ConfigResult slash = fun_config_load("sub/victim", 0, NULL);
+	ConfigResult back = fun_config_load("sub\\victim", 0, NULL);
+	ConfigResult colon = fun_config_load("C:victim", 0, NULL);
+
+	boolResult slash_set = fun_config_set_ini(&slash.value, "k", "v");
+	boolResult back_set = fun_config_set_ini(&back.value, "k", "v");
+	boolResult colon_set = fun_config_set_ini(&colon.value, "k", "v");
+
+	int ok = fun_error_is_ok(slash.error) && fun_error_is_ok(back.error) &&
+			 fun_error_is_ok(colon.error) &&
+			 slash_set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+			 back_set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+			 colon_set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND;
+
+	if (fun_error_is_ok(slash.error))
+		fun_config_destroy(&slash.value);
+	if (fun_error_is_ok(back.error))
+		fun_config_destroy(&back.value);
+	if (fun_error_is_ok(colon.error))
+		fun_config_destroy(&colon.value);
+	print_result("test_config_set_ini_rejects_path_app_name", ok);
+}
+
 static void test_config_set_ini_write_failure(void)
 {
 	/* Point a Config at a path that exists but is not a regular file: the
@@ -2100,14 +2126,15 @@ static void test_config_ini_set_line_unit(void)
 	bool updated = false;
 
 	/* Empty value span: the new value is inserted at the span position */
-	memcpy(buffer, "k =\n", 5);
+	memcpy(buffer, "k =\n", sizeof("k =\n") - 1);
 	ErrorResult err = fun_ini_set_line(buffer, 4, sizeof(buffer) - 1, "k", "v",
 									   &out_len, &changed, &updated);
 	int ok = fun_error_is_ok(err) && changed && updated && out_len == 5 &&
 			 strcmp(buffer, "k =v\n") == 0;
 
 	/* Malformed line and indented comment are never matched */
-	memcpy(buffer, "fundamental\n   ; fundamental = old\n", 36);
+	memcpy(buffer, "fundamental\n   ; fundamental = old\n",
+		   sizeof("fundamental\n   ; fundamental = old\n") - 1);
 	err = fun_ini_set_line(buffer, 35, sizeof(buffer) - 1, "fundamental", "v2",
 						   &out_len, &changed, &updated);
 	ok = ok && fun_error_is_ok(err) && changed && !updated &&
@@ -2116,7 +2143,7 @@ static void test_config_ini_set_line_unit(void)
 
 	/* Output that no longer fits is rejected without mutating the buffer */
 	char small[16];
-	memcpy(small, "k = v1\n", 8);
+	memcpy(small, "k = v1\n", sizeof("k = v1\n"));
 	err = fun_ini_set_line(small, 7, sizeof(small) - 2, "k", "0123456789",
 						   &out_len, &changed, &updated);
 	ok = ok && err.code == ERROR_CODE_BUFFER_TOO_SMALL &&
@@ -2124,7 +2151,7 @@ static void test_config_ini_set_line_unit(void)
 
 	/* Exactly capacity must be accepted, with the NUL at index capacity */
 	char exact[11];
-	memcpy(exact, "k = v1\n", 8);
+	memcpy(exact, "k = v1\n", sizeof("k = v1\n"));
 	err = fun_ini_set_line(exact, 7, 10, "k", "v1234", &out_len, &changed,
 						   &updated);
 	ok = ok && fun_error_is_ok(err) && changed && updated && out_len == 10 &&
@@ -2132,7 +2159,7 @@ static void test_config_ini_set_line_unit(void)
 
 	/* Dead bytes after a NUL (reader EOF) survive untouched */
 	char nul_buf[64];
-	size_t nul_len = 14;
+	size_t nul_len = sizeof("b = 1\0x\nc = 2\n") - 1;
 	memcpy(nul_buf, "b = 1\0x\nc = 2\n", nul_len);
 	err = fun_ini_set_line(nul_buf, nul_len, sizeof(nul_buf) - 1, "b", "9",
 						   &out_len, &changed, &updated);
@@ -2142,7 +2169,7 @@ static void test_config_ini_set_line_unit(void)
 
 	/* The reader trims a trailing '\r' from the key */
 	char cr_buf[32];
-	memcpy(cr_buf, "k\r = 1\n", 8);
+	memcpy(cr_buf, "k\r = 1\n", sizeof("k\r = 1\n"));
 	err = fun_ini_set_line(cr_buf, 7, sizeof(cr_buf) - 1, "k", "2", &out_len,
 						   &changed, &updated);
 	ok = ok && fun_error_is_ok(err) && changed && updated &&
@@ -2150,7 +2177,7 @@ static void test_config_ini_set_line_unit(void)
 
 	/* The reader also trims trailing '\r' from a value before blanks */
 	char cr_tail[32];
-	memcpy(cr_tail, "k = v\r \r\n", 10);
+	memcpy(cr_tail, "k = v\r \r\n", sizeof("k = v\r \r\n"));
 	err = fun_ini_set_line(cr_tail, 9, sizeof(cr_tail) - 1, "k", "v", &out_len,
 						   &changed, &updated);
 	ok = ok && fun_error_is_ok(err) && !changed && updated && out_len == 9 &&
@@ -2160,6 +2187,17 @@ static void test_config_ini_set_line_unit(void)
 						   &changed, &updated);
 	ok = ok && fun_error_is_ok(err) && changed && updated && out_len == 9 &&
 		 memcmp(cr_tail, "k = x\r \r\n", 9) == 0;
+
+	/* Internal guards: empty key and content beyond capacity */
+	memcpy(buffer, "k = v\n", sizeof("k = v\n"));
+	err = fun_ini_set_line(buffer, 6, sizeof(buffer) - 1, "", "v", &out_len,
+						   &changed, &updated);
+	ok = ok && err.code == ERROR_CODE_CONFIG_PARSE_ERROR;
+
+	memcpy(buffer, "k = v\n", sizeof("k = v\n"));
+	err =
+		fun_ini_set_line(buffer, 6, 4, "k", "x", &out_len, &changed, &updated);
+	ok = ok && err.code == ERROR_CODE_BUFFER_TOO_SMALL;
 
 	print_result("test_config_ini_set_line_unit", ok);
 }
@@ -2257,6 +2295,7 @@ int main(void)
 	test_config_set_ini_oversize_rejected();
 	test_config_set_ini_result_overflow_rejected();
 	test_config_set_ini_without_ini_path();
+	test_config_set_ini_rejects_path_app_name();
 	test_config_set_ini_same_text_other_key();
 	test_config_set_ini_write_failure();
 	test_config_set_ini_key_validation();

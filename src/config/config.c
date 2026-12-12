@@ -91,6 +91,9 @@ ErrorResult fun_cli_parse_args(int argc, const char **argv, HashMap *out_pairs,
 							   Memory pool, size_t pool_size,
 							   size_t *pool_used);
 
+/* True when app_name can be joined as a single path component */
+static bool cfg_app_name_is_single_component(const char *app_name);
+
 /* ------------------------------------------------------------------
  * HashMap helpers for string keys (char**)
  * The hashmap copies sizeof(char*) bytes from &key_ptr, storing the pointer.
@@ -491,7 +494,7 @@ ConfigResult fun_config_load(String app_name, int argc, const char **argv)
 		 * qualifies: the empty-filename branch above leaves it invalid so a
 		 * write can never open the executable directory. */
 		if (ini_filename[0] != '\0' && fun_error_is_ok(path_err) &&
-			ini_path[0] != '\0') {
+			ini_path[0] != '\0' && cfg_app_name_is_single_component(app_name)) {
 			cfg_strncpy(cfg->ini_path_buf, ini_path, CONFIG_PATH_MAX);
 			cfg->ini_path_valid = true;
 		}
@@ -688,6 +691,21 @@ static bool cfg_value_is_writable(const char *value)
 
 	for (size_t i = 0; i < len; i++) {
 		if (value[i] == '\r' || value[i] == '\n')
+			return false;
+	}
+	return true;
+}
+
+/* The INI file is one path component next to the executable. A name carrying
+ * a separator or a drive/stream marker must never become a write target. */
+static bool cfg_app_name_is_single_component(const char *app_name)
+{
+	if (!app_name || app_name[0] == '\0')
+		return false;
+
+	for (size_t i = 0; app_name[i]; i++) {
+		char c = app_name[i];
+		if (c == '/' || c == '\\' || c == ':')
 			return false;
 	}
 	return true;

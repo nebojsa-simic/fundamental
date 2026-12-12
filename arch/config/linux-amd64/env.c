@@ -33,6 +33,7 @@ extern char **__environ __attribute__((weak));
 #define O_RDONLY 0
 #define O_WRONLY 1
 #define O_TRUNC 01000
+#define O_NOFOLLOW 0400000
 #define SEEK_END 2
 
 /* ---- Syscall helpers ---- */
@@ -223,7 +224,7 @@ int fun_platform_get_file_size(const char *path, size_t *out_size)
 	if (!path || !out_size)
 		return -2;
 
-	long fd = syscall2(SYS_open, (long)path, O_RDONLY);
+	long fd = syscall2(SYS_open, (long)path, O_RDONLY | O_NOFOLLOW);
 	if (fd < 0)
 		return -1;
 
@@ -250,7 +251,7 @@ int fun_platform_write_text_file(const char *path, const char *data, size_t len)
 	if (!path || !data)
 		return -2;
 
-	long fd = syscall2(SYS_open, (long)path, O_WRONLY | O_TRUNC);
+	long fd = syscall2(SYS_open, (long)path, O_WRONLY | O_TRUNC | O_NOFOLLOW);
 	if (fd < 0)
 		return -1;
 

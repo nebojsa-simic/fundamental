@@ -12,6 +12,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -157,6 +158,18 @@ int fun_platform_read_text_file(const char *path, char *buffer, size_t max_size,
 }
 
 /*
+ * Symlinks/junctions must never become INI write targets: a file swapped for a
+ * link between load and write would otherwise redirect the write.
+ */
+static bool fun_platform_is_reparse_point(HANDLE handle)
+{
+	BY_HANDLE_FILE_INFORMATION info;
+	if (!GetFileInformationByHandle(handle, &info))
+		return true; /* unknown: treat as unsafe */
+	return (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+/*
  * Get the size in bytes of an existing file.
  *
  * @param path      Path to the file
@@ -175,6 +188,11 @@ int fun_platform_get_file_size(const char *path, size_t *out_size)
 		return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ?
 				   -1 :
 				   -2;
+	}
+
+	if (fun_platform_is_reparse_point(hFile)) {
+		CloseHandle(hFile);
+		return -1;
 	}
 
 	LARGE_INTEGER size;
@@ -212,6 +230,11 @@ int fun_platform_write_text_file(const char *path, const char *data, size_t len)
 		return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ?
 				   -1 :
 				   -2;
+	}
+
+	if (fun_platform_is_reparse_point(hFile)) {
+		CloseHandle(hFile);
+		return -1;
 	}
 
 	BOOL ok = TRUE;

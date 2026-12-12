@@ -215,6 +215,14 @@ ErrorResult fun_ini_set_line(char *content, size_t content_len, size_t capacity,
 	if (!content || !key || !value || !out_len || !out_changed || !out_updated)
 		return ERROR_RESULT_NULL_POINTER;
 
+	/* Internal contract: content_len must fit the caller's capacity */
+	if (content_len > capacity)
+		return ERROR_RESULT_BUFFER_TOO_SMALL;
+
+	/* The reader ignores empty keys, so a write must never target them */
+	if (*key == '\0')
+		return ERROR_RESULT_CONFIG_PARSE_ERROR;
+
 	size_t key_len = fun_string_length(key);
 	size_t value_len = fun_string_length(value);
 	size_t encoded_len = set_encoded_len(value, value_len);
