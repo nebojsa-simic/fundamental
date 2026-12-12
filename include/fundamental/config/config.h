@@ -58,6 +58,7 @@
  */
 typedef struct {
 	char app_name_buf[CONFIG_APP_NAME_MAX]; /* Owned copy of app name */
+	char ini_path_buf[CONFIG_PATH_MAX]; /* Owned copy of resolved INI path */
 	HashMap cli_map; /* CLI args key→value */
 	HashMap ini_map; /* INI file key→value */
 	HashMap env_map; /* Env var cache key→value */
@@ -71,6 +72,7 @@ typedef struct {
 	bool env_map_valid;
 	bool cli_pool_valid;
 	bool ini_buffer_valid;
+	bool ini_path_valid; /* ini_path_buf was captured at load */
 	bool env_pool_valid;
 } Config;
 
@@ -186,6 +188,53 @@ boolResult fun_config_get_bool_or_default(Config *config, String key,
  *         No KEY_NOT_FOUND error is returned.
  */
 boolResult fun_config_has(Config *config, String key);
+
+/*
+ * Persist one key/value pair to the INI file this Config was loaded from.
+ *
+ * Updates the last line whose key matches exactly, or appends a new
+ * "key = value" line when no line matches. Matching is by exact key after
+ * trimming, so "fundamental" does not match "fundamental_extra". Duplicate
+ * keys follow the reader: the last occurrence wins and is the one rewritten.
+ *
+ * Only the value token changes. Leading indentation, spacing around '=', a
+ * trailing empty value span, trailing spaces and tabs, whole-line comments,
+ * duplicate earlier lines, unrelated lines and every line ending are preserved.
+ * A value that already reads back identically is not written at all.
+ *
+ * Values are written verbatim, except that a value whose first and last
+ * characters are both '"' is wrapped in one extra quote pair so it round-trips
+ * through the parser's quote stripping. Values the dialect cannot represent are
+ * rejected: a leading or trailing space or tab, or any CR/LF. Keys are rejected
+ * when empty, all whitespace, padded with a space or tab, containing '=' or
+ * CR/LF, or beginning with ';' or '#'.
+ *
+ * The INI file is never created. A file that is missing now, was missing at
+ * load, was deleted after load, or was deleted before the write fails with
+ * ERROR_CODE_CONFIG_INI_NOT_FOUND. A file or rewritten result larger than
+ * CONFIG_INI_BUFFER_SIZE fails with ERROR_CODE_BUFFER_TOO_SMALL and is left
+ * untouched; a file that changes size during the call fails rather than being
+ * truncated. Any failure detected before the platform write leaves the file
+ * byte-identical; a failure inside the platform write can leave it partially
+ * written (no atomic replacement). The write does not fsync.
+ *
+ * This does not refresh the Config: accessors keep returning the values read by
+ * fun_config_load() until the caller loads the configuration again.
+ *
+ * @param config  Pointer to Config (must not be NULL).
+ * @param key     Key to persist (must not be NULL).
+ * @param value   Value to write (must not be NULL; the empty string is valid).
+ *
+ * @return boolResult.value = true when an existing line was updated (including
+ *         an already-equal value), false when a line was appended.
+ *         Error codes: ERROR_CODE_NULL_POINTER,
+ *                      ERROR_CODE_CONFIG_PARSE_ERROR,
+ *                      ERROR_CODE_CONFIG_INI_NOT_FOUND,
+ *                      ERROR_CODE_BUFFER_TOO_SMALL,
+ *                      ERROR_CODE_CONFIG_INI_WRITE_FAILED,
+ *                      memory allocation errors
+ */
+boolResult fun_config_set_ini(Config *config, String key, String value);
 
 /*
  * Visitor callback for fun_config_for_each_ini().

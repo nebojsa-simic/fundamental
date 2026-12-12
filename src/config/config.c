@@ -64,12 +64,28 @@ int fun_platform_get_executable_dir(char *out_dir, size_t buf_size);
 int fun_platform_read_text_file(const char *path, char *buffer, size_t max_size,
 								size_t *out_bytes_read);
 
+/* Get the size of an existing file in bytes.
+ * Returns 0 on success, -1 file not found, -2 other error. */
+int fun_platform_get_file_size(const char *path, size_t *out_size);
+
+/* Replace an existing file's contents with len bytes.
+ * Never creates a missing file.
+ * Returns 0 on success, -1 file not found, -2 other error. */
+int fun_platform_write_text_file(const char *path, const char *data,
+								 size_t len);
+
 /* ------------------------------------------------------------------
  * Internal function declarations (implemented in iniParser.c / cliParser.c)
  * ------------------------------------------------------------------ */
 
 ErrorResult fun_ini_parse(char *content, size_t content_len,
 						  HashMap *out_pairs);
+
+/* Replace or append one key in pristine INI text (write path). */
+ErrorResult fun_ini_set_line(char *content, size_t content_len, size_t capacity,
+							 const char *key, const char *value,
+							 size_t *out_len, bool *out_changed,
+							 bool *out_updated);
 
 ErrorResult fun_cli_parse_args(int argc, const char **argv, HashMap *out_pairs,
 							   Memory pool, size_t pool_size,
@@ -359,11 +375,13 @@ ConfigResult fun_config_load(String app_name, int argc, const char **argv)
 	cfg->env_map_valid = false;
 	cfg->cli_pool_valid = false;
 	cfg->ini_buffer_valid = false;
+	cfg->ini_path_valid = false;
 	cfg->env_pool_valid = false;
 	cfg->cli_pool_used = 0;
 	cfg->env_pool_used = 0;
 	cfg->cli_pool = NULL;
 	cfg->ini_buffer = NULL;
+	cfg->ini_path_buf[0] = '\0';
 	cfg->env_pool = NULL;
 
 	/* Store app name */
@@ -465,7 +483,18 @@ ConfigResult fun_config_load(String app_name, int argc, const char **argv)
 
 		/* Convert to string for platform read call */
 		char ini_path[CONFIG_PATH_MAX];
-		fun_path_to_string(joined_path, ini_path, sizeof(ini_path));
+		ErrorResult path_err =
+			fun_path_to_string(joined_path, ini_path, sizeof(ini_path));
+
+		/* Remember the path so fun_config_set_ini() can persist to it, even
+		 * when the file does not exist yet. Only a fully built path
+		 * qualifies: the empty-filename branch above leaves it invalid so a
+		 * write can never open the executable directory. */
+		if (ini_filename[0] != '\0' && fun_error_is_ok(path_err) &&
+			ini_path[0] != '\0') {
+			cfg_strncpy(cfg->ini_path_buf, ini_path, CONFIG_PATH_MAX);
+			cfg->ini_path_valid = true;
+		}
 
 		/* Check if INI file exists */
 		boolResult exists = fun_file_exists(joined_path);
@@ -622,6 +651,133 @@ boolResult fun_config_has(Config *config, String key)
 }
 
 /* ------------------------------------------------------------------
+ * fun_config_set_ini
+ * ------------------------------------------------------------------ */
+
+static bool cfg_is_blank(char c)
+{
+	/* Keep in sync with set_is_blank() in iniParser.c */
+	return c == ' ' || c == '\t';
+}
+
+/* Can the dialect represent this key on a line it would parse back? */
+static bool cfg_key_is_writable(const char *key)
+{
+	size_t len = cfg_strlen(key);
+	if (len == 0 || cfg_is_blank(key[0]) || cfg_is_blank(key[len - 1]))
+		return false;
+
+	/* A key starting with a comment marker would be read as a comment */
+	if (key[0] == ';' || key[0] == '#')
+		return false;
+
+	for (size_t i = 0; i < len; i++) {
+		char c = key[i];
+		if (c == '=' || c == '\r' || c == '\n')
+			return false;
+	}
+	return true;
+}
+
+/* The reader trims surrounding blanks, so they cannot round-trip */
+static bool cfg_value_is_writable(const char *value)
+{
+	size_t len = cfg_strlen(value);
+	if (len > 0 && (cfg_is_blank(value[0]) || cfg_is_blank(value[len - 1])))
+		return false;
+
+	for (size_t i = 0; i < len; i++) {
+		if (value[i] == '\r' || value[i] == '\n')
+			return false;
+	}
+	return true;
+}
+
+boolResult fun_config_set_ini(Config *config, String key, String value)
+{
+	boolResult result;
+	result.value = false;
+	result.error = ERROR_RESULT_NO_ERROR;
+
+	if (!config || !key || !value) {
+		result.error = ERROR_RESULT_NULL_POINTER;
+		return result;
+	}
+
+	if (!cfg_key_is_writable(key) || !cfg_value_is_writable(value)) {
+		result.error = ERROR_RESULT_CONFIG_PARSE_ERROR;
+		return result;
+	}
+
+	/* Never guess a path: a Config loaded without one has no file to write */
+	if (!config->ini_path_valid) {
+		result.error = ERROR_RESULT_CONFIG_INI_NOT_FOUND;
+		return result;
+	}
+
+	size_t file_size = 0;
+	int size_rc = fun_platform_get_file_size(config->ini_path_buf, &file_size);
+	if (size_rc == -1) {
+		result.error = ERROR_RESULT_CONFIG_INI_NOT_FOUND;
+		return result;
+	}
+	if (size_rc != 0) {
+		result.error = ERROR_RESULT_CONFIG_INI_WRITE_FAILED;
+		return result;
+	}
+	if (file_size > CONFIG_INI_BUFFER_SIZE) {
+		result.error = ERROR_RESULT_BUFFER_TOO_SMALL;
+		return result;
+	}
+
+	MemoryResult buffer = fun_memory_allocate(CONFIG_INI_BUFFER_SIZE + 1);
+	if (fun_error_is_error(buffer.error)) {
+		result.error = buffer.error;
+		return result;
+	}
+
+	size_t bytes_read = 0;
+	int read_rc =
+		fun_platform_read_text_file(config->ini_path_buf, (char *)buffer.value,
+									CONFIG_INI_BUFFER_SIZE, &bytes_read);
+
+	/* A zero-byte read is an empty file, not a failure; a size mismatch means
+	 * the file changed under us, so refuse rather than truncate it. */
+	if (read_rc == -1) {
+		result.error = ERROR_RESULT_CONFIG_INI_NOT_FOUND;
+	} else if (read_rc != 0 || bytes_read != file_size) {
+		result.error = ERROR_RESULT_CONFIG_INI_WRITE_FAILED;
+	} else {
+		size_t out_len = 0;
+		bool changed = false;
+		bool updated = false;
+
+		ErrorResult set_err = fun_ini_set_line((char *)buffer.value, bytes_read,
+											   CONFIG_INI_BUFFER_SIZE, key,
+											   value, &out_len, &changed,
+											   &updated);
+		if (fun_error_is_error(set_err)) {
+			result.error = set_err;
+		} else if (!changed) {
+			result.value = updated;
+		} else {
+			int write_rc = fun_platform_write_text_file(
+				config->ini_path_buf, (const char *)buffer.value, out_len);
+			if (write_rc == -1) {
+				result.error = ERROR_RESULT_CONFIG_INI_NOT_FOUND;
+			} else if (write_rc != 0) {
+				result.error = ERROR_RESULT_CONFIG_INI_WRITE_FAILED;
+			} else {
+				result.value = updated;
+			}
+		}
+	}
+
+	fun_memory_free(&buffer.value);
+	return result;
+}
+
+/* ------------------------------------------------------------------
  * fun_config_for_each_ini
  * ------------------------------------------------------------------ */
 
@@ -720,6 +876,10 @@ voidResult fun_config_destroy(Config *config)
 		fun_memory_free(&config->env_pool);
 		config->env_pool_valid = false;
 	}
+
+	/* A destroyed Config must not retain a writable file path */
+	config->ini_path_valid = false;
+	config->ini_path_buf[0] = '\0';
 
 	return result;
 }

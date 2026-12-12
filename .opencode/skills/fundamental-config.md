@@ -26,6 +26,7 @@ I provide copy-paste examples for configuration management using the Fundamental
 | Get bool | `fun_config_get_bool()` | See below |
 | Get with default | `fun_config_get_*_or_default()` | See below |
 | Enumerate INI keys | `fun_config_for_each_ini()` | See below |
+| Persist one key | `fun_config_set_ini()` | See below |
 
 **Cascade Priority (highest to lowest):**
 1. CLI arguments (`--config:key=value`)
@@ -273,6 +274,52 @@ void list_ini_keys_example(Config *config)
 - Do not modify or destroy the `Config` during the walk.
 - Keys/values are untrusted text: the parser preserves control bytes, so escape
   them before printing to a terminal or log.
+
+---
+
+## Task: Persist a Key Back to the INI File
+
+`fun_config_set_ini()` updates one key in the file the Config was loaded from,
+or appends the key when no line matches. Only the value token changes: comments,
+indentation, spacing, other lines and line endings are preserved. The result
+value says which happened (`true` = existing line updated, `false` = appended).
+
+```c
+#include "fundamental/config/config.h"
+#include "fundamental/console/console.h"
+
+void bump_dependency_version(Config *config)
+{
+    boolResult written = fun_config_set_ini(
+        config, "fundamental", "github:owner/repo@v2#sha256=bb");
+
+    if (fun_error_is_ok(written.error)) {
+        if (written.value) {
+            fun_console_write_line("updated the existing line");
+        } else {
+            fun_console_write_line("appended a new line");
+        }
+    } else if (written.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND) {
+        fun_console_write_line("no INI file: a write never creates one");
+    } else {
+        fun_console_write_line(written.error.message);
+    }
+}
+```
+
+**Key Points:**
+- The write never creates the INI file: a missing or deleted file returns
+  `ERROR_CODE_CONFIG_INI_NOT_FOUND` and leaves the directory untouched.
+- The last matching line is updated, because duplicate keys resolve last-wins.
+- Writing a value that already reads back identically changes nothing.
+- Rejected input (`ERROR_CODE_CONFIG_PARSE_ERROR`): empty or whitespace-padded
+  keys, a key containing `=` or CR/LF or starting with `;`/`#`, and values with
+  leading/trailing space or tab or CR/LF.
+- A file or result larger than `CONFIG_INI_BUFFER_SIZE` fails with
+  `ERROR_CODE_BUFFER_TOO_SMALL` and is left byte-identical.
+- The in-memory snapshot is stale after a write: call `fun_config_load()` again
+  to observe the new value.
+- No fsync: success means the bytes reached the operating system.
 
 ---
 

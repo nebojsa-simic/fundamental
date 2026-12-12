@@ -6,6 +6,8 @@
  *   fun_platform_env_lookup     - Read env var using GetEnvironmentVariableA()
  *   fun_platform_get_executable_dir - Get directory of running executable
  *   fun_platform_read_text_file - Read a text file of unknown size
+ *   fun_platform_get_file_size  - Size of an existing file
+ *   fun_platform_write_text_file - Replace an existing file's contents
  */
 
 #define WIN32_LEAN_AND_MEAN
@@ -152,4 +154,83 @@ int fun_platform_read_text_file(const char *path, char *buffer, size_t max_size,
 	buffer[bytes_read] = '\0';
 	*out_bytes_read = (size_t)bytes_read;
 	return 0;
+}
+
+/*
+ * Get the size in bytes of an existing file.
+ *
+ * @param path      Path to the file
+ * @param out_size  Receives the size on success
+ * @return 0 on success, -1 if the file does not exist, -2 on other error
+ */
+int fun_platform_get_file_size(const char *path, size_t *out_size)
+{
+	if (!path || !out_size)
+		return -2;
+
+	HANDLE hFile = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+							   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (hFile == INVALID_HANDLE_VALUE) {
+		DWORD err = GetLastError();
+		return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ?
+				   -1 :
+				   -2;
+	}
+
+	LARGE_INTEGER size;
+	BOOL ok = GetFileSizeEx(hFile, &size);
+	CloseHandle(hFile);
+
+	if (!ok || size.QuadPart < 0)
+		return -2;
+
+	*out_size = (size_t)size.QuadPart;
+	return 0;
+}
+
+/*
+ * Replace an existing file's contents with len bytes.
+ *
+ * The file is opened with OPEN_EXISTING, so a missing file is never created.
+ * The handle is truncated to the written length afterwards, so shorter content
+ * leaves no stale tail.
+ *
+ * @param path  Path to the file
+ * @param data  Bytes to write
+ * @param len   Number of bytes
+ * @return 0 on success, -1 if the file does not exist, -2 on other error
+ */
+int fun_platform_write_text_file(const char *path, const char *data, size_t len)
+{
+	if (!path || !data)
+		return -2;
+
+	HANDLE hFile = CreateFileA(path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+							   FILE_ATTRIBUTE_NORMAL, NULL);
+	if (hFile == INVALID_HANDLE_VALUE) {
+		DWORD err = GetLastError();
+		return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ?
+				   -1 :
+				   -2;
+	}
+
+	BOOL ok = TRUE;
+	size_t total = 0;
+	while (total < len) {
+		size_t remaining = len - total;
+		DWORD chunk = (DWORD)(remaining > 0x7FFFFFFF ? 0x7FFFFFFF : remaining);
+		DWORD written = 0;
+		if (!WriteFile(hFile, data + total, chunk, &written, NULL) ||
+			written == 0) {
+			ok = FALSE;
+			break;
+		}
+		total += (size_t)written;
+	}
+
+	if (ok && !SetEndOfFile(hFile))
+		ok = FALSE;
+
+	CloseHandle(hFile);
+	return ok ? 0 : -2;
 }

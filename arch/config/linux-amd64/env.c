@@ -24,11 +24,16 @@ extern char **__environ __attribute__((weak));
 
 /* ---- Syscall numbers ---- */
 #define SYS_read 0
+#define SYS_write 1
 #define SYS_open 2
 #define SYS_close 3
+#define SYS_lseek 8
 #define SYS_readlink 89
 
 #define O_RDONLY 0
+#define O_WRONLY 1
+#define O_TRUNC 01000
+#define SEEK_END 2
 
 /* ---- Syscall helpers ---- */
 static inline long syscall1(long n, long a1)
@@ -205,5 +210,61 @@ int fun_platform_read_text_file(const char *path, char *buffer, size_t max_size,
 	syscall1(SYS_close, fd);
 	buffer[total] = '\0';
 	*out_bytes_read = total;
+	return 0;
+}
+
+/*
+ * Get the size in bytes of an existing file via lseek.
+ *
+ * @return 0 on success, -1 if the file does not exist, -2 on other error
+ */
+int fun_platform_get_file_size(const char *path, size_t *out_size)
+{
+	if (!path || !out_size)
+		return -2;
+
+	long fd = syscall2(SYS_open, (long)path, O_RDONLY);
+	if (fd < 0)
+		return -1;
+
+	long end = syscall3(SYS_lseek, fd, 0, SEEK_END);
+	syscall1(SYS_close, fd);
+
+	if (end < 0)
+		return -2;
+
+	*out_size = (size_t)end;
+	return 0;
+}
+
+/*
+ * Replace an existing file's contents with len bytes.
+ *
+ * Opened without O_CREAT, so a missing file is never created. O_TRUNC drops the
+ * old contents before the new bytes are written.
+ *
+ * @return 0 on success, -1 if the file does not exist, -2 on other error
+ */
+int fun_platform_write_text_file(const char *path, const char *data, size_t len)
+{
+	if (!path || !data)
+		return -2;
+
+	long fd = syscall2(SYS_open, (long)path, O_WRONLY | O_TRUNC);
+	if (fd < 0)
+		return -1;
+
+	size_t total = 0;
+	while (total < len) {
+		long n =
+			syscall3(SYS_write, fd, (long)(data + total), (long)(len - total));
+		if (n <= 0) {
+			syscall1(SYS_close, fd);
+			return -2;
+		}
+		total += (size_t)n;
+	}
+
+	syscall1(SYS_close, fd);
 	return 0;
 }

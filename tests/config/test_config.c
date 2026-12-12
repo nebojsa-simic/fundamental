@@ -6,6 +6,7 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 
 #include "fundamental/config/config.h"
 #include "fundamental/console/console.h"
@@ -781,29 +782,31 @@ static void test_config_has_does_not_return_value(void)
 
 extern int fun_platform_get_executable_dir(char *out_dir, size_t buf_size);
 
-/* Unique app name so the fixture cannot affect other config tests */
+/* Unique app names so fixtures cannot affect other config tests */
 #define INI_FIXTURE_APP "cfgenumfixture"
-#define INI_FIXTURE_FILE "cfgenumfixture.ini"
+#define CFG_WRITE_FIXTURE_APP "cfgwritefixture"
+#define CFG_MISSING_FIXTURE_APP "cfgmissingfixture"
 #define INI_FIXTURE_MAX_PATH (CONFIG_PATH_MAX + 32)
 
 /* Build the fixture path next to the test binary (where config looks) */
-static int ini_fixture_path(char *out, size_t out_size)
+static int ini_fixture_path_for(const char *app, char *out, size_t out_size)
 {
 	char dir[CONFIG_PATH_MAX];
 	if (fun_platform_get_executable_dir(dir, sizeof(dir)) != 0)
 		return 0;
 
-	StringTemplateParam params[] = { { "dir", { .stringValue = dir } } };
-	voidResult templated = fun_string_template("${dir}/" INI_FIXTURE_FILE,
-											   params, 1, out, out_size);
+	StringTemplateParam params[] = { { "dir", { .stringValue = dir } },
+									 { "app", { .stringValue = app } } };
+	voidResult templated =
+		fun_string_template("${dir}/${app}.ini", params, 2, out, out_size);
 	return fun_error_is_ok(templated.error);
 }
 
-/* Write the fixture file with the given content. Returns 1 on success. */
-static int write_ini_fixture_content(const char *content)
+/* Write a fixture file for app with the given content. Returns 1 on success. */
+static int write_ini_fixture_content_for(const char *app, const char *content)
 {
 	char path[INI_FIXTURE_MAX_PATH];
-	if (!ini_fixture_path(path, sizeof(path)))
+	if (!ini_fixture_path_for(app, path, sizeof(path)))
 		return 0;
 
 	/* Remove first so a stale symlink is unlinked rather than followed */
@@ -819,29 +822,66 @@ static int write_ini_fixture_content(const char *content)
 	return ok;
 }
 
+/* Read a fixture back. Returns bytes read, or (size_t)-1 on failure. */
+static size_t read_ini_fixture_content_for(const char *app, char *out,
+										   size_t out_size)
+{
+	char path[INI_FIXTURE_MAX_PATH];
+	if (!ini_fixture_path_for(app, path, sizeof(path)))
+		return (size_t)-1;
+
+	FILE *file = fopen(path, "rb");
+	if (!file)
+		return (size_t)-1;
+
+	size_t len = fread(out, 1, out_size, file);
+	fclose(file);
+	return len;
+}
+
+/* Does the fixture file exist on disk? */
+static int ini_fixture_exists_for(const char *app)
+{
+	char path[INI_FIXTURE_MAX_PATH];
+	if (!ini_fixture_path_for(app, path, sizeof(path)))
+		return 0;
+
+	FILE *file = fopen(path, "rb");
+	if (!file)
+		return 0;
+	fclose(file);
+	return 1;
+}
+
 /* Fixture with comments, blank lines, quoted/unspaced values, a duplicate and
  * an empty key, and a malformed line. */
 static int write_ini_fixture(void)
 {
-	return write_ini_fixture_content("; semicolon comment\n"
-									 "# hash comment\n"
-									 "\n"
-									 "[dependencies]\n"
-									 "name = fun\n"
-									 "version = 0.1.0\n"
-									 "app.name = \"My Application\"\n"
-									 "no.spaces=value-without-spaces\n"
-									 "duplicate = first\n"
-									 "duplicate = last\n"
-									 " = empty key is ignored\n"
-									 "this line is malformed\n");
+	return write_ini_fixture_content_for(INI_FIXTURE_APP,
+										 "; semicolon comment\n"
+										 "# hash comment\n"
+										 "\n"
+										 "[dependencies]\n"
+										 "name = fun\n"
+										 "version = 0.1.0\n"
+										 "app.name = \"My Application\"\n"
+										 "no.spaces=value-without-spaces\n"
+										 "duplicate = first\n"
+										 "duplicate = last\n"
+										 " = empty key is ignored\n"
+										 "this line is malformed\n");
+}
+
+static void remove_ini_fixture_for(const char *app)
+{
+	char path[INI_FIXTURE_MAX_PATH];
+	if (ini_fixture_path_for(app, path, sizeof(path)))
+		(void)remove(path);
 }
 
 static void remove_ini_fixture(void)
 {
-	char path[INI_FIXTURE_MAX_PATH];
-	if (ini_fixture_path(path, sizeof(path)))
-		(void)remove(path);
+	remove_ini_fixture_for(INI_FIXTURE_APP);
 }
 
 typedef struct {
@@ -1102,8 +1142,8 @@ static void test_config_for_each_ini_empty_ini_file(void)
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
 
-	int fixture_ok =
-		write_ini_fixture_content("; only comments\n# and blank lines\n\n");
+	int fixture_ok = write_ini_fixture_content_for(
+		INI_FIXTURE_APP, "; only comments\n# and blank lines\n\n");
 	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
 
 	size_t visited = 0;
@@ -1145,7 +1185,8 @@ static void test_config_for_each_ini_crlf_fixture(void)
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
 
-	int fixture_ok = write_ini_fixture_content("alpha = 1\r\nbeta = 2\r\n");
+	int fixture_ok = write_ini_fixture_content_for(INI_FIXTURE_APP,
+												   "alpha = 1\r\nbeta = 2\r\n");
 	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
 
 	size_t visited = 0;
@@ -1200,6 +1241,927 @@ static void test_config_for_each_ini_rejects_wrong_map_layout(void)
 
 	fun_hashmap_destroy(&config.ini_map);
 	print_result("test_config_for_each_ini_rejects_wrong_map_layout", ok);
+}
+
+/* ------------------------------------------------------------------
+ * fun_config_set_ini (single-key persistence)
+ * ------------------------------------------------------------------ */
+
+/* Internal transform entry point (defined in src/config/iniParser.c) */
+extern ErrorResult fun_ini_set_line(char *content, size_t content_len,
+									size_t capacity, const char *key,
+									const char *value, size_t *out_len,
+									bool *out_changed, bool *out_updated);
+
+/* Mixed EOL, comments, unrelated and duplicate keys, a value with '=' and
+ * trailing spaces. The two "fundamental" values have equal length so an update
+ * must not change the file size. */
+static const char *CFG_WRITE_FIXTURE =
+	"; hand-written header\r\n"
+	"name = demo\n"
+	"fundamental = github:owner/repo@v1#sha256=aa\r\n"
+	"fundamental_extra = keep\n"
+	"tail   =   CFLAGS = -DFOO=1  \r\n"
+	"fundamental = github:owner/repo@v1#sha256=aa\r\n";
+
+static char g_write_before[CONFIG_INI_BUFFER_SIZE + 1];
+static char g_write_after[CONFIG_INI_BUFFER_SIZE + 1];
+
+/* Seed the fixture and load it. Returns fixture length or (size_t)-1. */
+static size_t write_fixture_prepare(const char *content, ConfigResult *cfg)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	size_t len = fun_string_length(content);
+	if (len > CONFIG_INI_BUFFER_SIZE)
+		return (size_t)-1;
+
+	memcpy(g_write_before, content, len);
+	g_write_before[len] = '\0';
+
+	if (!write_ini_fixture_content_for(CFG_WRITE_FIXTURE_APP, content))
+		return (size_t)-1;
+
+	*cfg = fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
+	if (fun_error_is_error(cfg->error))
+		return (size_t)-1;
+
+	return len;
+}
+
+/* Read the fixture back into g_write_after. Returns length or (size_t)-1. */
+static size_t write_fixture_read(void)
+{
+	size_t len = read_ini_fixture_content_for(
+		CFG_WRITE_FIXTURE_APP, g_write_after, CONFIG_INI_BUFFER_SIZE);
+	if (len == (size_t)-1)
+		return (size_t)-1;
+	g_write_after[len] = '\0';
+	return len;
+}
+
+/* Number of lines that differ between two buffers (line-aligned diff) */
+static size_t count_diff_lines(const char *a, size_t a_len, const char *b,
+							   size_t b_len)
+{
+	size_t diff = 0;
+	size_t i = 0;
+	size_t j = 0;
+
+	while (i < a_len || j < b_len) {
+		size_t a_end = i;
+		size_t b_end = j;
+		while (a_end < a_len && a[a_end] != '\n')
+			a_end++;
+		while (b_end < b_len && b[b_end] != '\n')
+			b_end++;
+
+		size_t a_line = (a_end < a_len ? a_end + 1 : a_end) - i;
+		size_t b_line = (b_end < b_len ? b_end + 1 : b_end) - j;
+
+		int same = (a_line == b_line);
+		for (size_t k = 0; same && k < a_line; k++) {
+			if (a[i + k] != b[j + k])
+				same = 0;
+		}
+		if (!same)
+			diff++;
+
+		i += a_line;
+		j += b_line;
+	}
+	return diff;
+}
+
+static int buffer_contains(const char *buf, size_t len, const char *needle)
+{
+	size_t needle_len = fun_string_length(needle);
+	if (needle_len == 0 || len < needle_len)
+		return 0;
+
+	for (size_t i = 0; i + needle_len <= len; i++) {
+		size_t k = 0;
+		while (k < needle_len && buf[i + k] == needle[k])
+			k++;
+		if (k == needle_len)
+			return 1;
+	}
+	return 0;
+}
+
+static int buffer_equals(const char *buf, size_t len, const char *expected)
+{
+	size_t expected_len = fun_string_length(expected);
+	if (len != expected_len)
+		return 0;
+	for (size_t i = 0; i < len; i++) {
+		if (buf[i] != expected[i])
+			return 0;
+	}
+	return 1;
+}
+
+static int buffers_equal(const char *a, size_t a_len, const char *b,
+						 size_t b_len)
+{
+	if (a_len != b_len)
+		return 0;
+	for (size_t i = 0; i < a_len; i++) {
+		if (a[i] != b[i])
+			return 0;
+	}
+	return 1;
+}
+
+/* Size of the fixture file on disk, or (size_t)-1 */
+static size_t write_fixture_size(void)
+{
+	char path[INI_FIXTURE_MAX_PATH];
+	if (!ini_fixture_path_for(CFG_WRITE_FIXTURE_APP, path, sizeof(path)))
+		return (size_t)-1;
+
+	FILE *file = fopen(path, "rb");
+	if (!file)
+		return (size_t)-1;
+	if (fseek(file, 0, SEEK_END) != 0) {
+		fclose(file);
+		return (size_t)-1;
+	}
+	long size = ftell(file);
+	fclose(file);
+	return size < 0 ? (size_t)-1 : (size_t)size;
+}
+
+static void test_config_set_ini_updates_last_duplicate(void)
+{
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(CFG_WRITE_FIXTURE, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "fundamental",
+											"github:owner/repo@v2#sha256=bb");
+		size_t after_len = write_fixture_read();
+
+		ok =
+			fun_error_is_ok(set.error) && set.value &&
+			after_len == before_len &&
+			count_diff_lines(g_write_before, before_len, g_write_after,
+							 after_len) == 1 &&
+			buffer_contains(g_write_after, after_len,
+							"v1#sha256=aa\r\nfundamental_extra") &&
+			buffer_contains(g_write_after, after_len,
+							"fundamental = github:owner/repo@v2#sha256=bb\r\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_updates_last_duplicate", ok);
+}
+
+static void test_config_set_ini_appends_absent_key(void)
+{
+	const char *fixture = "; header\r\nname = demo\r\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "extra", "value");
+		size_t after_len = write_fixture_read();
+		const char *expected = "; header\r\nname = demo\r\nextra = value\r\n";
+
+		ok = fun_error_is_ok(set.error) && !set.value &&
+			 buffer_equals(g_write_after, after_len, expected);
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_appends_absent_key", ok);
+}
+
+static void test_config_set_ini_prefix_key_untouched(void)
+{
+	const char *fixture = "fundamental_extra = keep\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "fundamental", "v2");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && !set.value &&
+			 buffer_equals(g_write_after, after_len,
+						   "fundamental_extra = keep\nfundamental = v2\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_prefix_key_untouched", ok);
+}
+
+static void test_config_set_ini_preserves_formatting(void)
+{
+	const char *fixture = "   port\t =  8080   \n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "port", "9090");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && set.value &&
+			 buffer_equals(g_write_after, after_len, "   port\t =  9090   \n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_preserves_formatting", ok);
+}
+
+static void test_config_set_ini_value_with_equals(void)
+{
+	const char *fixture = "tail   =   CFLAGS = -DFOO=1  \r\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set =
+			fun_config_set_ini(&cfg.value, "tail", "CFLAGS = -DBAR=2");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && set.value &&
+			 buffer_equals(g_write_after, after_len,
+						   "tail   =   CFLAGS = -DBAR=2  \r\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_value_with_equals", ok);
+}
+
+static void test_config_set_ini_value_roundtrip(void)
+{
+	const char *fixture = "app.name = old\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set =
+			fun_config_set_ini(&cfg.value, "app.name", "My Application");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) &&
+			 buffer_equals(g_write_after, after_len,
+						   "app.name = My Application\n");
+
+		if (ok) {
+			ConfigResult reload =
+				fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
+			ok = fun_error_is_ok(reload.error);
+			if (ok) {
+				StringResult value =
+					fun_config_get_string(&reload.value, "app.name");
+				ok = fun_error_is_ok(value.error) &&
+					 fun_string_compare(value.value, "My Application") == 0;
+				fun_config_destroy(&reload.value);
+			}
+		}
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_value_roundtrip", ok);
+}
+
+static void test_config_set_ini_empty_value(void)
+{
+	const char *fixture = "k = old\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "k", "");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && set.value &&
+			 buffer_equals(g_write_after, after_len, "k = \n");
+
+		if (ok) {
+			ConfigResult reload =
+				fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
+			ok = fun_error_is_ok(reload.error);
+			if (ok) {
+				StringResult value = fun_config_get_string(&reload.value, "k");
+				ok = fun_error_is_ok(value.error) && value.value[0] == '\0';
+				fun_config_destroy(&reload.value);
+			}
+		}
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_empty_value", ok);
+}
+
+static void test_config_set_ini_quote_wrapped_value(void)
+{
+	const char *fixture = "q = old\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "q", "\"hi\"");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && set.value &&
+			 buffer_equals(g_write_after, after_len, "q = \"\"hi\"\"\n");
+
+		if (ok) {
+			ConfigResult reload =
+				fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
+			ok = fun_error_is_ok(reload.error);
+			if (ok) {
+				StringResult value = fun_config_get_string(&reload.value, "q");
+				ok = fun_error_is_ok(value.error) &&
+					 fun_string_compare(value.value, "\"hi\"") == 0;
+				fun_config_destroy(&reload.value);
+			}
+		}
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_quote_wrapped_value", ok);
+}
+
+static void test_config_set_ini_same_value_is_noop(void)
+{
+	const char *fixture = "mode = fast\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "mode", "fast");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && set.value &&
+			 after_len == before_len &&
+			 count_diff_lines(g_write_before, before_len, g_write_after,
+							  after_len) == 0;
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_same_value_is_noop", ok);
+}
+
+static void test_config_set_ini_quoted_value_is_noop(void)
+{
+	const char *fixture = "title = \"My App\"\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "title", "My App");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && set.value &&
+			 buffer_equals(g_write_after, after_len, "title = \"My App\"\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_quoted_value_is_noop", ok);
+}
+
+static void test_config_set_ini_inline_comment_replaced(void)
+{
+	const char *fixture = "mode = fast ; keep this note\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "mode", "slow");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && set.value &&
+			 buffer_equals(g_write_after, after_len, "mode = slow\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_inline_comment_replaced", ok);
+}
+
+static void test_config_set_ini_malformed_and_comment_ignored(void)
+{
+	const char *fixture = "fundamental\n   ; fundamental = old\nkeep = 1\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "fundamental", "v2");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && !set.value &&
+			 buffer_contains(
+				 g_write_after, after_len,
+				 "fundamental\n   ; fundamental = old\nkeep = 1\n") &&
+			 buffer_contains(g_write_after, after_len,
+							 "keep = 1\nfundamental = v2\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_malformed_and_comment_ignored", ok);
+}
+
+static void test_config_set_ini_missing_file_not_created(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	remove_ini_fixture_for(CFG_MISSING_FIXTURE_APP);
+
+	ConfigResult cfg = fun_config_load(CFG_MISSING_FIXTURE_APP, 0, NULL);
+	boolResult set = fun_config_set_ini(&cfg.value, "k", "v");
+
+	int ok = fun_error_is_ok(cfg.error) &&
+			 set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+			 !ini_fixture_exists_for(CFG_MISSING_FIXTURE_APP);
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_MISSING_FIXTURE_APP);
+	print_result("test_config_set_ini_missing_file_not_created", ok);
+}
+
+static void test_config_set_ini_deleted_after_load(void)
+{
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare("k = v1\n", &cfg);
+
+	if (before_len != (size_t)-1) {
+		remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+
+		boolResult set = fun_config_set_ini(&cfg.value, "k", "v2");
+		ok = set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+			 !ini_fixture_exists_for(CFG_WRITE_FIXTURE_APP);
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_deleted_after_load", ok);
+}
+
+static void test_config_set_ini_oversize_rejected(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	char path[INI_FIXTURE_MAX_PATH];
+	int fixture_ok = 0;
+	if (ini_fixture_path_for(CFG_WRITE_FIXTURE_APP, path, sizeof(path))) {
+		FILE *file = fopen(path, "wb");
+		if (file) {
+			for (size_t i = 0; i < CONFIG_INI_BUFFER_SIZE + 4096; i++)
+				fputc('x', file);
+			fputc('\n', file);
+			fclose(file);
+			fixture_ok = 1;
+		}
+	}
+
+	int ok = 0;
+	if (fixture_ok) {
+		size_t size_before = write_fixture_size();
+		ConfigResult cfg = fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
+		boolResult set = fun_config_set_ini(&cfg.value, "k", "v");
+		size_t size_after = write_fixture_size();
+
+		ok = fun_error_is_ok(cfg.error) &&
+			 set.error.code == ERROR_CODE_BUFFER_TOO_SMALL &&
+			 size_before == size_after &&
+			 size_after == CONFIG_INI_BUFFER_SIZE + 4096 + 1;
+
+		if (fun_error_is_ok(cfg.error))
+			fun_config_destroy(&cfg.value);
+	}
+
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_oversize_rejected", ok);
+}
+
+static void test_config_set_ini_result_overflow_rejected(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	char path[INI_FIXTURE_MAX_PATH];
+	int fixture_ok = 0;
+	if (ini_fixture_path_for(CFG_WRITE_FIXTURE_APP, path, sizeof(path))) {
+		FILE *file = fopen(path, "wb");
+		if (file) {
+			for (size_t i = 0; i < 65480; i++)
+				fputc('#', file);
+			fputs("\nk = v1\n", file);
+			fclose(file);
+			fixture_ok = 1;
+		}
+	}
+
+	int ok = 0;
+	if (fixture_ok) {
+		size_t before_len = read_ini_fixture_content_for(
+			CFG_WRITE_FIXTURE_APP, g_write_before, CONFIG_INI_BUFFER_SIZE);
+		ConfigResult cfg = fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
+
+		char long_value[301];
+		for (size_t i = 0; i < 300; i++)
+			long_value[i] = 'v';
+		long_value[300] = '\0';
+
+		boolResult set = fun_config_set_ini(&cfg.value, "k", long_value);
+		size_t after_len = read_ini_fixture_content_for(
+			CFG_WRITE_FIXTURE_APP, g_write_after, CONFIG_INI_BUFFER_SIZE);
+
+		ok =
+			before_len != (size_t)-1 && fun_error_is_ok(cfg.error) &&
+			set.error.code == ERROR_CODE_BUFFER_TOO_SMALL &&
+			buffers_equal(g_write_before, before_len, g_write_after, after_len);
+
+		if (fun_error_is_ok(cfg.error))
+			fun_config_destroy(&cfg.value);
+	}
+
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_result_overflow_rejected", ok);
+}
+
+static void test_config_set_ini_without_ini_path(void)
+{
+	static char app[520];
+	for (size_t i = 0; i < 519; i++)
+		app[i] = 'a';
+	app[519] = '\0';
+
+	ConfigResult cfg = fun_config_load(app, 0, NULL);
+	boolResult set = fun_config_set_ini(&cfg.value, "k", "v");
+
+	int ok = fun_error_is_ok(cfg.error) &&
+			 set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND;
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	print_result("test_config_set_ini_without_ini_path", ok);
+}
+
+static void test_config_set_ini_same_text_other_key(void)
+{
+	const char *fixture = "other = fast\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "mode", "fast");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && !set.value &&
+			 buffer_equals(g_write_after, after_len,
+						   "other = fast\nmode = fast\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_same_text_other_key", ok);
+}
+
+static void test_config_set_ini_write_failure(void)
+{
+	/* Point a Config at a path that exists but is not a regular file: the
+	 * size query or the fresh read must fail and surface WRITE_FAILED. */
+	Config config = { 0 };
+	char dir[CONFIG_PATH_MAX];
+	int ok = 0;
+
+	if (fun_platform_get_executable_dir(dir, sizeof(dir)) == 0 &&
+		fun_string_length(dir) < CONFIG_PATH_MAX) {
+		size_t dir_len = fun_string_length(dir);
+		memcpy(config.ini_path_buf, dir, dir_len + 1);
+		config.ini_path_valid = true;
+
+		boolResult set = fun_config_set_ini(&config, "k", "v");
+		ok = set.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED;
+	}
+
+	print_result("test_config_set_ini_write_failure", ok);
+}
+
+static void test_config_set_ini_key_validation(void)
+{
+	const char *fixture = "k = v1\n";
+	const char *bad_keys[] = { "",	 " k", "k ",  "  ",	 "a=b",
+							   ";k", "#k", "\tk", "k\r", "k\n" };
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		ok = 1;
+		for (size_t i = 0; i < sizeof(bad_keys) / sizeof(bad_keys[0]); i++) {
+			boolResult set =
+				fun_config_set_ini(&cfg.value, bad_keys[i], "value");
+			if (set.error.code != ERROR_CODE_CONFIG_PARSE_ERROR) {
+				ok = 0;
+				break;
+			}
+		}
+		size_t after_len = write_fixture_read();
+		ok = ok && buffer_equals(g_write_after, after_len, fixture);
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_key_validation", ok);
+}
+
+static void test_config_set_ini_value_validation(void)
+{
+	const char *fixture = "k = v1\n";
+	const char *bad_values[] = { " v", "v ", "\tv", "v\t", "a\rb", "a\nb" };
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		ok = 1;
+		for (size_t i = 0; i < sizeof(bad_values) / sizeof(bad_values[0]);
+			 i++) {
+			boolResult set = fun_config_set_ini(&cfg.value, "k", bad_values[i]);
+			if (set.error.code != ERROR_CODE_CONFIG_PARSE_ERROR) {
+				ok = 0;
+				break;
+			}
+		}
+		size_t after_len = write_fixture_read();
+		ok = ok && buffer_equals(g_write_after, after_len, fixture);
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_value_validation", ok);
+}
+
+static void test_config_set_ini_null_arguments(void)
+{
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare("k = v1\n", &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult null_cfg = fun_config_set_ini(NULL, "k", "v");
+		boolResult null_key = fun_config_set_ini(&cfg.value, NULL, "v");
+		boolResult null_value = fun_config_set_ini(&cfg.value, "k", NULL);
+		size_t after_len = write_fixture_read();
+
+		ok = null_cfg.error.code == ERROR_CODE_NULL_POINTER &&
+			 null_key.error.code == ERROR_CODE_NULL_POINTER &&
+			 null_value.error.code == ERROR_CODE_NULL_POINTER &&
+			 buffer_equals(g_write_after, after_len, "k = v1\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_null_arguments", ok);
+}
+
+static void test_config_set_ini_stale_snapshot(void)
+{
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare("k = v1\n", &cfg);
+
+	if (before_len != (size_t)-1) {
+		StringResult loaded = fun_config_get_string(&cfg.value, "k");
+		boolResult set = fun_config_set_ini(&cfg.value, "k", "v2");
+		StringResult stale = fun_config_get_string(&cfg.value, "k");
+
+		ok = fun_error_is_ok(loaded.error) && fun_error_is_ok(set.error) &&
+			 fun_error_is_ok(stale.error) &&
+			 fun_string_compare(loaded.value, "v1") == 0 &&
+			 fun_string_compare(stale.value, "v1") == 0;
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+
+	if (ok) {
+		ConfigResult reload = fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
+		ok = fun_error_is_ok(reload.error);
+		if (ok) {
+			StringResult fresh = fun_config_get_string(&reload.value, "k");
+			ok = fun_error_is_ok(fresh.error) &&
+				 fun_string_compare(fresh.value, "v2") == 0;
+			fun_config_destroy(&reload.value);
+		}
+	}
+
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_stale_snapshot", ok);
+}
+
+static void test_config_set_ini_case_sensitive(void)
+{
+	const char *fixture = "Host = localhost\n";
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "host", "remote");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && !set.value &&
+			 buffer_equals(g_write_after, after_len,
+						   "Host = localhost\nhost = remote\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_case_sensitive", ok);
+}
+
+static void test_config_set_ini_empty_file(void)
+{
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare("", &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "k", "v");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && !set.value &&
+			 buffer_equals(g_write_after, after_len, "k = v\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_empty_file", ok);
+}
+
+static void test_config_set_ini_unterminated_last_line(void)
+{
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare("a = 1", &cfg);
+
+	if (before_len != (size_t)-1) {
+		boolResult set = fun_config_set_ini(&cfg.value, "b", "2");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(set.error) && !set.value &&
+			 buffer_equals(g_write_after, after_len, "a = 1\nb = 2\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_unterminated_last_line", ok);
+}
+
+static void test_config_set_ini_cascade_unaffected(void)
+{
+	const char *fixture = "name = demo\n";
+	const char *argv[] = { "prog", "--config:casc.key=from-cli" };
+	ConfigResult cfg = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg);
+
+	if (before_len != (size_t)-1) {
+		/* Reload with CLI args so the cascade has a higher-priority source */
+		fun_config_destroy(&cfg.value);
+		cfg = fun_config_load(CFG_WRITE_FIXTURE_APP, 2, argv);
+
+		boolResult set = fun_config_set_ini(&cfg.value, "casc.key", "from-ini");
+		StringResult effective = fun_config_get_string(&cfg.value, "casc.key");
+		size_t after_len = write_fixture_read();
+
+		ok = fun_error_is_ok(cfg.error) && fun_error_is_ok(set.error) &&
+			 !set.value && fun_error_is_ok(effective.error) &&
+			 fun_string_compare(effective.value, "from-cli") == 0 &&
+			 buffer_equals(g_write_after, after_len,
+						   "name = demo\ncasc.key = from-ini\n");
+	}
+
+	if (fun_error_is_ok(cfg.error))
+		fun_config_destroy(&cfg.value);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_set_ini_cascade_unaffected", ok);
+}
+
+static void test_config_ini_set_line_unit(void)
+{
+	char buffer[128];
+	size_t out_len = 0;
+	bool changed = false;
+	bool updated = false;
+
+	/* Empty value span: the new value is inserted at the span position */
+	memcpy(buffer, "k =\n", 5);
+	ErrorResult err = fun_ini_set_line(buffer, 4, sizeof(buffer) - 1, "k", "v",
+									   &out_len, &changed, &updated);
+	int ok = fun_error_is_ok(err) && changed && updated && out_len == 5 &&
+			 strcmp(buffer, "k =v\n") == 0;
+
+	/* Malformed line and indented comment are never matched */
+	memcpy(buffer, "fundamental\n   ; fundamental = old\n", 36);
+	err = fun_ini_set_line(buffer, 35, sizeof(buffer) - 1, "fundamental", "v2",
+						   &out_len, &changed, &updated);
+	ok = ok && fun_error_is_ok(err) && changed && !updated &&
+		 strstr(buffer, "fundamental\n   ; fundamental = old\n") != NULL &&
+		 strstr(buffer, "fundamental = v2\n") != NULL;
+
+	/* Output that no longer fits is rejected without mutating the buffer */
+	char small[16];
+	memcpy(small, "k = v1\n", 8);
+	err = fun_ini_set_line(small, 7, sizeof(small) - 2, "k", "0123456789",
+						   &out_len, &changed, &updated);
+	ok = ok && err.code == ERROR_CODE_BUFFER_TOO_SMALL &&
+		 memcmp(small, "k = v1\n", 8) == 0;
+
+	/* Exactly capacity must be accepted, with the NUL at index capacity */
+	char exact[11];
+	memcpy(exact, "k = v1\n", 8);
+	err = fun_ini_set_line(exact, 7, 10, "k", "v1234", &out_len, &changed,
+						   &updated);
+	ok = ok && fun_error_is_ok(err) && changed && updated && out_len == 10 &&
+		 strcmp(exact, "k = v1234\n") == 0;
+
+	/* Dead bytes after a NUL (reader EOF) survive untouched */
+	char nul_buf[64];
+	size_t nul_len = 14;
+	memcpy(nul_buf, "b = 1\0x\nc = 2\n", nul_len);
+	err = fun_ini_set_line(nul_buf, nul_len, sizeof(nul_buf) - 1, "b", "9",
+						   &out_len, &changed, &updated);
+	ok = ok && fun_error_is_ok(err) && changed && updated &&
+		 out_len == nul_len &&
+		 memcmp(nul_buf, "b = 9\0x\nc = 2\n", nul_len) == 0;
+
+	/* The reader trims a trailing '\r' from the key */
+	char cr_buf[32];
+	memcpy(cr_buf, "k\r = 1\n", 8);
+	err = fun_ini_set_line(cr_buf, 7, sizeof(cr_buf) - 1, "k", "2", &out_len,
+						   &changed, &updated);
+	ok = ok && fun_error_is_ok(err) && changed && updated &&
+		 strcmp(cr_buf, "k\r = 2\n") == 0;
+
+	/* The reader also trims trailing '\r' from a value before blanks */
+	char cr_tail[32];
+	memcpy(cr_tail, "k = v\r \r\n", 10);
+	err = fun_ini_set_line(cr_tail, 9, sizeof(cr_tail) - 1, "k", "v", &out_len,
+						   &changed, &updated);
+	ok = ok && fun_error_is_ok(err) && !changed && updated && out_len == 9 &&
+		 memcmp(cr_tail, "k = v\r \r\n", 9) == 0;
+
+	err = fun_ini_set_line(cr_tail, 9, sizeof(cr_tail) - 1, "k", "x", &out_len,
+						   &changed, &updated);
+	ok = ok && fun_error_is_ok(err) && changed && updated && out_len == 9 &&
+		 memcmp(cr_tail, "k = x\r \r\n", 9) == 0;
+
+	print_result("test_config_ini_set_line_unit", ok);
 }
 
 /* ------------------------------------------------------------------
@@ -1276,6 +2238,36 @@ int main(void)
 	test_config_for_each_ini_crlf_fixture();
 	test_config_load_failure_result_is_zeroed();
 	test_config_for_each_ini_rejects_wrong_map_layout();
+
+	/* Single-key persistence */
+	test_config_set_ini_updates_last_duplicate();
+	test_config_set_ini_appends_absent_key();
+	test_config_set_ini_prefix_key_untouched();
+	test_config_set_ini_preserves_formatting();
+	test_config_set_ini_value_with_equals();
+	test_config_set_ini_value_roundtrip();
+	test_config_set_ini_empty_value();
+	test_config_set_ini_quote_wrapped_value();
+	test_config_set_ini_same_value_is_noop();
+	test_config_set_ini_quoted_value_is_noop();
+	test_config_set_ini_inline_comment_replaced();
+	test_config_set_ini_malformed_and_comment_ignored();
+	test_config_set_ini_missing_file_not_created();
+	test_config_set_ini_deleted_after_load();
+	test_config_set_ini_oversize_rejected();
+	test_config_set_ini_result_overflow_rejected();
+	test_config_set_ini_without_ini_path();
+	test_config_set_ini_same_text_other_key();
+	test_config_set_ini_write_failure();
+	test_config_set_ini_key_validation();
+	test_config_set_ini_value_validation();
+	test_config_set_ini_null_arguments();
+	test_config_set_ini_stale_snapshot();
+	test_config_set_ini_case_sensitive();
+	test_config_set_ini_empty_file();
+	test_config_set_ini_unterminated_last_line();
+	test_config_set_ini_cascade_unaffected();
+	test_config_ini_set_line_unit();
 
 	fun_console_write_line("");
 	fun_console_write("=== Results: ");
