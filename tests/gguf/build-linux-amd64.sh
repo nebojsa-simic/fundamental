@@ -1,8 +1,8 @@
 #!/bin/bash
-# GGUF close regression test - Linux AMD64.
-# This directory builds the model-dependent suite on Windows (test_gguf.c needs
-# the GPT-OSS model under models/) and the model-free close suite here, because
-# the model fixture is not distributed. Both are intentional.
+# GGUF suite - Linux AMD64.
+# test runs the model-free malformed-input suite plus the mmap close check.
+# The model-dependent suite is Windows-only because the GPT-OSS model fixture
+# is not distributed.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,6 +11,7 @@ ROOT="$SCRIPT_DIR/../.."
 gcc --std=c17 -Os \
     -I "$ROOT/include" \
     "$SCRIPT_DIR/test_gguf_close_linux.c" \
+    "$SCRIPT_DIR/test_gguf_malformed.c" \
     "$ROOT/src/gguf/gguf.c" \
     "$ROOT/arch/gguf/linux-amd64/mmap.c" \
     "$ROOT/arch/memory/linux-amd64/memory.c" \

@@ -2,6 +2,8 @@
 #include "fundamental/gguf/gguf.h"
 #include "fundamental/memory/memory.h"
 #include "fundamental/string/string.h"
+#include "test_gguf_suites.h"
+
 #include <stdint.h>
 
 static int test_open(void)
@@ -13,6 +15,16 @@ static int test_open(void)
 		return 1;
 	}
 	GGufFile *f = res.value;
+
+	/* Layout invariants of the GPT-OSS fixture; these catch alignment or
+	 * sizing regressions that the metadata checks below would miss. */
+	if (fun_gguf_get_data_start(f) != 13007424 ||
+		fun_gguf_get_raw_size(f) != 12096558336 ||
+		fun_gguf_get_tensor_count(f).value != 459) {
+		fun_console_error_line("FAIL: layout");
+		fun_gguf_close(f);
+		return 1;
+	}
 
 	uint32_tResult blocks = fun_gguf_get_metadata_u32(f, "gpt-oss.block_count");
 	uint32_tResult ctx = fun_gguf_get_metadata_u32(f, "gpt-oss.context_length");
@@ -150,7 +162,7 @@ static int test_open(void)
 	return 0;
 }
 
-int main(void)
+int fun_gguf_run_model_tests(void)
 {
 	return test_open();
 }

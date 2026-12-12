@@ -1,10 +1,9 @@
 /*
- * GGUF close regression test - Linux.
+ * GGUF close and malformed-input suite - Linux.
  *
- * The Windows script in this directory builds the model-dependent suite
- * (test_gguf.c, needs the GPT-OSS model under models/). This Linux script
- * builds the model-free close suite instead, because the model fixture is not
- * distributed. Both are intentional.
+ * Builds the model-free malformed suite (test_gguf_malformed.c) plus the mmap
+ * close check below into one binary. The Windows script (build-windows-amd64.bat)
+ * builds the same malformed suite alongside the model-dependent one.
  *
  * The test crafts a minimal 24-byte GGUF header, maps it through the public
  * API, and checks /proc/self/maps: the file must be mapped while the handle is
@@ -18,6 +17,8 @@
 #include "fundamental/console/console.h"
 #include "fundamental/gguf/gguf.h"
 #include "fundamental/memory/memory.h"
+
+#include "test_gguf_suites.h"
 
 #define GREEN_CHECK "\033[0;32m\u2713\033[0m"
 
@@ -165,6 +166,10 @@ int main(void)
 	expect(maps_contains(TEST_FILE) == 0, "close releases the mapping");
 
 	syscall1(SYS_unlink, (long)TEST_FILE);
+
+	/* Model-free malformed-input coverage shares this Linux binary. */
+	g_failures += fun_gguf_run_malformed_tests();
+
 	fun_console_flush();
 	return g_failures ? 1 : 0;
 }
