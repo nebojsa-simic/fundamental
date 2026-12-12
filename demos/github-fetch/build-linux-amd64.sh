@@ -4,7 +4,7 @@ set -e
 # github-fetch demo - Linux AMD64 build
 
 gcc \
-    --std=c17 -O2 \
+    --std=c17 -D_POSIX_C_SOURCE=200809L -O2 \
     -I ../../include \
     demo.c \
     ../../src/dns/dns.c \
