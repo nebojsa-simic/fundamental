@@ -20,8 +20,22 @@ static int test_open(void)
 	 * sizing regressions that the metadata checks below would miss. */
 	if (fun_gguf_get_data_start(f) != 13007424 ||
 		fun_gguf_get_raw_size(f) != 12096558336 ||
+		fun_gguf_get_file_size(f) != 12109565760 ||
 		fun_gguf_get_tensor_count(f).value != 459) {
 		fun_console_error_line("FAIL: layout");
+		fun_gguf_close(f);
+		return 1;
+	}
+
+	uint64_tResult norm_el =
+		fun_gguf_get_tensor_elements(f, "output_norm.weight");
+	uint64_tResult q_el =
+		fun_gguf_get_tensor_elements(f, "blk.0.attn_q.weight");
+	uint64_tResult gate_el =
+		fun_gguf_get_tensor_elements(f, "blk.0.ffn_gate_exps.weight");
+	if (norm_el.value != 2880 || q_el.value != 11796480 ||
+		gate_el.value != 265420800) {
+		fun_console_error_line("FAIL: tensor element counts");
 		fun_gguf_close(f);
 		return 1;
 	}
@@ -47,8 +61,8 @@ static int test_open(void)
 		return 1;
 	}
 
-	uint64_tResult sz = fun_gguf_get_tensor_size(f, "blk.0.attn_q.weight");
-	uint64_t el_count = sz.value / 34 * 32;
+	uint64_t el_count =
+		fun_gguf_get_tensor_elements(f, "blk.0.attn_q.weight").value;
 
 	MemoryResult mem = fun_memory_allocate(el_count * sizeof(float));
 	if (fun_error_is_error(mem.error)) {
@@ -58,7 +72,8 @@ static int test_open(void)
 	}
 	float *buf = (float *)mem.value;
 
-	voidResult dq = fun_gguf_dequant_q8_0(f, "blk.0.attn_q.weight", buf);
+	voidResult dq =
+		fun_gguf_dequant_q8_0(f, "blk.0.attn_q.weight", buf, el_count);
 	if (fun_error_is_error(dq.error)) {
 		fun_console_error_line("FAIL: dequant Q8_0");
 		fun_memory_free((Memory *)&buf);
@@ -92,9 +107,8 @@ static int test_open(void)
 
 	fun_memory_free((Memory *)&buf);
 
-	uint64_tResult mx_sz =
-		fun_gguf_get_tensor_size(f, "blk.0.ffn_gate_exps.weight");
-	uint64_t mx_el = mx_sz.value / 17 * 32;
+	uint64_t mx_el =
+		fun_gguf_get_tensor_elements(f, "blk.0.ffn_gate_exps.weight").value;
 
 	MemoryResult mx_mem = fun_memory_allocate(mx_el * sizeof(float));
 	if (fun_error_is_error(mx_mem.error)) {
@@ -105,7 +119,7 @@ static int test_open(void)
 	float *mx_buf = (float *)mx_mem.value;
 
 	voidResult mx_dq =
-		fun_gguf_dequant_mxfp4(f, "blk.0.ffn_gate_exps.weight", mx_buf);
+		fun_gguf_dequant_mxfp4(f, "blk.0.ffn_gate_exps.weight", mx_buf, mx_el);
 	if (fun_error_is_error(mx_dq.error)) {
 		fun_console_error_line("FAIL: dequant MXFP4");
 		fun_memory_free((Memory *)&mx_buf);

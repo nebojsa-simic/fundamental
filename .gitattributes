@@ -5,3 +5,8 @@
 # Batch scripts run under cmd.exe, which expects CRLF in the worktree. Git
 # still stores the normalized LF form in the index.
 *.bat text eol=crlf
+
+# The gguf-probe golden output is compared byte-for-byte against the tool's
+# output. Pin its committed bytes so core.autocrlf cannot rewrite the file on
+# checkout and turn a content change into a whole-file line-ending change.
+demos/gguf-probe/_names.txt -text

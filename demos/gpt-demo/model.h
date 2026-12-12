@@ -3,6 +3,7 @@
 
 #include "fundamental/compute/compute.h"
 #include "fundamental/gguf/gguf.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Hard-coded GPT-OSS-20B-MXFP4 hyperparameters. Every tensor shape in the
@@ -107,8 +108,10 @@ typedef struct Model {
 	void **ctx_output_groups;      /* [4] CtxOutputGroup (vocab shards) */
 } Model;
 
-/* Build all weights, KV caches, scratch buffers and the compute graph. */
-void model_load(Model *m, GGufFile *gguf, const char *model_path,
+/* Build all weights, KV caches, scratch buffers and the compute graph.
+ * Returns false before writing any buffer when the GGUF tensors do not match
+ * the fixed GPT-OSS shape. */
+bool model_load(Model *m, GGufFile *gguf, const char *model_path,
 				int n_threads);
 /* Free every allocation made by model_load(). */
 void model_free(Model *m);

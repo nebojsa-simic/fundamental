@@ -204,7 +204,8 @@ static int tensor_byte_size(uint32_t ttype, uint64_t total, uint64_t *out)
 
 static const uint8_t *find_tensor_info(const GGufFile *f, String name,
 									   uint64_t *out_offset, uint64_t *out_size,
-									   uint32_t *out_type)
+									   uint32_t *out_type,
+									   uint64_t *out_elements)
 {
 	const uint8_t *p = f->tensor_start;
 	const uint8_t *end = f->data + f->mapped_size;
@@ -259,9 +260,14 @@ static const uint8_t *find_tensor_info(const GGufFile *f, String name,
 					return NULL;
 				if (off > raw_size || size > raw_size - off)
 					return NULL;
-				*out_offset = off;
-				*out_size = size;
-				*out_type = ttype;
+				if (out_offset)
+					*out_offset = off;
+				if (out_size)
+					*out_size = size;
+				if (out_type)
+					*out_type = ttype;
+				if (out_elements)
+					*out_elements = total;
 				return p;
 			}
 		}
@@ -422,11 +428,14 @@ void fun_gguf_close(GGufFile *file)
 	fun_memory_free((Memory *)&file);
 }
 
-StringResult fun_gguf_get_metadata_string(GGufFile *f, String key)
+StringResult fun_gguf_get_metadata_string(GGufFile *f, String key,
+										  uint64_t *out_len)
 {
 	StringResult result;
 	result.error.code = ERROR_CODE_NO_ERROR;
 	result.error.message = NULL;
+	if (out_len)
+		*out_len = 0;
 
 	uint32_t vt = 0;
 	const uint8_t *vp = find_kv(f, key, &vt);
@@ -436,9 +445,13 @@ StringResult fun_gguf_get_metadata_string(GGufFile *f, String key)
 		result.value = NULL;
 		return result;
 	}
-	/* find_kv already validated the value length against the mapping. */
+	/* find_kv already validated the value length against the mapping. The
+	 * pointer is not NUL-terminated; out_len is the only safe bound. */
+	uint64_t len = read_le64(vp);
 	vp += 8;
 	result.value = (String)vp;
+	if (out_len)
+		*out_len = len;
 	return result;
 }
 
@@ -515,7 +528,7 @@ uint64_tResult fun_gguf_get_tensor_offset(GGufFile *f, String name)
 
 	uint64_t off = 0, sz = 0;
 	uint32_t tp = 0;
-	if (!find_tensor_info(f, name, &off, &sz, &tp)) {
+	if (!find_tensor_info(f, name, &off, &sz, &tp, NULL)) {
 		result.error.code = ERROR_CODE_GGUF_TENSOR_NOT_FOUND;
 		result.error.message = "Tensor not found";
 		result.value = 0;
@@ -533,13 +546,31 @@ uint64_tResult fun_gguf_get_tensor_size(GGufFile *f, String name)
 
 	uint64_t off = 0, sz = 0;
 	uint32_t tp = 0;
-	if (!find_tensor_info(f, name, &off, &sz, &tp)) {
+	if (!find_tensor_info(f, name, &off, &sz, &tp, NULL)) {
 		result.error.code = ERROR_CODE_GGUF_TENSOR_NOT_FOUND;
 		result.error.message = "Tensor not found";
 		result.value = 0;
 		return result;
 	}
 	result.value = sz;
+	return result;
+}
+
+uint64_tResult fun_gguf_get_tensor_elements(GGufFile *f, String name)
+{
+	uint64_tResult result;
+	result.error.code = ERROR_CODE_NO_ERROR;
+	result.error.message = NULL;
+
+	uint64_t off = 0, sz = 0, elements = 0;
+	uint32_t tp = 0;
+	if (!find_tensor_info(f, name, &off, &sz, &tp, &elements)) {
+		result.error.code = ERROR_CODE_GGUF_TENSOR_NOT_FOUND;
+		result.error.message = "Tensor not found";
+		result.value = 0;
+		return result;
+	}
+	result.value = elements;
 	return result;
 }
 
@@ -551,7 +582,7 @@ uint32_tResult fun_gguf_get_tensor_type(GGufFile *f, String name)
 
 	uint64_t off = 0, sz = 0;
 	uint32_t tp = 0;
-	if (!find_tensor_info(f, name, &off, &sz, &tp)) {
+	if (!find_tensor_info(f, name, &off, &sz, &tp, NULL)) {
 		result.error.code = ERROR_CODE_GGUF_TENSOR_NOT_FOUND;
 		result.error.message = "Tensor not found";
 		result.value = 0;
@@ -576,6 +607,11 @@ uint64_t fun_gguf_get_raw_size(const GGufFile *f)
 const uint8_t *fun_gguf_get_file_base(const GGufFile *f)
 {
 	return f->data;
+}
+
+uint64_t fun_gguf_get_file_size(const GGufFile *f)
+{
+	return f->mapped_size;
 }
 
 uint64_t fun_gguf_get_data_start(const GGufFile *f)

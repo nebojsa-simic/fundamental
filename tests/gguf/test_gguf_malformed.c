@@ -211,6 +211,8 @@ static void test_minimal_header(void)
 		   "minimal header raw size does not underflow");
 	expect(fun_gguf_get_tensor_count(f).value == 0,
 		   "minimal header has no tensors");
+	expect(fun_gguf_get_file_size(f) == 24,
+		   "minimal header file size is the mapped length");
 	fun_gguf_close(f);
 	cleanup_fixture();
 }
@@ -429,6 +431,8 @@ static void test_unsupported_tensor_type(void)
 	uint32_tResult type = fun_gguf_get_tensor_type(f, "w");
 	expect(fun_error_is_ok(size.error) && size.value == 0,
 		   "unsupported tensor type reports size zero");
+	expect(fun_gguf_get_tensor_elements(f, "w").value == 4,
+		   "unsupported tensor type still reports its element count");
 	expect(fun_error_is_ok(type.error) && type.value == GGUF_TYPE_Q8_1,
 		   "unsupported tensor type still reports its type");
 	fun_gguf_close(f);
@@ -460,6 +464,257 @@ static void test_huge_alignment_is_clamped(void)
 		   "huge alignment clamps data start to the mapping");
 	expect(fun_gguf_get_raw_size(f) == 0,
 		   "huge alignment leaves an empty data section");
+	fun_gguf_close(f);
+	cleanup_fixture();
+}
+
+/* A string value whose body ends exactly at the end of the mapping. */
+static void test_metadata_string_ends_at_mapping(void)
+{
+	Fixture fx;
+	begin_fixture(&fx, 0, 1);
+	add_kv_declared_string(&fx, "last.key", 3, "abc", 3);
+
+	GGufFileHandle f = open_written(&fx);
+	if (!f) {
+		expect(false, "string-at-EOF fixture opens");
+		return;
+	}
+	uint64_t len = 0;
+	StringResult value = fun_gguf_get_metadata_string(f, "last.key", &len);
+	expect(fun_error_is_ok(value.error) && len == 3 &&
+			   memcmp(value.value, "abc", 3) == 0,
+		   "string value ending at the mapping end returns bytes and length");
+
+	uint64_t ignored = 123;
+	StringResult without_len =
+		fun_gguf_get_metadata_string(f, "last.key", NULL);
+	expect(fun_error_is_ok(without_len.error) && ignored == 123 &&
+			   memcmp(without_len.value, "abc", 3) == 0,
+		   "NULL length out parameter skips the length write");
+
+	fun_gguf_close(f);
+	cleanup_fixture();
+}
+
+static void test_metadata_string_followed_by_field(void)
+{
+	Fixture fx;
+	begin_fixture(&fx, 0, 2);
+	add_kv_declared_string(&fx, "first.key", 3, "abc", 3);
+	add_kv_u32(&fx, "after.key", 7);
+
+	GGufFileHandle f = open_written(&fx);
+	if (!f) {
+		expect(false, "string-then-field fixture opens");
+		return;
+	}
+	uint64_t len = 0;
+	StringResult value = fun_gguf_get_metadata_string(f, "first.key", &len);
+	uint32_tResult after = fun_gguf_get_metadata_u32(f, "after.key");
+	expect(fun_error_is_ok(value.error) && len == 3 &&
+			   memcmp(value.value, "abc", 3) == 0,
+		   "string value before another kv returns its exact bytes");
+	expect(fun_error_is_ok(after.error) && after.value == 7,
+		   "the kv after a string value is still readable");
+	fun_gguf_close(f);
+	cleanup_fixture();
+}
+
+static void test_dequant_f32_capacity(void)
+{
+	Fixture fx;
+	begin_fixture(&fx, 1, 0);
+	uint64_t dims[1] = { 4 };
+	add_tensor(&fx, "w", 1, dims, GGUF_TYPE_F32, 0);
+	put_zero(&fx, 64);
+
+	GGufFileHandle f = open_written(&fx);
+	if (!f) {
+		expect(false, "F32 capacity fixture opens");
+		return;
+	}
+	expect(fun_gguf_get_tensor_elements(f, "w").value == 4,
+		   "F32 fixture reports its element count");
+
+	float buf[8];
+	for (int i = 0; i < 8; i++)
+		buf[i] = 99.0f;
+	voidResult exact = fun_gguf_dequant_f32(f, "w", buf, 4);
+	expect(fun_error_is_ok(exact.error) && buf[0] == 0.0f && buf[3] == 0.0f &&
+			   buf[4] == 99.0f,
+		   "F32 dequant writes exactly the element count");
+
+	float small[8];
+	for (int i = 0; i < 8; i++)
+		small[i] = 42.0f;
+	voidResult rejected = fun_gguf_dequant_f32(f, "w", small, 3);
+	expect(rejected.error.code == ERROR_CODE_BUFFER_TOO_SMALL,
+		   "F32 dequant rejects a too-small capacity");
+	expect(small[0] == 42.0f && small[7] == 42.0f,
+		   "a rejected F32 dequant writes nothing");
+
+	fun_gguf_close(f);
+	cleanup_fixture();
+}
+
+/* A tensor whose declared dims do not match the caller's buffer, the #22
+ * shape: the capacity check must reject it before any write. */
+static void test_dequant_declared_dims_rejected(void)
+{
+	Fixture fx;
+	begin_fixture(&fx, 1, 0);
+	uint64_t dims[1] = { 8 };
+	add_tensor(&fx, "w", 1, dims, GGUF_TYPE_F32, 0);
+	put_zero(&fx, 64);
+
+	GGufFileHandle f = open_written(&fx);
+	if (!f) {
+		expect(false, "declared-dims fixture opens");
+		return;
+	}
+	float buf[4];
+	for (int i = 0; i < 4; i++)
+		buf[i] = 7.0f;
+	voidResult result = fun_gguf_dequant_f32(f, "w", buf, 4);
+	expect(result.error.code == ERROR_CODE_BUFFER_TOO_SMALL,
+		   "declared dims larger than the capacity are rejected");
+	expect(buf[0] == 7.0f && buf[3] == 7.0f,
+		   "no write occurs before the declared-dims rejection");
+	fun_gguf_close(f);
+	cleanup_fixture();
+}
+
+static void test_dequant_q8_0_padding_tail(void)
+{
+	Fixture fx;
+	begin_fixture(&fx, 1, 0);
+	uint64_t dims[1] = { 33 };
+	add_tensor(&fx, "w", 1, dims, GGUF_TYPE_Q8_0, 0);
+	put_zero(&fx, 128);
+
+	GGufFileHandle f = open_written(&fx);
+	if (!f) {
+		expect(false, "Q8_0 padding fixture opens");
+		return;
+	}
+	expect(fun_gguf_get_tensor_elements(f, "w").value == 33,
+		   "Q8_0 fixture reports 33 elements");
+
+	float buf[40];
+	for (int i = 0; i < 40; i++)
+		buf[i] = 5.0f;
+	voidResult exact = fun_gguf_dequant_q8_0(f, "w", buf, 33);
+	expect(fun_error_is_ok(exact.error) && buf[32] == 0.0f && buf[33] == 5.0f,
+		   "Q8_0 dequant skips the padding element past the declared count");
+
+	float small[40];
+	for (int i = 0; i < 40; i++)
+		small[i] = 6.0f;
+	voidResult rejected = fun_gguf_dequant_q8_0(f, "w", small, 32);
+	expect(rejected.error.code == ERROR_CODE_BUFFER_TOO_SMALL,
+		   "Q8_0 dequant rejects a capacity below the declared count");
+	expect(small[0] == 6.0f && small[39] == 6.0f,
+		   "a rejected Q8_0 dequant writes nothing");
+
+	fun_gguf_close(f);
+	cleanup_fixture();
+}
+
+static void test_dequant_mxfp4_padding_tail(void)
+{
+	Fixture fx;
+	begin_fixture(&fx, 1, 0);
+	uint64_t dims[1] = { 33 };
+	add_tensor(&fx, "w", 1, dims, GGUF_TYPE_MXFP4, 0);
+	put_zero(&fx, 96);
+
+	GGufFileHandle f = open_written(&fx);
+	if (!f) {
+		expect(false, "MXFP4 padding fixture opens");
+		return;
+	}
+	float buf[40];
+	for (int i = 0; i < 40; i++)
+		buf[i] = 5.0f;
+	voidResult exact = fun_gguf_dequant_mxfp4(f, "w", buf, 33);
+	expect(fun_error_is_ok(exact.error) && buf[32] == 0.0f && buf[33] == 5.0f,
+		   "MXFP4 dequant skips the padding element past the declared count");
+
+	for (int i = 0; i < 40; i++)
+		buf[i] = 6.0f;
+	voidResult rejected = fun_gguf_dequant_mxfp4(f, "w", buf, 32);
+	expect(rejected.error.code == ERROR_CODE_BUFFER_TOO_SMALL,
+		   "MXFP4 dequant rejects a capacity below the declared count");
+	expect(buf[0] == 6.0f && buf[39] == 6.0f,
+		   "a rejected MXFP4 dequant writes nothing");
+
+	fun_gguf_close(f);
+	cleanup_fixture();
+}
+
+static void test_dequant_range_bounds(void)
+{
+	Fixture fx;
+	begin_fixture(&fx, 1, 0);
+	uint64_t dims[1] = { 8 };
+	add_tensor(&fx, "w", 1, dims, GGUF_TYPE_F32, 0);
+	put_zero(&fx, 64);
+
+	GGufFileHandle f = open_written(&fx);
+	if (!f) {
+		expect(false, "range fixture opens");
+		return;
+	}
+	float buf[8];
+	for (int i = 0; i < 8; i++)
+		buf[i] = 3.0f;
+
+	voidResult past_end = fun_gguf_dequant_f32_range(f, "w", 7, 2, buf, 8);
+	expect(past_end.error.code == ERROR_CODE_GGUF_PARSE_ERROR,
+		   "F32 range past the element count is rejected");
+	expect(buf[0] == 3.0f && buf[7] == 3.0f,
+		   "a rejected F32 range writes nothing");
+
+	voidResult small_cap = fun_gguf_dequant_f32_range(f, "w", 0, 2, buf, 1);
+	expect(small_cap.error.code == ERROR_CODE_BUFFER_TOO_SMALL,
+		   "F32 range rejects a capacity below elem_count");
+
+	fun_gguf_close(f);
+	cleanup_fixture();
+}
+
+static void test_mxfp4_range_intra_block(void)
+{
+	Fixture fx;
+	begin_fixture(&fx, 1, 0);
+	uint64_t dims[1] = { 33 };
+	add_tensor(&fx, "w", 1, dims, GGUF_TYPE_MXFP4, 0);
+	size_t pad = (32 - (fx.len % 32)) % 32;
+	put_zero(&fx, pad);
+
+	uint8_t data[34];
+	memset(data, 0, sizeof(data));
+	data[0] = 127; /* E8M0 scale 2^0 = 1.0 */
+	data[1] =
+		0x42; /* element 0 = kvalues[2] = 1.0, element 16 = kvalues[4] = 2.0 */
+	put_bytes(&fx, data, sizeof(data));
+
+	GGufFileHandle f = open_written(&fx);
+	if (!f) {
+		expect(false, "MXFP4 range fixture opens");
+		return;
+	}
+	float full[33];
+	voidResult all = fun_gguf_dequant_mxfp4(f, "w", full, 33);
+	float range[1];
+	voidResult partial = fun_gguf_dequant_mxfp4_range(f, "w", 16, 1, range, 1);
+	expect(fun_error_is_ok(all.error) && full[0] == 1.0f && full[16] == 2.0f,
+		   "MXFP4 full dequant decodes both nibbles");
+	expect(fun_error_is_ok(partial.error) && range[0] == full[16] &&
+			   range[0] != full[0],
+		   "MXFP4 range honors an intra-block start");
+
 	fun_gguf_close(f);
 	cleanup_fixture();
 }
@@ -655,6 +910,14 @@ int fun_gguf_run_malformed_tests(void)
 	test_unsupported_tensor_type();
 	test_invalid_alignment();
 	test_huge_alignment_is_clamped();
+	test_metadata_string_ends_at_mapping();
+	test_metadata_string_followed_by_field();
+	test_dequant_f32_capacity();
+	test_dequant_declared_dims_rejected();
+	test_dequant_q8_0_padding_tail();
+	test_dequant_mxfp4_padding_tail();
+	test_dequant_range_bounds();
+	test_mxfp4_range_intra_block();
 	test_valid_metadata_and_tensor();
 	test_invalid_magic();
 	test_truncated_token_array();

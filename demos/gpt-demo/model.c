@@ -688,12 +688,127 @@ static void scratch_free(Scratch *sc)
 	fun_memory_free((Memory *)&sc->sin);
 }
 
+/* Byte size implied by a tensor type and its declared element count. Mirrors
+ * the parser's block rules so a shape check can compare byte sizes too. */
+static uint64_t tensor_bytes(uint32_t type, uint64_t elements)
+{
+	uint64_t blocks = elements / 32 + (elements % 32 != 0);
+	switch (type) {
+	case GGUF_TYPE_F32:
+		return elements * 4;
+	case GGUF_TYPE_F16:
+		return elements * 2;
+	case GGUF_TYPE_Q8_0:
+		return blocks * 34;
+	case GGUF_TYPE_MXFP4:
+		return blocks * 17;
+	default:
+		return 0;
+	}
+}
+
+/* True when name resolves to a tensor of exactly this type and element count,
+ * with the byte size that type and count imply. A mis-shaped model is rejected
+ * before any buffer is written. */
+static bool expect_tensor(GGufFile *g, String name, uint32_t type,
+						  uint64_t elements)
+{
+	uint64_tResult size = fun_gguf_get_tensor_size(g, name);
+	uint64_tResult count = fun_gguf_get_tensor_elements(g, name);
+	uint32_tResult kind = fun_gguf_get_tensor_type(g, name);
+	if (fun_error_is_error(size.error) || fun_error_is_error(count.error) ||
+		fun_error_is_error(kind.error))
+		return false;
+	return kind.value == type && count.value == elements &&
+		   size.value == tensor_bytes(type, elements);
+}
+
+static bool expect_layer_tensor(GGufFile *g, int layer, String suffix,
+								uint32_t type, uint64_t elements)
+{
+	char tmpl[128];
+	char name[128];
+	StringTemplateParam param = { "layer", { .intValue = layer } };
+	fun_string_join("blk.#{layer}.", suffix, tmpl, sizeof(tmpl));
+	fun_string_template(tmpl, &param, 1, name, sizeof(name));
+	return expect_tensor(g, name, type, elements);
+}
+
+/* Validate every tensor the forward pass consumes against the fixed GPT-OSS
+ * shape. Runs before model_load allocates anything. */
+static bool validate_model_tensors(GGufFile *g, const ModelConfig *cfg)
+{
+	uint64_t hidden = cfg->hidden_size;
+	uint64_t q_dim = (uint64_t)cfg->n_heads * cfg->head_dim;
+	uint64_t kv_dim = (uint64_t)cfg->n_kv_heads * cfg->head_dim;
+	uint64_t ffn = cfg->ffn_size;
+	uint64_t experts = cfg->n_experts;
+
+	if (!expect_tensor(g, "token_embd.weight", GGUF_TYPE_Q8_0,
+					   (uint64_t)cfg->vocab_size * hidden))
+		return false;
+	if (!expect_tensor(g, "output.weight", GGUF_TYPE_Q8_0,
+					   (uint64_t)cfg->vocab_size * hidden))
+		return false;
+	if (!expect_tensor(g, "output_norm.weight", GGUF_TYPE_F32, hidden))
+		return false;
+
+	for (int l = 0; l < (int)cfg->n_layers; l++) {
+		if (!expect_layer_tensor(g, l, "attn_norm.weight", GGUF_TYPE_F32,
+								 hidden) ||
+			!expect_layer_tensor(g, l, "post_attention_norm.weight",
+								 GGUF_TYPE_F32, hidden) ||
+			!expect_layer_tensor(g, l, "ffn_gate_inp.weight", GGUF_TYPE_F32,
+								 experts * hidden) ||
+			!expect_layer_tensor(g, l, "ffn_gate_inp.bias", GGUF_TYPE_F32,
+								 experts) ||
+			!expect_layer_tensor(g, l, "attn_sinks.weight", GGUF_TYPE_F32,
+								 cfg->n_heads) ||
+			!expect_layer_tensor(g, l, "attn_q.weight", GGUF_TYPE_Q8_0,
+								 q_dim * hidden) ||
+			!expect_layer_tensor(g, l, "attn_q.bias", GGUF_TYPE_F32, q_dim) ||
+			!expect_layer_tensor(g, l, "attn_k.weight", GGUF_TYPE_Q8_0,
+								 kv_dim * hidden) ||
+			!expect_layer_tensor(g, l, "attn_k.bias", GGUF_TYPE_F32, kv_dim) ||
+			!expect_layer_tensor(g, l, "attn_v.weight", GGUF_TYPE_Q8_0,
+								 kv_dim * hidden) ||
+			!expect_layer_tensor(g, l, "attn_v.bias", GGUF_TYPE_F32, kv_dim) ||
+			!expect_layer_tensor(g, l, "attn_output.weight", GGUF_TYPE_Q8_0,
+								 hidden * q_dim) ||
+			!expect_layer_tensor(g, l, "attn_output.bias", GGUF_TYPE_F32,
+								 hidden) ||
+			!expect_layer_tensor(g, l, "ffn_gate_exps.weight", GGUF_TYPE_MXFP4,
+								 experts * ffn * hidden) ||
+			!expect_layer_tensor(g, l, "ffn_gate_exps.bias", GGUF_TYPE_F32,
+								 experts * ffn) ||
+			!expect_layer_tensor(g, l, "ffn_up_exps.weight", GGUF_TYPE_MXFP4,
+								 experts * ffn * hidden) ||
+			!expect_layer_tensor(g, l, "ffn_up_exps.bias", GGUF_TYPE_F32,
+								 experts * ffn) ||
+			!expect_layer_tensor(g, l, "ffn_down_exps.weight", GGUF_TYPE_MXFP4,
+								 experts * hidden * ffn) ||
+			!expect_layer_tensor(g, l, "ffn_down_exps.bias", GGUF_TYPE_F32,
+								 experts * hidden))
+			return false;
+	}
+	return true;
+}
+
+/* Dequantize an eager F32 weight and fail the load if the tensor does not fit
+ * the fixed buffer. Shape validation should make this unreachable. */
+static bool dequant_f32(GGufFile *g, String name, float *out, uint64_t capacity)
+{
+	voidResult result = fun_gguf_dequant_f32(g, name, out, capacity);
+	return fun_error_is_ok(result.error);
+}
+
 /* Build the whole inference engine: load config, locate GGUF tensor offsets,
  * dequantize eager weights (norms/router/sinks/output norm), allocate KV caches
  * and scratch, and construct the once-built compute graph that will be replayed
  * every token. Attention Q/K/V/O weights and biases are raw GGUF pointers. */
-void model_load(Model *m, GGufFile *gguf, const char *model_path, int n_threads)
+bool model_load(Model *m, GGufFile *gguf, const char *model_path, int n_threads)
 {
+	fun_memory_fill((Memory)m, sizeof(*m), 0);
 	m->gguf = gguf;
 	fun_string_copy(model_path, m->model_path, sizeof(m->model_path));
 
@@ -718,6 +833,9 @@ void model_load(Model *m, GGufFile *gguf, const char *model_path, int n_threads)
 	m->config.rms_norm_eps = 1e-5f;
 	m->rope_mscale = 1.0f + 0.1f * fun_math_log(32.0f);
 
+	if (!validate_model_tensors(gguf, &m->config))
+		return false;
+
 	uint64_t te_off =
 		fun_gguf_get_tensor_offset(gguf, "token_embd.weight").value;
 	m->tok_embeddings = fun_gguf_get_raw_data(gguf) + te_off;
@@ -728,18 +846,17 @@ void model_load(Model *m, GGufFile *gguf, const char *model_path, int n_threads)
 	m->output_norm_weight =
 		(float *)fun_memory_allocate(m->config.hidden_size * sizeof(float))
 			.value;
-	fun_gguf_dequant_f32(gguf, "output_norm.weight", m->output_norm_weight);
+	if (!dequant_f32(gguf, "output_norm.weight", m->output_norm_weight,
+					 m->config.hidden_size)) {
+		model_free(m);
+		return false;
+	}
 
 	m->layers = (LayerWeights *)fun_memory_allocate(m->config.n_layers *
 													sizeof(LayerWeights))
 					.value;
-	for (int i = 0; i < m->config.n_layers; i++) {
-		m->layers[i].attn_norm_weight = NULL;
-		m->layers[i].post_attn_norm_weight = NULL;
-		m->layers[i].router_weight = NULL;
-		m->layers[i].router_bias = NULL;
-		m->layers[i].sinks = NULL;
-	}
+	fun_memory_fill((Memory)m->layers,
+					m->config.n_layers * sizeof(LayerWeights), 0);
 
 	int kv_dim = m->config.n_kv_heads * m->config.head_dim;
 	int max_seq = m->config.max_seq_len;
@@ -800,7 +917,11 @@ void model_load(Model *m, GGufFile *gguf, const char *model_path, int n_threads)
 		w->attn_norm_weight =
 			(float *)fun_memory_allocate(m->config.hidden_size * sizeof(float))
 				.value;
-		fun_gguf_dequant_f32(m->gguf, buf, w->attn_norm_weight);
+		if (!dequant_f32(m->gguf, buf, w->attn_norm_weight,
+						 m->config.hidden_size)) {
+			model_free(m);
+			return false;
+		}
 
 		buf[pre_len] = '\0';
 		fun_string_copy(".post_attention_norm.weight", buf + pre_len,
@@ -808,7 +929,11 @@ void model_load(Model *m, GGufFile *gguf, const char *model_path, int n_threads)
 		w->post_attn_norm_weight =
 			(float *)fun_memory_allocate(m->config.hidden_size * sizeof(float))
 				.value;
-		fun_gguf_dequant_f32(m->gguf, buf, w->post_attn_norm_weight);
+		if (!dequant_f32(m->gguf, buf, w->post_attn_norm_weight,
+						 m->config.hidden_size)) {
+			model_free(m);
+			return false;
+		}
 
 		buf[pre_len] = '\0';
 		fun_string_copy(".ffn_gate_inp.weight", buf + pre_len, 256 - pre_len);
@@ -816,21 +941,32 @@ void model_load(Model *m, GGufFile *gguf, const char *model_path, int n_threads)
 			(float *)fun_memory_allocate(m->config.n_experts *
 										 m->config.hidden_size * sizeof(float))
 				.value;
-		fun_gguf_dequant_f32(m->gguf, buf, w->router_weight);
+		if (!dequant_f32(m->gguf, buf, w->router_weight,
+						 (uint64_t)m->config.n_experts *
+							 m->config.hidden_size)) {
+			model_free(m);
+			return false;
+		}
 
 		buf[pre_len] = '\0';
 		fun_string_copy(".ffn_gate_inp.bias", buf + pre_len, 256 - pre_len);
 		w->router_bias =
 			(float *)fun_memory_allocate(m->config.n_experts * sizeof(float))
 				.value;
-		fun_gguf_dequant_f32(m->gguf, buf, w->router_bias);
+		if (!dequant_f32(m->gguf, buf, w->router_bias, m->config.n_experts)) {
+			model_free(m);
+			return false;
+		}
 
 		buf[pre_len] = '\0';
 		fun_string_copy(".attn_sinks.weight", buf + pre_len, 256 - pre_len);
 		w->sinks =
 			(float *)fun_memory_allocate(m->config.n_heads * sizeof(float))
 				.value;
-		fun_gguf_dequant_f32(m->gguf, buf, w->sinks);
+		if (!dequant_f32(m->gguf, buf, w->sinks, m->config.n_heads)) {
+			model_free(m);
+			return false;
+		}
 
 		buf[pre_len] = '\0';
 		fun_string_copy(".attn_q.weight", buf + pre_len, 256 - pre_len);
@@ -1260,6 +1396,7 @@ void model_load(Model *m, GGufFile *gguf, const char *model_path, int n_threads)
 	}
 
 	m->n_tasks = ti;
+	return true;
 }
 
 /* Forward one token at a time for tokens[0..n_tokens), skipping the first
@@ -1372,8 +1509,22 @@ void model_free(Model *m)
 	}
 	if (m->logits)
 		fun_memory_free((Memory *)&m->logits);
-	if (m->layers)
+	if (m->layers) {
+		for (int l = 0; l < (int)m->config.n_layers; l++) {
+			LayerWeights *w = &m->layers[l];
+			if (w->attn_norm_weight)
+				fun_memory_free((Memory *)&w->attn_norm_weight);
+			if (w->post_attn_norm_weight)
+				fun_memory_free((Memory *)&w->post_attn_norm_weight);
+			if (w->router_weight)
+				fun_memory_free((Memory *)&w->router_weight);
+			if (w->router_bias)
+				fun_memory_free((Memory *)&w->router_bias);
+			if (w->sinks)
+				fun_memory_free((Memory *)&w->sinks);
+		}
 		fun_memory_free((Memory *)&m->layers);
+	}
 	if (m->k_cache) {
 		for (int i = 0; i < m->config.n_layers; i++)
 			fun_memory_free((Memory *)&m->k_cache[i]);

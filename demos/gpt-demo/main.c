@@ -145,8 +145,14 @@ int cli_main(int argc, const char **argv)
 		fun_trace_init(trace_mem, trace_sz, 16);
 
 	Model model;
-	model_load(&model, gguf, "../../models/openai_gpt-oss-20b-MXFP4.gguf",
-			   n_threads);
+	if (!model_load(&model, gguf, "../../models/openai_gpt-oss-20b-MXFP4.gguf",
+					n_threads)) {
+		fun_console_error_line(
+			"Model tensors do not match the GPT-OSS configuration");
+		fun_memory_free((Memory *)&trace_mem);
+		fun_gguf_close(gguf);
+		return 1;
+	}
 
 	fun_console_write_line("Model loaded successfully.");
 

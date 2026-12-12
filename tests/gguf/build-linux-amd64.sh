@@ -13,8 +13,12 @@ gcc --std=c17 -Os \
     "$SCRIPT_DIR/test_gguf_close_linux.c" \
     "$SCRIPT_DIR/test_gguf_malformed.c" \
     "$ROOT/src/gguf/gguf.c" \
+    "$ROOT/src/gguf/gguf_dequant.c" \
     "$ROOT/arch/gguf/linux-amd64/mmap.c" \
     "$ROOT/arch/memory/linux-amd64/memory.c" \
+    "$ROOT/src/math/math_scalar.c" \
+    "$ROOT/src/math/math_init.c" \
+    "$ROOT/arch/math/linux-amd64/cpu_features.c" \
     "$ROOT/src/console/console.c" \
     "$ROOT/arch/console/linux-amd64/console.c" \
     "$ROOT/src/string/stringOperations.c" \
