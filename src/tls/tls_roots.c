@@ -73,7 +73,7 @@ static int read_whole_file(const char *path, Memory *out, uint64_t *out_size)
 	_Static_assert(sizeof(components) / sizeof(components[0]) ==
 					   FUN_PATH_MAX_COMPONENTS,
 				   "components must match FUN_PATH_MAX_COMPONENTS");
-	Path parsed = { components, 0, false };
+	Path parsed = { components, 0, false, FUN_PATH_MAX_COMPONENTS };
 	uint64_t size = 0;
 	voidResult size_result;
 	MemoryResult mem_result;

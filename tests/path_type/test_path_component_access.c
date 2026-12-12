@@ -30,6 +30,7 @@ static void test_path_get_component_valid_index(void)
 	const char *path_components[] = { "home", "user", "documents" };
 
 	path.components = path_components;
+	path.capacity = MAX_COMPONENTS;
 	path.count = 3;
 	path.is_absolute = true;
 
@@ -47,6 +48,7 @@ static void test_path_get_component_invalid_index(void)
 	const char *path_components[] = { "home", "user" };
 
 	path.components = path_components;
+	path.capacity = MAX_COMPONENTS;
 	path.count = 2;
 	path.is_absolute = true;
 
@@ -64,6 +66,7 @@ static void test_path_get_component_zero_index(void)
 	const char *path_components[] = { "home", "user", "documents" };
 
 	path.components = path_components;
+	path.capacity = MAX_COMPONENTS;
 	path.count = 3;
 	path.is_absolute = true;
 
@@ -81,6 +84,7 @@ static void test_path_component_count(void)
 	const char *path_components[] = { "home", "user", "documents", "file.txt" };
 
 	path.components = path_components;
+	path.capacity = MAX_COMPONENTS;
 	path.count = 4;
 	path.is_absolute = true;
 
@@ -99,6 +103,7 @@ static void test_path_component_count_empty(void)
 	path.components = NULL;
 	path.count = 0;
 	path.is_absolute = false;
+	path.capacity = 0;
 
 	size_t count = fun_path_component_count(path);
 
@@ -114,6 +119,7 @@ static void test_path_is_valid_valid_path(void)
 	const char *path_components[] = { "home", "user", "documents" };
 
 	path.components = path_components;
+	path.capacity = MAX_COMPONENTS;
 	path.count = 3;
 	path.is_absolute = true;
 
@@ -132,6 +138,7 @@ static void test_path_is_valid_empty_path(void)
 	path.components = NULL;
 	path.count = 0;
 	path.is_absolute = false;
+	path.capacity = 0;
 
 	int result = fun_path_is_valid(path);
 
@@ -147,6 +154,7 @@ static void test_path_get_component_last(void)
 	const char *path_components[] = { "home", "user", "documents" };
 
 	path.components = path_components;
+	path.capacity = MAX_COMPONENTS;
 	path.count = 3;
 	path.is_absolute = true;
 
@@ -165,10 +173,89 @@ static void test_path_get_component_out_of_bounds_zero_count(void)
 	path.components = NULL;
 	path.count = 0;
 	path.is_absolute = false;
+	path.capacity = 0;
 
 	String component = fun_path_get_component(path, 0);
 
 	int passed = (component == NULL);
+
+	print_test_result(test_name, passed);
+}
+
+static void test_path_is_valid_count_exceeds_capacity(void)
+{
+	const char *test_name = "fun_path_is_valid - count exceeds capacity";
+	Path path;
+	const char *path_components[] = { "home", "user", "documents" };
+
+	path.components = path_components;
+	path.capacity = 2;
+	path.count = 3;
+	path.is_absolute = true;
+
+	int passed = (fun_path_is_valid(path) == false);
+
+	print_test_result(test_name, passed);
+}
+
+static void test_path_is_valid_null_components_non_empty(void)
+{
+	const char *test_name = "fun_path_is_valid - NULL components non-empty";
+	Path path;
+
+	path.components = NULL;
+	path.capacity = 4;
+	path.count = 1;
+	path.is_absolute = false;
+
+	int passed = (fun_path_is_valid(path) == false);
+
+	print_test_result(test_name, passed);
+}
+
+static void test_path_get_component_inconsistent_path(void)
+{
+	const char *test_name = "fun_path_get_component - count exceeds capacity";
+	Path path;
+	const char *path_components[] = { "home", "user" };
+
+	path.components = path_components;
+	path.capacity = 1;
+	path.count = 2;
+	path.is_absolute = false;
+
+	int passed = (fun_path_get_component(path, 0) == NULL);
+
+	print_test_result(test_name, passed);
+}
+
+static void test_path_get_component_null_components_non_empty(void)
+{
+	const char *test_name = "fun_path_get_component - NULL components";
+	Path path;
+
+	path.components = NULL;
+	path.capacity = 4;
+	path.count = 1;
+	path.is_absolute = false;
+
+	int passed = (fun_path_get_component(path, 0) == NULL);
+
+	print_test_result(test_name, passed);
+}
+
+static void test_path_component_count_inconsistent(void)
+{
+	const char *test_name = "fun_path_component_count - count exceeds capacity";
+	Path path;
+	const char *path_components[] = { "home", "user" };
+
+	path.components = path_components;
+	path.capacity = 1;
+	path.count = 2;
+	path.is_absolute = false;
+
+	int passed = (fun_path_component_count(path) == 0);
 
 	print_test_result(test_name, passed);
 }
@@ -183,14 +270,19 @@ int main(void)
 	test_path_get_component_zero_index();
 	test_path_get_component_last();
 	test_path_get_component_out_of_bounds_zero_count();
+	test_path_get_component_inconsistent_path();
+	test_path_get_component_null_components_non_empty();
 
 	// Component count tests
 	test_path_component_count();
 	test_path_component_count_empty();
+	test_path_component_count_inconsistent();
 
 	// Validation tests
 	test_path_is_valid_valid_path();
 	test_path_is_valid_empty_path();
+	test_path_is_valid_count_exceeds_capacity();
+	test_path_is_valid_null_components_non_empty();
 
 	printf("\n=== Results ===\n");
 	printf("Passed: %d\n", tests_passed);

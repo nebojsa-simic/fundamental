@@ -10,7 +10,11 @@ for /D %%d in (tests\*) do (
         echo Compilation failed in %%d
         exit /b 1
     )
-    .\test.exe
+    if exist .\test.bat (
+        call .\test.bat
+    ) else (
+        .\test.exe
+    )
     cd ..\..
 )
 

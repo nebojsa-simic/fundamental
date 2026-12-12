@@ -77,8 +77,10 @@ static ErrorResult make_path(char *buffer, const char *text, Path *path,
 			break;
 	}
 
-	*path =
-		(Path){ .components = components, .count = 0, .is_absolute = false };
+	*path = (Path){ .components = components,
+					.count = 0,
+					.is_absolute = false,
+					.capacity = FUN_PATH_MAX_COMPONENTS };
 	return fun_path_from_string(buffer, path);
 }
 
@@ -86,6 +88,9 @@ static ErrorResult ensure_directory(const char *path)
 {
 	char mutable[FUN_ARCHIVE_PATH_CAPACITY];
 	const char *components[FUN_PATH_MAX_COMPONENTS];
+	_Static_assert(sizeof(components) / sizeof(components[0]) ==
+					   FUN_PATH_MAX_COMPONENTS,
+				   "components must match FUN_PATH_MAX_COMPONENTS");
 	Path directory;
 
 	ErrorResult parsed = make_path(mutable, path, &directory, components);
@@ -99,6 +104,9 @@ static ErrorResult ensure_parent_directory(const char *path)
 {
 	char mutable[FUN_ARCHIVE_PATH_CAPACITY];
 	const char *components[FUN_PATH_MAX_COMPONENTS];
+	_Static_assert(sizeof(components) / sizeof(components[0]) ==
+					   FUN_PATH_MAX_COMPONENTS,
+				   "components must match FUN_PATH_MAX_COMPONENTS");
 	Path full;
 
 	ErrorResult parsed = make_path(mutable, path, &full, components);
@@ -106,9 +114,13 @@ static ErrorResult ensure_parent_directory(const char *path)
 		return parsed;
 
 	const char *parent_components[FUN_PATH_MAX_COMPONENTS];
+	_Static_assert(sizeof(parent_components) / sizeof(parent_components[0]) ==
+					   FUN_PATH_MAX_COMPONENTS,
+				   "parent_components must match FUN_PATH_MAX_COMPONENTS");
 	Path parent = { .components = parent_components,
 					.count = 0,
-					.is_absolute = false };
+					.is_absolute = false,
+					.capacity = FUN_PATH_MAX_COMPONENTS };
 	Path *parent_ptr = &parent;
 
 	ErrorResult parent_result = fun_path_get_parent(full, parent_ptr);
@@ -125,6 +137,9 @@ static ErrorResult create_empty_file(const char *path)
 {
 	char mutable[FUN_ARCHIVE_PATH_CAPACITY];
 	const char *components[FUN_PATH_MAX_COMPONENTS];
+	_Static_assert(sizeof(components) / sizeof(components[0]) ==
+					   FUN_PATH_MAX_COMPONENTS,
+				   "components must match FUN_PATH_MAX_COMPONENTS");
 	Path file;
 
 	ErrorResult parsed = make_path(mutable, path, &file, components);

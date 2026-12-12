@@ -31,7 +31,10 @@ int main(int argc, char **argv)
 
 	char path_buffer[512];
 	const char *components[FUN_PATH_MAX_COMPONENTS];
-	Path path = { .components = components, .count = 0, .is_absolute = false };
+	Path path = { .components = components,
+				  .count = 0,
+				  .is_absolute = false,
+				  .capacity = FUN_PATH_MAX_COMPONENTS };
 
 	if (!path_for(input_path, path_buffer, sizeof(path_buffer), &path))
 		return 1;

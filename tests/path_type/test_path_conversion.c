@@ -29,6 +29,7 @@ static void test_path_from_string_absolute_unix(void)
 	Path path;
 	const char *components[MAX_COMPONENTS];
 	path.components = components;
+	path.capacity = MAX_COMPONENTS;
 
 	char path_str[] = "/home/user/documents/file.txt";
 	ErrorResult result = fun_path_from_string(path_str, &path);
@@ -45,6 +46,7 @@ static void test_path_from_string_relative(void)
 	Path path;
 	const char *components[MAX_COMPONENTS];
 	path.components = components;
+	path.capacity = MAX_COMPONENTS;
 
 	char path_str[] = "documents/file.txt";
 	ErrorResult result = fun_path_from_string(path_str, &path);
@@ -61,6 +63,7 @@ static void test_path_from_string_with_dot_components(void)
 	Path path;
 	const char *components[MAX_COMPONENTS];
 	path.components = components;
+	path.capacity = MAX_COMPONENTS;
 
 	char path_str[] = "./documents/../file.txt";
 	ErrorResult result = fun_path_from_string(path_str, &path);
@@ -77,6 +80,7 @@ static void test_path_from_string_multiple_separators(void)
 	Path path;
 	const char *components[MAX_COMPONENTS];
 	path.components = components;
+	path.capacity = MAX_COMPONENTS;
 
 	char path_str[] = "/home//user///documents";
 	ErrorResult result = fun_path_from_string(path_str, &path);
@@ -93,6 +97,7 @@ static void test_path_from_string_trailing_separator(void)
 	Path path;
 	const char *components[MAX_COMPONENTS];
 	path.components = components;
+	path.capacity = MAX_COMPONENTS;
 
 	char path_str[] = "/home/user/";
 	ErrorResult result = fun_path_from_string(path_str, &path);
@@ -108,6 +113,7 @@ static void test_path_from_string_null_input(void)
 	Path path;
 	const char *components[MAX_COMPONENTS];
 	path.components = components;
+	path.capacity = MAX_COMPONENTS;
 
 	ErrorResult result = fun_path_from_string(NULL, &path);
 
@@ -122,6 +128,7 @@ static void test_path_from_string_empty_string(void)
 	Path path;
 	const char *components[MAX_COMPONENTS];
 	path.components = components;
+	path.capacity = MAX_COMPONENTS;
 
 	ErrorResult result = fun_path_from_string("", &path);
 
@@ -139,6 +146,7 @@ static void test_path_to_string_absolute(void)
 	path.components = path_components;
 	path.count = 3;
 	path.is_absolute = true;
+	path.capacity = 3;
 
 	char buffer[512];
 	ErrorResult result = fun_path_to_string(path, buffer, sizeof(buffer));
@@ -158,6 +166,7 @@ static void test_path_to_string_relative(void)
 	path.components = path_components;
 	path.count = 2;
 	path.is_absolute = false;
+	path.capacity = 2;
 
 	char buffer[512];
 	ErrorResult result = fun_path_to_string(path, buffer, sizeof(buffer));
@@ -176,6 +185,7 @@ static void test_path_to_string_empty_path(void)
 	path.components = NULL;
 	path.count = 0;
 	path.is_absolute = false;
+	path.capacity = 0;
 
 	char buffer[512];
 	ErrorResult result = fun_path_to_string(path, buffer, sizeof(buffer));
@@ -194,11 +204,77 @@ static void test_path_to_string_buffer_too_small(void)
 	path.components = path_components;
 	path.count = 1;
 	path.is_absolute = false;
+	path.capacity = 1;
 
 	char buffer[5];
 	ErrorResult result = fun_path_to_string(path, buffer, sizeof(buffer));
 
 	int passed = (result.code == ERROR_CODE_BUFFER_TOO_SMALL);
+
+	print_test_result(test_name, passed);
+}
+
+static void test_path_from_cstr_zero_buffer(void)
+{
+	const char *test_name = "fun_path_from_cstr - zero buffer writes nothing";
+	char buffer[4] = { 'X', 'X', 'X', '\0' };
+	const char *components[MAX_COMPONENTS];
+	Path path = { components, 0, false, MAX_COMPONENTS };
+
+	ErrorResult result = fun_path_from_cstr("abc", buffer, 0, &path);
+
+	int passed = (result.code == ERROR_CODE_BUFFER_TOO_SMALL) &&
+				 buffer[0] == 'X' && path.count == 0;
+
+	print_test_result(test_name, passed);
+}
+
+static void test_path_from_cstr_exact_fit(void)
+{
+	const char *test_name = "fun_path_from_cstr - exact fit";
+	char buffer[4];
+	const char *components[MAX_COMPONENTS];
+	Path path = { components, 0, false, MAX_COMPONENTS };
+
+	ErrorResult result =
+		fun_path_from_cstr("abc", buffer, sizeof(buffer), &path);
+
+	int passed = (result.code == ERROR_CODE_NO_ERROR) && path.count == 1 &&
+				 path.components[0] == buffer &&
+				 strcmp(path.components[0], "abc") == 0;
+
+	print_test_result(test_name, passed);
+}
+
+static void test_path_from_cstr_too_small(void)
+{
+	const char *test_name = "fun_path_from_cstr - too small writes nothing";
+	char buffer[3] = { 'X', 'X', '\0' };
+	const char *components[MAX_COMPONENTS];
+	Path path = { components, 0, false, MAX_COMPONENTS };
+
+	ErrorResult result =
+		fun_path_from_cstr("abc", buffer, sizeof(buffer), &path);
+
+	int passed = (result.code == ERROR_CODE_BUFFER_TOO_SMALL) &&
+				 buffer[0] == 'X' && buffer[1] == 'X' && path.count == 0;
+
+	print_test_result(test_name, passed);
+}
+
+static void test_path_from_cstr_component_capacity(void)
+{
+	const char *test_name =
+		"fun_path_from_cstr - component capacity leaves destination untouched";
+	char buffer[16];
+	const char *components[3];
+	Path path = { components, 9, false, 2 };
+
+	ErrorResult result =
+		fun_path_from_cstr("a/b/c", buffer, sizeof(buffer), &path);
+
+	int passed = (result.code == ERROR_CODE_BUFFER_TOO_SMALL) &&
+				 path.count == 9 && strcmp(buffer, "a/b/c") == 0;
 
 	print_test_result(test_name, passed);
 }
@@ -215,6 +291,12 @@ int main(void)
 	test_path_from_string_trailing_separator();
 	test_path_from_string_null_input();
 	test_path_from_string_empty_string();
+
+	// Const-string to Path tests
+	test_path_from_cstr_zero_buffer();
+	test_path_from_cstr_exact_fit();
+	test_path_from_cstr_too_small();
+	test_path_from_cstr_component_capacity();
 
 	// Path to String tests
 	test_path_to_string_absolute();

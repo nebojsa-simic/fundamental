@@ -42,6 +42,7 @@ int cli_main(int argc, const char **argv)
 	root_path.components = root_components;
 	root_path.is_absolute = false;
 	root_path.count = 1;
+	root_path.capacity = sizeof(root_components) / sizeof(root_components[0]);
 	root_components[0] = dir_path;
 
 	boolResult exists = fun_directory_exists(root_path);

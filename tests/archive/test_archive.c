@@ -708,7 +708,10 @@ static void test_create_file(void)
 
 	char buffer[64];
 	const char *components[FUN_PATH_MAX_COMPONENTS];
-	Path path = { .components = components, .count = 0, .is_absolute = false };
+	Path path = { .components = components,
+				  .count = 0,
+				  .is_absolute = false,
+				  .capacity = FUN_PATH_MAX_COMPONENTS };
 
 	ErrorResult converted =
 		fun_path_from_cstr("_tmp_cf\\file.txt", buffer, sizeof(buffer), &path);
@@ -728,7 +731,8 @@ static void test_create_file(void)
 
 	Path missing = { .components = components,
 					 .count = 0,
-					 .is_absolute = false };
+					 .is_absolute = false,
+					 .capacity = FUN_PATH_MAX_COMPONENTS };
 	ErrorResult missing_converted = fun_path_from_cstr(
 		"_tmp_cf_missing\\file.txt", buffer, sizeof(buffer), &missing);
 	ErrorResult missing_result = fun_filesystem_create_file(missing);

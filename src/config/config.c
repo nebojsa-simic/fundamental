@@ -472,26 +472,28 @@ ConfigResult fun_config_load(String app_name, int argc, const char **argv)
 			ini_filename[0] = '\0';
 		}
 
-		/* Build exe_dir Path. fun_path_from_cstr() never writes more than
-		 * FUN_PATH_MAX_COMPONENTS entries, so the array must be that large;
-		 * the assertion keeps the two from drifting apart. */
+		/* Build exe_dir Path. Every conversion is bounded by the Path's
+		 * capacity, so the array size is the true limit and the assertion
+		 * keeps the field and the array from drifting apart. */
 		char exe_dir_buf[CONFIG_PATH_MAX];
 		const char *exe_dir_comps[FUN_PATH_MAX_COMPONENTS];
 		_Static_assert(sizeof(exe_dir_comps) / sizeof(exe_dir_comps[0]) ==
 						   FUN_PATH_MAX_COMPONENTS,
 					   "exe_dir_comps must match FUN_PATH_MAX_COMPONENTS");
-		Path exe_dir_path = { exe_dir_comps, 0, false };
+		Path exe_dir_path = { exe_dir_comps, 0, false,
+							  FUN_PATH_MAX_COMPONENTS };
 		ErrorResult exe_dir_err = fun_path_from_cstr(
 			exe_dir, exe_dir_buf, sizeof(exe_dir_buf), &exe_dir_path);
 
 		/* Join exe_dir + ini_filename → full ini Path */
 		const char *ini_comp[] = { ini_filename };
-		Path ini_file_path = { ini_comp, 1, false };
+		Path ini_file_path = { ini_comp, 1, false, 1 };
 		const char *joined_comps[FUN_PATH_MAX_COMPONENTS + 1];
 		_Static_assert(sizeof(joined_comps) / sizeof(joined_comps[0]) ==
 						   FUN_PATH_MAX_COMPONENTS + 1,
 					   "joined_comps must match FUN_PATH_MAX_COMPONENTS + 1");
-		Path joined_path = { joined_comps, 0, false };
+		Path joined_path = { joined_comps, 0, false,
+							 FUN_PATH_MAX_COMPONENTS + 1 };
 		ErrorResult join_err =
 			fun_path_join(exe_dir_path, ini_file_path, &joined_path);
 
@@ -514,8 +516,14 @@ ConfigResult fun_config_load(String app_name, int argc, const char **argv)
 			cfg->ini_path_valid = true;
 		}
 
-		/* Check if INI file exists */
-		boolResult exists = fun_file_exists(joined_path);
+		/* Check if INI file exists. If the path could not be built, do
+		 * not probe "." or any partial path. */
+		boolResult exists;
+		exists.error = ERROR_RESULT_NO_ERROR;
+		exists.value = false;
+		if (fun_error_is_ok(exe_dir_err) && fun_error_is_ok(join_err) &&
+			fun_error_is_ok(path_err))
+			exists = fun_file_exists(joined_path);
 		if (fun_error_is_ok(exists.error) && exists.value) {
 			/* Allocate INI buffer */
 			MemoryResult ini_buf =

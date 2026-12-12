@@ -16,6 +16,7 @@ static Path make_path(const char *str, char *buf, size_t buf_size,
 {
 	Path p;
 	p.components = comps;
+	p.capacity = MAX_TEST_COMPONENTS;
 	p.count = 0;
 	p.is_absolute = false;
 	if (str == NULL || buf == NULL)
@@ -192,7 +193,7 @@ static void test_fun_file_exists_invalid_path(void)
 	int passed = 0;
 
 	// NULL components with count>0 causes fun_path_to_string to return error
-	Path null_path = { NULL, 1, false };
+	Path null_path = { NULL, 1, false, 0 };
 	boolResult result = fun_file_exists(null_path);
 
 	if (fun_error_is_error(result.error) && result.value == false) {
@@ -256,7 +257,7 @@ static void test_fun_directory_exists_invalid_path(void)
 	int passed = 0;
 
 	// NULL components with count>0 causes fun_path_to_string to return error
-	Path null_path = { NULL, 1, false };
+	Path null_path = { NULL, 1, false, 0 };
 	boolResult result = fun_directory_exists(null_path);
 
 	if (fun_error_is_error(result.error) && result.value == false) {
@@ -320,7 +321,7 @@ static void test_fun_path_exists_invalid_path(void)
 	int passed = 0;
 
 	// NULL components with count>0 causes fun_path_to_string to return error
-	Path null_path = { NULL, 1, false };
+	Path null_path = { NULL, 1, false, 0 };
 	boolResult result = fun_path_exists(null_path);
 
 	if (fun_error_is_error(result.error) && result.value == false) {

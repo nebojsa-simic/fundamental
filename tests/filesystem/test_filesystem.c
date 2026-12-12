@@ -57,6 +57,7 @@ static Path make_path_from_string(const char *str)
 	path.count = comp_idx;
 	path.is_absolute =
 		(path_str[0] == '/' || (path_str[1] == ':' && path_str[2] == '/'));
+	path.capacity = MAX_PATH_COMPONENTS;
 
 	test_path_string_index++;
 	return path;
@@ -176,6 +177,7 @@ static void test_fun_filesystem_create_directory_invalid(void)
 	null_path.components = NULL;
 	null_path.count = 0;
 	null_path.is_absolute = false;
+	null_path.capacity = 0;
 
 	ErrorResult result = fun_filesystem_create_directory(null_path);
 
@@ -284,12 +286,15 @@ static void test_fun_path_join(void)
 	base.components = base_components;
 	base.count = 2;
 	base.is_absolute = true;
+	base.capacity = MAX_PATH_COMPONENTS;
 
 	relative.components = rel_components;
 	relative.count = 1;
 	relative.is_absolute = false;
+	relative.capacity = MAX_PATH_COMPONENTS;
 
 	output.components = out_components;
+	output.capacity = MAX_PATH_COMPONENTS;
 
 	ErrorResult result = fun_path_join(base, relative, &output);
 
@@ -310,8 +315,10 @@ static void test_fun_path_normalize(void)
 	path.components = path_components;
 	path.count = 5;
 	path.is_absolute = true;
+	path.capacity = MAX_PATH_COMPONENTS;
 
 	output.components = out_components;
+	output.capacity = MAX_PATH_COMPONENTS;
 
 	ErrorResult result = fun_path_normalize(path, &output);
 
@@ -333,8 +340,10 @@ static void test_fun_path_get_parent(void)
 	path.components = path_components;
 	path.count = 4;
 	path.is_absolute = true;
+	path.capacity = MAX_PATH_COMPONENTS;
 
 	output.components = out_components;
+	output.capacity = MAX_PATH_COMPONENTS;
 
 	ErrorResult result = fun_path_get_parent(path, &output);
 
@@ -355,8 +364,10 @@ static void test_fun_path_get_filename(void)
 	path.components = path_components;
 	path.count = 4;
 	path.is_absolute = true;
+	path.capacity = MAX_PATH_COMPONENTS;
 
 	output.components = out_components;
+	output.capacity = 1;
 
 	ErrorResult result = fun_path_get_filename(path, &output);
 
@@ -374,6 +385,7 @@ static void test_fun_path_roundtrip(void)
 	Path path;
 	const char *components[MAX_PATH_COMPONENTS];
 	path.components = components;
+	path.capacity = MAX_PATH_COMPONENTS;
 
 	fun_path_from_string(test_str, &path);
 
@@ -397,6 +409,7 @@ static void test_fun_filesystem_null_parameters(void)
 	null_path.components = NULL;
 	null_path.count = 0;
 	null_path.is_absolute = false;
+	null_path.capacity = 0;
 
 	ErrorResult result = fun_filesystem_create_directory(null_path);
 
@@ -404,9 +417,14 @@ static void test_fun_filesystem_null_parameters(void)
 	Path base, relative, output;
 	base.components = NULL;
 	base.count = 0;
+	base.is_absolute = false;
+	base.capacity = 0;
 	relative.components = NULL;
 	relative.count = 0;
+	relative.is_absolute = false;
+	relative.capacity = 0;
 	output.components = NULL;
+	output.capacity = MAX_PATH_COMPONENTS;
 
 	result = fun_path_join(base, relative, &output);
 
@@ -415,6 +433,21 @@ static void test_fun_filesystem_null_parameters(void)
 	} else {
 		print_test_result("fun_filesystem_null_parameters", 0);
 	}
+}
+
+// Test: inconsistent Path is rejected at the I/O boundary
+static void test_fun_filesystem_inconsistent_path(void)
+{
+	const char *path_components[] = { "test_output", "inconsistent_dir" };
+	Path bad = { path_components, 2, false, 1 };
+
+	ErrorResult create_result = fun_filesystem_create_directory(bad);
+	ErrorResult remove_result = fun_filesystem_remove_directory(bad);
+
+	int passed = create_result.code == ERROR_CODE_PATH_INVALID &&
+				 remove_result.code == ERROR_CODE_PATH_INVALID;
+
+	print_test_result("fun_filesystem_inconsistent_path", passed);
 }
 
 // Test: fun_file_size
@@ -519,9 +552,16 @@ static void test_fun_filesystem_walk_all(void)
 	}
 
 	int file_count = 0, dir_count = 0;
+	int entry_paths_ok = 1;
+	char entry_path[512];
 	FileEntry entry;
 	boolResult r;
 	while ((r = fun_filesystem_walk_next(&state, &entry, false)).value) {
+		if (entry.path.capacity != FUN_WALK_MAX_COMPONENTS)
+			entry_paths_ok = 0;
+		if (fun_error_is_error(
+				fun_path_to_string(entry.path, entry_path, sizeof(entry_path))))
+			entry_paths_ok = 0;
 		if (entry.is_directory)
 			dir_count++;
 		else
@@ -530,7 +570,7 @@ static void test_fun_filesystem_walk_all(void)
 	fun_filesystem_walk_close(&state);
 
 	print_test_result("fun_filesystem_walk_all",
-					  file_count == 4 && dir_count == 2);
+					  file_count == 4 && dir_count == 2 && entry_paths_ok);
 }
 
 // 6.3: Skip every directory encountered; verify no depth > 0 entries seen
@@ -650,6 +690,7 @@ static void test_fun_filesystem_walk_null(void)
 	null_root.components = NULL;
 	null_root.count = 0;
 	null_root.is_absolute = false;
+	null_root.capacity = 0;
 	ErrorResult r3 =
 		fun_filesystem_walk_init(&state, g_walk_work_mem, null_root);
 	int null_root_ok = fun_error_is_error(r3);
@@ -686,6 +727,7 @@ static void test_path_too_long(void)
 	path.components = components;
 	path.count = comp_count;
 	path.is_absolute = true;
+	path.capacity = MAX_PATH_COMPONENTS;
 
 	ErrorResult result = fun_filesystem_create_directory(path);
 
@@ -770,6 +812,7 @@ int main(void)
 
 	// Error handling
 	test_fun_filesystem_null_parameters();
+	test_fun_filesystem_inconsistent_path();
 
 	// Walk tests
 	test_fun_filesystem_walk_all();

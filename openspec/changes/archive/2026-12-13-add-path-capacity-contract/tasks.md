@@ -1,0 +1,45 @@
+# Tasks
+
+## 1. API contract (`path.h`, `path.c`)
+
+- [x] 1.1 Add `size_t capacity` to `Path` (after `is_absolute`); document the capacity contract, zero-capacity destination, input-vs-destination rules, all-or-nothing failure, and that a successful empty result may have `components == NULL` yet `fun_path_is_valid` returns false, in `include/fundamental/filesystem/path.h` and `include/fundamental/filesystem/filesystem.h`; rewrite the stale `FUN_PATH_MAX_COMPONENTS` comment ("maximum fun_path_from_cstr/join will write") and make every header example set `.capacity`. Verify with a compile of `tests/path_type`.
+- [x] 1.2 Make `fun_path_from_string`, `fun_path_join`, `fun_path_normalize`, `fun_path_get_parent` and `fun_path_get_filename` validate inputs first (non-empty input `components == NULL` → `NULL_POINTER`, then `count > capacity` → `PATH_INVALID`), reject a destination with `components == NULL, capacity > 0` (`NULL_POINTER`) or `capacity == 0` for a non-empty result (`BUFFER_TOO_SMALL`), measure before writing, remove all hidden `FUN_PATH_MAX_COMPONENTS` write caps and the private 256-entry normalize temporary, and support array *and* struct aliasing in normalize; verify `tests/path_type` on Windows and Linux.
+- [x] 1.3 Reject `count > capacity` in `fun_path_to_string` (`ERROR_CODE_PATH_INVALID`) without dereferencing components, keep rendering the empty `components == NULL` shape as `.`, and fix the empty-path branch that writes two bytes when `buffer_size == 1` (return `BUFFER_TOO_SMALL`); verify new tests in `tests/path_type`.
+- [x] 1.4 Make `fun_path_is_valid` return `false` when `count > capacity` or `components == NULL` (including the empty shape), and make `fun_path_get_component` return NULL when `components == NULL` or `count > capacity` before touching the array; verify tests in `tests/path_type`.
+- [x] 1.5 Rewrite header-inline `fun_path_from_cstr` to reject `buf_size == 0`, measure the string before copying, and return `ERROR_CODE_BUFFER_TOO_SMALL` with no bytes written when the path does not fit; on a component-capacity failure after a successful copy, return `BUFFER_TOO_SMALL` with the destination untouched and the scratch buffer allowed to hold the copy. Verify the new `from_cstr` no-write tests in `tests/path_type`.
+- [x] 1.6 Add the `count > capacity` / non-empty `components == NULL` check before any platform call in `src/filesystem/directory.c` (create/remove/list) and `src/filesystem/file_create.c`, returning `ERROR_CODE_PATH_INVALID` / `ERROR_CODE_NULL_POINTER`, while keeping the existing unconditional `components == NULL` rejection in those files so an empty NULL Path is still rejected; `file_exists.c` and `file_size.c` inherit the check through `fun_path_to_string`. Verify `tests/filesystem` and `tests/file_exists` cover the error path.
+
+## 2. In-repo callers and producers declare capacity
+
+- [x] 2.1 Set `.capacity` to `FUN_PATH_MAX_COMPONENTS` in `make_path()` in `src/archive/extract.c` (the helper that fills three of the arrays) and at the `parent` Path construction (`ensure_parent_directory`), and add `_Static_assert` checks matching each component array to `FUN_PATH_MAX_COMPONENTS`; verify `tests/archive` builds and passes on both platforms.
+- [x] 2.2 Set `.capacity` in `src/config/config.c` (`exe_dir`, INI component, joined output) with assertions matching the arrays and update its stale `fun_path_from_cstr` comment; verify `tests/config` passes on both platforms.
+- [x] 2.3 Set `.capacity` in `src/tls/tls_roots.c`; its `fun_path_from_cstr` result is already fully checked, so only the field is missing. Verify `tests/tls` builds and passes.
+- [x] 2.4 Set `.capacity` in `demos/batch-renamer/demo.c`, `demos/gzip-decompress/demo.c`, `demos/pem-inspect/demo.c` and `demos/untar/demo.c`; verify those demos build.
+- [x] 2.5 Set `.capacity` from each destination array's element count and check results in the existing tests that construct Paths directly: `tests/filesystem/test_filesystem.c`, `tests/archive/test_archive.c`, `tests/file_exists/test_file_exists.c`, `tests/path_type/test_path_operations.c`, `tests/path_type/test_path_conversion.c`, `tests/path_type/test_path_component_access.c`; where a test deliberately passes `components = NULL` as a destination and expects an error, give it `capacity > 0` so it keeps testing `NULL_POINTER`. Verify all pass on both platforms.
+- [x] 2.6 In `src/filesystem/walk.c`, set `entry.path.capacity = FUN_WALK_MAX_COMPONENTS` (static-assert the frame component array size) and validate the `walk_init` root Path with `count <= capacity` while keeping the existing `NULL_POINTER` check for a NULL or empty root; verify a walk test asserts `entry.path.capacity == FUN_WALK_MAX_COMPONENTS` and dereferences `entry.path` with `fun_path_to_string`.
+- [x] 2.7 Replace the old `tests/path_type` capacity assertions that encode truncation (`from_cstr` leaving `count == FUN_PATH_MAX_COMPONENTS`, join "caps at" 256) with the new all-or-nothing expectations; verify the rewritten tests fail against the old implementation and pass against the new one (reason through or stash the old code).
+
+## 3. Capacity regression tests
+
+- [x] 3.1 Add `tests/path_type` cases where the destination array is `capacity + 1` with a canary in the last slot: a too-deep `from_string` and `join` return `BUFFER_TOO_SMALL`, the canary is intact, and the destination Path (array, `count`, `is_absolute`) is untouched; an exact-fit result succeeds. Verify Windows and Linux runs.
+- [x] 3.2 Add failure cases for `normalize`, `get_parent` and `get_filename` that exceed capacity, plus an exact-fit `get_filename`; also cover array aliasing and `fun_path_normalize(p, &p)` struct aliasing with `..`. Verify no early component is lost.
+- [x] 3.3 Add `from_cstr` cases for `buf_size == 0`, a path that exactly fits, and a path one byte too large; verify the last writes zero bytes to the scratch buffer and returns `BUFFER_TOO_SMALL`; also cover a path whose components exceed the destination capacity and verify the destination is untouched while the scratch buffer may hold the copy.
+- [x] 3.4 Add `count > capacity` cases for `fun_path_to_string`, `fun_path_is_valid`, `fun_path_get_component`, `fun_path_component_count`, producer inputs, and a directory create call; verify `ERROR_CODE_PATH_INVALID` / `false` / NULL / 0 with no component dereference, and that a non-empty *input* `components == NULL` Path returns `ERROR_CODE_NULL_POINTER` (precedence over `PATH_INVALID`).
+- [x] 3.5 Add zero-capacity cases: every producer with a `capacity == 0` destination (both `components == NULL` and a non-NULL pointer) and a non-empty result returns `BUFFER_TOO_SMALL`; a destination with `components == NULL, capacity > 0` returns `NULL_POINTER`; a zero-capacity destination with an empty result succeeds; a destination with valid storage whose stale `count` exceeds `capacity` still succeeds when the result fits; `fun_path_is_valid` returns false for any `components == NULL` Path, while `fun_path_to_string` still renders that empty shape as `.`. Verify Windows and Linux.
+
+## 4. Consumer (`fundamental-cli`)
+
+- [x] 4.1 Update every `Path` construction in `fundamental-cli` (`arch/build/*/executor.c`, `src/build/{generator,detector}.c`, `src/commands/{cmd_init,cmd_test_add}.c`, `src/test/{runner,discovery,scaffolder}.c`, `src/fun/vendor.c`, and tests): size arrays that accept arbitrary depth from `FUN_PATH_MAX_COMPONENTS` (+1 for join outputs), set `.capacity`, and branch on every `fun_path_*` error so a failed conversion can never fall through to `fun_path_to_string` returning `"."`. Verify `fun build` of fundamental-cli succeeds on Windows.
+- [x] 4.2 Re-vendor `fundamental` into `fundamental-cli/vendor/fundamental`, remove stale files, run `smoke-test-windows-amd64.bat`, and record the result. (Result: 19 passed, 0 failed.)
+- [x] 4.3 Run `smoke-test-linux-amd64.sh` in WSL fedora and record the result. (Result: blocked by a pre-existing consumer link failure: the vendored `arch/file/linux-amd64/page_size.h` calls `sysconf` because `fundamental-cli/build-linux-amd64.sh` uses `-nostdlib` without `-ffreestanding`; the same failure exists in the `HEAD` vendored copy, so it is not introduced by this change.)
+
+## 5. Integration verification
+
+- [x] 5.1 Run the full Windows test suite (`run-tests-windows-amd64.bat`) and record pass/fail per component.
+- [x] 5.2 Run the full Linux test suite in WSL fedora (`./run-tests-linux-amd64.sh`) and record pass/fail per component.
+- [x] 5.3 Run `code-format.bat` (or `clang-format --dry-run`) and `openspec validate "add-path-capacity-contract"`; both clean.
+
+## Workflow follow-up
+
+- Archive `add-path-capacity-contract` with `openspec archive -y` after the review/QA/security gates pass.
+- Commit and push the archived change in `fundamental`, then commit and push the consumer updates in `fundamental-cli`.
