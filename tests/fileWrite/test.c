@@ -546,6 +546,187 @@ void test_fun_write_memory_to_file_readonly_file()
 	print_test_result("fun_write_memory_to_file_readonly_file");
 }
 
+// --- Ring-based write tests (Windows only) ---
+
+static int g_ring_failures = 0;
+
+static void ring_write_expect(int condition, const char *name)
+{
+	if (condition) {
+		printf("%s %s\n", GREEN_CHECK, name);
+		return;
+	}
+	printf("FAIL: %s\n", name);
+	g_ring_failures++;
+}
+
+static bool file_has_content(const char *path, const void *expected,
+							 size_t size)
+{
+	char *file_content;
+	size_t file_size;
+	if (!read_file_content(path, &file_content, &file_size))
+		return false;
+	bool ok = file_size == size &&
+			  memoryCompare(file_content, expected, size) == 0;
+	free(file_content);
+	return ok;
+}
+
+static AsyncResult ring_write(const char *path, void *input, uint64_t bytes,
+							  uint64_t offset)
+{
+	Write params = { .file_path = path,
+					 .input = input,
+					 .bytes_to_write = bytes,
+					 .offset = offset,
+					 .mode = FILE_MODE_RING_BASED };
+	AsyncResult result = fun_write_memory_to_file(params);
+	fun_async_await(&result, 5000);
+	if (result.error.code == ERROR_CODE_ASYNC_TIMEOUT) {
+		/* The ring may still reference the buffer; do not free it. */
+		printf("FAIL: ring write timed out (buffer left allocated)\n");
+		exit(1);
+	}
+	return result;
+}
+
+/*
+ * Probe the ring strategy once: 1 = available, 0 = IoRing unavailable on this
+ * Windows build, -1 = the probe fixture itself failed.
+ */
+static int ring_write_probe(void)
+{
+	MemoryResult mem_res = fun_memory_allocate(1);
+	if (fun_error_is_error(mem_res.error))
+		return -1;
+	((char *)mem_res.value)[0] = 'r';
+
+	delete_test_file(TEST_FILE_PATH);
+	AsyncResult result = ring_write(TEST_FILE_PATH, mem_res.value, 1, 0);
+	fun_memory_free(&mem_res.value);
+	delete_test_file(TEST_FILE_PATH);
+
+	if (result.error.message != NULL &&
+		strcmp(result.error.message, "CreateIoRing failed") == 0)
+		return 0;
+	return result.status == ASYNC_COMPLETED ? 1 : -1;
+}
+
+static void test_fun_write_memory_to_file_ring_exact()
+{
+	const char *content = "Ring write data.";
+	size_t content_size = strlen(content);
+	delete_test_file(TEST_FILE_PATH);
+
+	MemoryResult mem_res = fun_memory_allocate(content_size);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory input_buffer = mem_res.value;
+	memcpy(input_buffer, content, content_size);
+
+	AsyncResult result =
+		ring_write(TEST_FILE_PATH, input_buffer, content_size, 0);
+	ring_write_expect(
+		result.status == ASYNC_COMPLETED && fun_error_is_ok(result.error) &&
+			file_has_content(TEST_FILE_PATH, content, content_size),
+		"fun_write_memory_to_file_ring_exact");
+
+	fun_memory_free(&input_buffer);
+	delete_test_file(TEST_FILE_PATH);
+}
+
+static void test_fun_write_memory_to_file_ring_offset()
+{
+	const char *initial_content = "0123456789ABCDEF";
+	const char *new_content = "WRITE";
+	size_t initial_size = strlen(initial_content);
+	size_t new_size = strlen(new_content);
+	const char *expected = "01234WRITEABCDEF";
+	size_t expected_size = strlen(expected);
+	uint64_t offset = 5;
+
+	assert(create_test_file(TEST_FILE_PATH, initial_content, initial_size));
+
+	MemoryResult mem_res = fun_memory_allocate(new_size);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory input_buffer = mem_res.value;
+	memcpy(input_buffer, new_content, new_size);
+
+	AsyncResult result =
+		ring_write(TEST_FILE_PATH, input_buffer, new_size, offset);
+	ring_write_expect(
+		result.status == ASYNC_COMPLETED && fun_error_is_ok(result.error) &&
+			file_has_content(TEST_FILE_PATH, expected, expected_size),
+		"fun_write_memory_to_file_ring_offset");
+
+	fun_memory_free(&input_buffer);
+	delete_test_file(TEST_FILE_PATH);
+}
+
+static void test_fun_write_memory_to_file_ring_missing_dir()
+{
+	const char *path = ".\\no_such_ring_dir\\file.tmp";
+	const char *content = "data";
+	size_t content_size = strlen(content);
+
+	MemoryResult mem_res = fun_memory_allocate(content_size);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory input_buffer = mem_res.value;
+	memcpy(input_buffer, content, content_size);
+
+	AsyncResult result = ring_write(path, input_buffer, content_size, 0);
+	ring_write_expect(result.status == ASYNC_ERROR &&
+						  result.error.code == ERROR_CODE_FILE_NOT_FOUND,
+					  "fun_write_memory_to_file_ring_missing_dir");
+
+	fun_memory_free(&input_buffer);
+}
+
+/*
+ * A completed poll must already have written the bytes. This cannot force the
+ * empty-queue race, but it fails if the race is hit and never false-fails.
+ */
+static void test_fun_write_memory_to_file_ring_poll_once()
+{
+	const char *content = "poll-once-write";
+	size_t content_size = strlen(content);
+	delete_test_file(TEST_FILE_PATH);
+
+	MemoryResult mem_res = fun_memory_allocate(content_size);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory input_buffer = mem_res.value;
+	memcpy(input_buffer, content, content_size);
+
+	Write params = { .file_path = TEST_FILE_PATH,
+					 .input = input_buffer,
+					 .bytes_to_write = content_size,
+					 .offset = 0,
+					 .mode = FILE_MODE_RING_BASED };
+	AsyncResult result = fun_write_memory_to_file(params);
+
+	int expect = 0;
+	if (result.poll == NULL) {
+		expect = 0;
+	} else {
+		AsyncStatus first = result.poll(&result);
+		if (first == ASYNC_COMPLETED) {
+			expect = fun_error_is_ok(result.error) &&
+					 file_has_content(TEST_FILE_PATH, content, content_size);
+		} else if (first == ASYNC_ERROR) {
+			expect = 0;
+		} else {
+			fun_async_await(&result, 5000);
+			expect = result.status == ASYNC_COMPLETED &&
+					 fun_error_is_ok(result.error) &&
+					 file_has_content(TEST_FILE_PATH, content, content_size);
+		}
+	}
+	ring_write_expect(expect, "fun_write_memory_to_file_ring_poll_once");
+
+	fun_memory_free(&input_buffer);
+	delete_test_file(TEST_FILE_PATH);
+}
+
 // --- Main Test Runner ---
 
 int main()
@@ -566,6 +747,23 @@ int main()
 	test_fun_write_memory_to_file_null_file_path();
 	test_fun_write_memory_to_file_invalid_path();
 	test_fun_write_memory_to_file_readonly_file();
+
+	int ring = ring_write_probe();
+	if (ring > 0) {
+		test_fun_write_memory_to_file_ring_exact();
+		test_fun_write_memory_to_file_ring_offset();
+		test_fun_write_memory_to_file_ring_missing_dir();
+		test_fun_write_memory_to_file_ring_poll_once();
+	} else if (ring == 0) {
+		printf("skipped ring tests (IoRing unavailable)\n");
+	} else {
+		ring_write_expect(0, "fun_write_ring_probe_fixture");
+	}
+
+	if (g_ring_failures != 0) {
+		printf("%d ring test(s) failed\n", g_ring_failures);
+		return 1;
+	}
 
 	printf("All file write tests passed!\n");
 	return 0;

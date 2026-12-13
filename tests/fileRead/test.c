@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <unistd.h> // For unlink
 #include <fcntl.h> // For open, O_WRONLY, O_CREAT, O_TRUNC
 #include <sys/stat.h> // For S_IRUSR, S_IWUSR
@@ -416,6 +417,283 @@ void test_fun_read_file_in_memory_null_file_path()
 	print_test_result("fun_read_file_in_memory_null_file_path");
 }
 
+// --- Ring-based read tests (Windows only) ---
+//
+// These follow tests/fileRead/test_linux.c's harness rather than the assert()
+// style above: each case returns nothing, reports GREEN_CHECK or FAIL, and
+// main() counts the failures so the suite exits non-zero.
+
+static int g_ring_failures = 0;
+
+static AsyncResult ring_read(const char *path, void *buffer, uint64_t bytes,
+							 uint64_t offset)
+{
+	Read params = { .file_path = path,
+					.output = buffer,
+					.bytes_to_read = bytes,
+					.offset = offset,
+					.mode = FILE_MODE_RING_BASED };
+	AsyncResult result = fun_read_file_in_memory(params);
+	fun_async_await(&result, 5000);
+	if (result.error.code == ERROR_CODE_ASYNC_TIMEOUT) {
+		/*
+		 * The poll ignores the cancellation marker, so the ring may still
+		 * write into the buffer. Do not free it: end the suite.
+		 */
+		printf("FAIL: ring read timed out (buffer left allocated)\n");
+		exit(1);
+	}
+	return result;
+}
+
+static void ring_expect(int condition, const char *name)
+{
+	if (condition) {
+		printf("%s %s\n", GREEN_CHECK, name);
+		return;
+	}
+	printf("FAIL: %s\n", name);
+	g_ring_failures++;
+}
+
+/*
+ * Probe the ring strategy once: 1 = available, 0 = IoRing unavailable on this
+ * Windows build, -1 = the probe fixture itself failed. An unavailable IoRing
+ * reports the "CreateIoRing failed" setup error; the ring cases then skip
+ * instead of failing.
+ */
+static int ring_probe(void)
+{
+	const char *content = "ring";
+	size_t len = strlen(content);
+	if (!create_test_file(TEST_FILE_PATH, content, len))
+		return -1;
+
+	MemoryResult mem_res = fun_memory_allocate(len);
+	if (fun_error_is_error(mem_res.error)) {
+		delete_test_file(TEST_FILE_PATH);
+		return -1;
+	}
+
+	AsyncResult result = ring_read(TEST_FILE_PATH, mem_res.value, len, 0);
+	bool unavailable = result.error.message != NULL &&
+					   strcmp(result.error.message, "CreateIoRing failed") == 0;
+	bool completed = result.status == ASYNC_COMPLETED;
+	fun_memory_free(&mem_res.value);
+	delete_test_file(TEST_FILE_PATH);
+	if (unavailable)
+		return 0;
+	return completed ? 1 : -1;
+}
+
+static void test_fun_read_file_ring_exact()
+{
+	const char *content = "Ring exact read.";
+	size_t content_size = strlen(content);
+	assert(create_test_file(TEST_FILE_PATH, content, content_size));
+
+	MemoryResult mem_res = fun_memory_allocate(content_size);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory buffer = mem_res.value;
+
+	AsyncResult result = ring_read(TEST_FILE_PATH, buffer, content_size, 0);
+	ring_expect(result.status == ASYNC_COMPLETED &&
+					fun_error_is_ok(result.error) &&
+					memcmp(buffer, content, content_size) == 0,
+				"fun_read_file_ring_exact");
+
+	fun_memory_free(&buffer);
+	delete_test_file(TEST_FILE_PATH);
+}
+
+static void test_fun_read_file_ring_offset_inside()
+{
+	const char *content = "0123456789";
+	size_t content_size = strlen(content);
+	assert(create_test_file(TEST_FILE_PATH, content, content_size));
+
+	size_t offset = 3;
+	size_t bytes_to_read = 4;
+	MemoryResult mem_res = fun_memory_allocate(bytes_to_read);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory buffer = mem_res.value;
+
+	AsyncResult result =
+		ring_read(TEST_FILE_PATH, buffer, bytes_to_read, offset);
+	ring_expect(result.status == ASYNC_COMPLETED &&
+					fun_error_is_ok(result.error) &&
+					memcmp(buffer, content + offset, bytes_to_read) == 0,
+				"fun_read_file_ring_offset_inside");
+
+	fun_memory_free(&buffer);
+	delete_test_file(TEST_FILE_PATH);
+}
+
+/*
+ * A completed poll must already have delivered the bytes. The first poll can
+ * land before the I/O finishes, and the old code then consumed an empty queue
+ * record and reported success with an untouched buffer. This cannot force that
+ * race, but it fails if the race is hit and never false-fails.
+ */
+static void test_fun_read_file_ring_poll_once()
+{
+	const char *content = "poll once";
+	size_t content_size = strlen(content);
+	assert(create_test_file(TEST_FILE_PATH, content, content_size));
+
+	MemoryResult mem_res = fun_memory_allocate(content_size);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory buffer = mem_res.value;
+	memset(buffer, 0xAA, content_size);
+
+	Read params = { .file_path = TEST_FILE_PATH,
+					.output = buffer,
+					.bytes_to_read = content_size,
+					.offset = 0,
+					.mode = FILE_MODE_RING_BASED };
+	AsyncResult result = fun_read_file_in_memory(params);
+	AsyncStatus first;
+	if (result.poll == NULL || result.status != ASYNC_PENDING) {
+		first = result.status;
+	} else {
+		first = result.poll(&result);
+	}
+
+	bool expect;
+	if (first == ASYNC_COMPLETED) {
+		expect = fun_error_is_ok(result.error) &&
+				 memcmp(buffer, content, content_size) == 0;
+	} else if (first == ASYNC_ERROR) {
+		expect = false;
+	} else {
+		fun_async_await(&result, 5000);
+		expect = result.status == ASYNC_COMPLETED &&
+				 fun_error_is_ok(result.error) &&
+				 memcmp(buffer, content, content_size) == 0;
+	}
+	ring_expect(expect, "fun_read_file_ring_poll_once");
+
+	fun_memory_free(&buffer);
+	delete_test_file(TEST_FILE_PATH);
+}
+
+static void test_fun_read_file_ring_short_read()
+{
+	const char *content = "ABCD";
+	size_t content_size = strlen(content);
+	assert(create_test_file(TEST_FILE_PATH, content, content_size));
+
+	size_t bytes_to_read = 16;
+	MemoryResult mem_res = fun_memory_allocate(bytes_to_read);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory buffer = mem_res.value;
+
+	AsyncResult result = ring_read(TEST_FILE_PATH, buffer, bytes_to_read, 0);
+	ring_expect(result.status == ASYNC_ERROR &&
+					result.error.code == ERROR_CODE_FILE_EOF,
+				"fun_read_file_ring_short_read");
+
+	fun_memory_free(&buffer);
+	delete_test_file(TEST_FILE_PATH);
+}
+
+static void test_fun_read_file_ring_offset_past_eof()
+{
+	const char *content = "tiny";
+	size_t content_size = strlen(content);
+	assert(create_test_file(TEST_FILE_PATH, content, content_size));
+
+	size_t bytes_to_read = 4;
+	MemoryResult mem_res = fun_memory_allocate(bytes_to_read);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory buffer = mem_res.value;
+
+	AsyncResult result =
+		ring_read(TEST_FILE_PATH, buffer, bytes_to_read, content_size + 6);
+	ring_expect(result.status == ASYNC_ERROR &&
+					result.error.code == ERROR_CODE_FILE_EOF,
+				"fun_read_file_ring_offset_past_eof");
+
+	fun_memory_free(&buffer);
+	delete_test_file(TEST_FILE_PATH);
+}
+
+static void test_fun_read_file_ring_offset_at_eof()
+{
+	const char *content = "tiny";
+	size_t content_size = strlen(content);
+	assert(create_test_file(TEST_FILE_PATH, content, content_size));
+
+	size_t bytes_to_read = 4;
+	MemoryResult mem_res = fun_memory_allocate(bytes_to_read);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory buffer = mem_res.value;
+
+	AsyncResult result =
+		ring_read(TEST_FILE_PATH, buffer, bytes_to_read, content_size);
+	ring_expect(result.status == ASYNC_ERROR &&
+					result.error.code == ERROR_CODE_FILE_EOF,
+				"fun_read_file_ring_offset_at_eof");
+
+	fun_memory_free(&buffer);
+	delete_test_file(TEST_FILE_PATH);
+}
+
+static void test_fun_read_file_ring_empty_file()
+{
+	assert(create_test_file(TEST_FILE_PATH, "", 0));
+
+	size_t bytes_to_read = 8;
+	MemoryResult mem_res = fun_memory_allocate(bytes_to_read);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory buffer = mem_res.value;
+
+	AsyncResult result = ring_read(TEST_FILE_PATH, buffer, bytes_to_read, 0);
+	ring_expect(result.status == ASYNC_ERROR &&
+					result.error.code == ERROR_CODE_FILE_EOF,
+				"fun_read_file_ring_empty_file");
+
+	fun_memory_free(&buffer);
+	delete_test_file(TEST_FILE_PATH);
+}
+
+static void test_fun_read_file_ring_zero_bytes()
+{
+	const char *content = "Read zero bytes from this.";
+	size_t content_size = strlen(content);
+	assert(create_test_file(TEST_FILE_PATH, content, content_size));
+
+	MemoryResult mem_res = fun_memory_allocate(1);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory buffer = mem_res.value;
+	((char *)buffer)[0] = 'X';
+
+	AsyncResult result = ring_read(TEST_FILE_PATH, buffer, 0, 5);
+	ring_expect(result.status == ASYNC_COMPLETED &&
+					fun_error_is_ok(result.error) && ((char *)buffer)[0] == 'X',
+				"fun_read_file_ring_zero_bytes");
+
+	fun_memory_free(&buffer);
+	delete_test_file(TEST_FILE_PATH);
+}
+
+static void test_fun_read_file_ring_missing_file()
+{
+	delete_test_file(TEST_FILE_PATH);
+
+	size_t bytes_to_read = 4;
+	MemoryResult mem_res = fun_memory_allocate(bytes_to_read);
+	assert(mem_res.error.code == 0 && mem_res.value != NULL);
+	Memory buffer = mem_res.value;
+
+	AsyncResult result = ring_read(TEST_FILE_PATH, buffer, bytes_to_read, 0);
+	ring_expect(result.status == ASYNC_ERROR &&
+					result.error.code == ERROR_CODE_FILE_NOT_FOUND,
+				"fun_read_file_ring_missing_file");
+
+	fun_memory_free(&buffer);
+}
+
 // --- Main Test Runner ---
 
 int main()
@@ -436,8 +714,27 @@ int main()
 	test_fun_read_file_in_memory_null_output_buffer();
 	test_fun_read_file_in_memory_null_file_path();
 
-	// Add tests for different FileMode values if their behavior differs significantly
-	// e.g., test_fun_read_file_in_memory_mmap_success();
+	int ring = ring_probe();
+	if (ring > 0) {
+		test_fun_read_file_ring_exact();
+		test_fun_read_file_ring_offset_inside();
+		test_fun_read_file_ring_poll_once();
+		test_fun_read_file_ring_short_read();
+		test_fun_read_file_ring_offset_past_eof();
+		test_fun_read_file_ring_offset_at_eof();
+		test_fun_read_file_ring_empty_file();
+		test_fun_read_file_ring_zero_bytes();
+		test_fun_read_file_ring_missing_file();
+	} else if (ring == 0) {
+		printf("skipped ring tests (IoRing unavailable)\n");
+	} else {
+		ring_expect(0, "fun_read_file_ring_probe_fixture");
+	}
+
+	if (g_ring_failures != 0) {
+		printf("%d ring test(s) failed\n", g_ring_failures);
+		return 1;
+	}
 
 	printf("All file read tests passed!\n");
 	return 0;
