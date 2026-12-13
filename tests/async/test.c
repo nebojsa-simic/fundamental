@@ -551,6 +551,88 @@ static void test_fun_async_await_all_mixed(void)
 }
 
 /* -------------------------------------------------------------------------
+ * Unit tests for fun_async_await_result
+ */
+
+static void test_fun_async_await_result_success(void)
+{
+	int counter = 0;
+	AsyncResult result = { .poll = test_poll_success,
+						   .state = &counter,
+						   .status = ASYNC_PENDING,
+						   .error = ERROR_RESULT_NO_ERROR };
+
+	ErrorResult e = fun_async_await_result(result, -1);
+	/* The poll ran on the by-value copy, so its state advanced. */
+	if (fun_error_is_error(e) || counter < 3) {
+		fail_line("test_fun_async_await_result_success");
+		return;
+	}
+	print_test_result("test_fun_async_await_result_success");
+}
+
+static void test_fun_async_await_result_error(void)
+{
+	AsyncResult result = { .poll = test_poll_error_immediate,
+						   .state = NULL,
+						   .status = ASYNC_PENDING,
+						   .error = ERROR_RESULT_FILE_EOF };
+
+	ErrorResult e = fun_async_await_result(result, -1);
+	if (e.code != ERROR_CODE_FILE_EOF) {
+		fail_line("test_fun_async_await_result_error");
+		return;
+	}
+	print_test_result("test_fun_async_await_result_error");
+}
+
+static void test_fun_async_await_result_validation_error(void)
+{
+	/* The shape most constructors return for a rejected argument: no poll. */
+	AsyncResult result = { .poll = NULL,
+						   .state = NULL,
+						   .status = ASYNC_ERROR,
+						   .error = ERROR_RESULT_NULL_POINTER };
+
+	ErrorResult e = fun_async_await_result(result, -1);
+	if (e.code != ERROR_CODE_NULL_POINTER) {
+		fail_line("test_fun_async_await_result_validation_error");
+		return;
+	}
+	print_test_result("test_fun_async_await_result_validation_error");
+}
+
+static void test_fun_async_await_result_already_completed(void)
+{
+	AsyncResult result = { .poll = NULL,
+						   .state = NULL,
+						   .status = ASYNC_COMPLETED,
+						   .error = ERROR_RESULT_NO_ERROR };
+
+	ErrorResult e = fun_async_await_result(result, -1);
+	if (fun_error_is_error(e)) {
+		fail_line("test_fun_async_await_result_already_completed");
+		return;
+	}
+	print_test_result("test_fun_async_await_result_already_completed");
+}
+
+static void test_fun_async_await_result_timeout(void)
+{
+	AsyncResult result = { .poll = test_poll_always_pending,
+						   .state = NULL,
+						   .status = ASYNC_PENDING,
+						   .error = ERROR_RESULT_NO_ERROR };
+
+	ErrorResult e = fun_async_await_result(result, 0);
+	if (e.code != ERROR_CODE_ASYNC_TIMEOUT) {
+		fail_line("test_fun_async_await_result_timeout");
+		return;
+	}
+	print_test_result("test_fun_async_await_result_timeout");
+}
+
+/* -------------------------------------------------------------------------
  * Main
  */
 int main(void)
@@ -573,6 +655,11 @@ int main(void)
 	test_fun_async_await_all_cancels();
 	test_fun_async_await_all_success();
 	test_fun_async_await_all_mixed();
+	test_fun_async_await_result_success();
+	test_fun_async_await_result_error();
+	test_fun_async_await_result_validation_error();
+	test_fun_async_await_result_already_completed();
+	test_fun_async_await_result_timeout();
 
 	fun_console_write_line("");
 	if (g_fails == 0) {
