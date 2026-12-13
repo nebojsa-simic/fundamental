@@ -4,6 +4,7 @@ gcc --std=c17 -Os -nostdlib -ffreestanding ^
     -I ../../../include inspect_gguf.c ^
     ../../../arch/startup/windows-amd64/windows.c ^
     ../../../arch/file/windows-amd64/fileRead.c ^
+    ../../../arch/file/windows-amd64/fileHandle.c ^
     ../../../arch/file/windows-amd64/fileReadMmap.c ^
     ../../../arch/file/windows-amd64/fileReadRing.c ^
     ../../../src/async/async.c ^

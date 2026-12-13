@@ -12,6 +12,7 @@ gcc --std=c17 -Os -nostdlib -ffreestanding -I ../../include demo.c \
     ../../arch/stream/linux-amd64/streamRead.c \
     ../../arch/stream/linux-amd64/streamWrite.c \
     ../../arch/file/linux-amd64/fileRead.c \
+    ../../arch/file/linux-amd64/fileHandle.c \
     ../../arch/file/linux-amd64/fileReadMmap.c \
     ../../arch/file/linux-amd64/fileReadRing.c \
     ../../src/string/stringOperations.c \

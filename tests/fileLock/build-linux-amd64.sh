@@ -8,6 +8,7 @@ gcc \
     ../../src/async/async.c \
     ../../arch/async/linux-amd64/async.c \
     ../../arch/file/linux-amd64/fileRead.c \
+    ../../arch/file/linux-amd64/fileHandle.c \
     ../../arch/file/linux-amd64/fileReadMmap.c \
     ../../arch/file/linux-amd64/fileReadRing.c \
     ../../src/string/stringOperations.c \

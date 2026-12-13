@@ -40,6 +40,7 @@ gcc --std=c17 -Os -fno-math-errno -nostdlib -ffreestanding ^
     ../../arch/stream/windows-amd64/streamRead.c ^
     ../../arch/stream/windows-amd64/streamWrite.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
+    ../../arch/file/windows-amd64/fileHandle.c ^
     ../../arch/file/windows-amd64/fileReadMmap.c ^
     ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../src/async/async.c ^

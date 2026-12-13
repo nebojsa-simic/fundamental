@@ -12,6 +12,7 @@ set SOURCES=^
     %PROJECT_ROOT%\arch\startup\windows-amd64\windows.c ^
     %PROJECT_ROOT%\src\json\tokenizer.c ^
     %PROJECT_ROOT%\arch\file\windows-amd64\fileRead.c ^
+    %PROJECT_ROOT%/arch/file/windows-amd64/fileHandle.c ^
     %PROJECT_ROOT%\arch\file\windows-amd64\fileReadMmap.c ^
     %PROJECT_ROOT%\arch\file\windows-amd64\fileReadRing.c ^
     %PROJECT_ROOT%\src\stream\streamFile.c ^

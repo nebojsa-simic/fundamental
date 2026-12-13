@@ -281,7 +281,14 @@ static bool test_fun_read_file_offset_past_end(void)
 	return success;
 }
 
-/* The IoRing strategy must report the same short-read error as mmap. */
+/*
+ * The IoRing strategy must report the same short-read error as mmap.
+ *
+ * Since the handle API clamps a read to the file's size, the wrapper turns a
+ * request past the end into FILE_EOF before anything is submitted; the ring's
+ * own short-completion check remains a safety net for a file that shrank after
+ * the clamp. Either way the public result is FILE_EOF.
+ */
 static bool test_fun_read_file_ring_past_end(void)
 {
 	const char *content = "tiny";

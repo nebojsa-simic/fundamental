@@ -6,6 +6,7 @@ gcc ^
     -I ../../include ^
     test.c ^
     ../../arch/file/windows-amd64/fileAppend.c ^
+    ../../arch/file/windows-amd64/fileHandle.c ^
     ../../arch/file/windows-amd64/fileWrite.c ^
     ../../arch/file/windows-amd64/fileWriteMmap.c ^
     ../../arch/file/windows-amd64/fileWriteRing.c ^

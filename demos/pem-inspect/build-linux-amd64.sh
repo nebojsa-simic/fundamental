@@ -23,6 +23,7 @@ gcc --std=c17 -D_POSIX_C_SOURCE=200809L -Os \
     "$ROOT/arch/filesystem/linux-amd64/path.c" \
     "$ROOT/arch/filesystem/linux-amd64/file_size.c" \
     "$ROOT/arch/file/linux-amd64/fileRead.c" \
+    "$ROOT/arch/file/linux-amd64/fileHandle.c" \
     "$ROOT/arch/file/linux-amd64/fileReadMmap.c" \
     "$ROOT/arch/file/linux-amd64/fileReadRing.c" \
     "$ROOT/src/async/async.c" \

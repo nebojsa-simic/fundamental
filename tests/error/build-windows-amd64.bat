@@ -7,6 +7,7 @@ gcc ^
     test.c ^
     test_map_windows-amd64.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
+    ../../arch/file/windows-amd64/fileHandle.c ^
     ../../arch/file/windows-amd64/fileReadMmap.c ^
     ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../arch/file/windows-amd64/fileWrite.c ^

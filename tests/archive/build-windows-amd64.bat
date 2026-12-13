@@ -13,6 +13,7 @@ gcc ^
     ../../arch/filesystem/windows-amd64/directory.c ^
     ../../arch/filesystem/windows-amd64/file_create.c ^
     ../../arch/file/windows-amd64/fileWrite.c ^
+    ../../arch/file/windows-amd64/fileHandle.c ^
     ../../arch/file/windows-amd64/fileWriteMmap.c ^
     ../../arch/file/windows-amd64/fileWriteRing.c ^
     ../../src/async/async.c ^

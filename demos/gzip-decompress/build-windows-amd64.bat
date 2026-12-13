@@ -15,6 +15,7 @@ gcc ^
     ../../src/compression/gzip.c ^
     ../../src/compression/compression.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
+    ../../arch/file/windows-amd64/fileHandle.c ^
     ../../arch/file/windows-amd64/fileReadMmap.c ^
     ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../arch/file/windows-amd64/fileWrite.c ^

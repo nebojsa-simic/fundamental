@@ -23,6 +23,7 @@ gcc ^
     ../../arch/filesystem/windows-amd64/path.c ^
     ../../arch/filesystem/windows-amd64/file_size.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
+    ../../arch/file/windows-amd64/fileHandle.c ^
     ../../arch/file/windows-amd64/fileReadMmap.c ^
     ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../src/async/async.c ^

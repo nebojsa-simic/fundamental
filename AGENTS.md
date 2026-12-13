@@ -474,6 +474,40 @@ a handle — measured, not assumed (spike recorded in the issue #18 plan).
 Concurrent positioned reads on one handle are therefore safe; only `close` must
 not race an in-flight operation.
 
+### File handles: open policy, EOF and the two flush steps
+
+The handle API (`fun_file_open` / `read_at` / `write_at` / `read_whole` /
+`flush` / `close`) is the base the one-shot functions now sit on. Invariants that
+look accidental but are not:
+
+- **A read open never creates.** Only a write/append open without
+  `FUN_FILE_REQUIRE_EXISTING` may create the target; otherwise a missing file
+  would turn into an empty one and report `FILE_EOF` instead of
+  `FILE_NOT_FOUND`.
+- **`FUN_FILE_FOLLOW_LINKS` also accepts non-regular targets.** The one-shot
+  wrappers pass it to keep their historical behaviour (including a named-pipe
+  read); a flagless open is the strict mode `config` will use.
+- **Windows classifies before it truncates.** `TRUNCATE` is applied with
+  `SetFilePointerEx(0)` + `SetEndOfFile` after the reparse/directory checks;
+  a truncating `CreateFileW` disposition would empty the target before a refused
+  symlink open could be refused.
+- **`got == 0` is EOF, not an error**, for a known-size target; a short read is
+  clamped, not reported as `FILE_EOF`. `read_at` leaves `*got` untouched on
+  error.
+- **Two flush steps on purpose.** The mmap write strategy calls
+  `FlushViewOfFile` before unmapping (view -> file cache); `fun_file_flush`
+  issues `fsync` / `FlushFileBuffers` (cache -> storage) only when the caller
+  asks for `SYNC`/`FULL`. `ASYNC` performs no flush, which is the documented
+  contract.
+- **`fun_file_close` may refuse.** It settles the read/write ring registries
+  first; a cancelled transfer that still references the handle makes it return
+  `FILE_IO_FAILED` and leave the handle open. Retry after a later ring operation
+  of the same kind drains the record.
+- **New translation unit.** `arch/file/<platform>/fileHandle.c` owns the
+  lifecycle, the terminal-poll helper and the Windows ring registries. Every
+  build script that compiles `fileRead.c`, `fileWrite.c` or `fileAppend.c` must
+  list it too.
+
 ### Freestanding Linux runtime invariants
 
 `demos/trace` and `demos/gpt-demo` are built with `-nostdlib -ffreestanding`.

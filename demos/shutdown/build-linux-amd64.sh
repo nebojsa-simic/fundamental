@@ -20,6 +20,7 @@ gcc --std=c17 -Os -nostdlib -ffreestanding -I ../../include demo.c \
     ../../src/config/cliParser.c \
     ../../src/hashmap/hashmap.c \
     ../../arch/file/linux-amd64/fileWrite.c \
+    ../../arch/file/linux-amd64/fileHandle.c \
     ../../arch/file/linux-amd64/fileWriteMmap.c \
     ../../arch/file/linux-amd64/fileWriteRing.c \
     ../../arch/console/linux-amd64/console.c \

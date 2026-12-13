@@ -22,6 +22,7 @@ gcc --std=c17 -Os -nostdlib -ffreestanding ^
     ../../src/string/stringConversion.c ^
     ../../src/string/stringTemplate.c ^
     ../../arch/file/windows-amd64/fileWrite.c ^
+    ../../arch/file/windows-amd64/fileHandle.c ^
     ../../arch/file/windows-amd64/fileWriteMmap.c ^
     ../../arch/file/windows-amd64/fileWriteRing.c ^
     ../../arch/console/windows-amd64/console.c ^

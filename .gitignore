@@ -37,6 +37,9 @@ models/
 models/
 *.o
 
+# fileHandle suite fixtures (normally created in a temp dir)
+tests/fileHandle/fh_*
+
 # OpenCode tooling
 .opencode/package.json
 .opencode/package-lock.json

@@ -822,65 +822,61 @@ static bool matches_pattern(const char *buffer, size_t size, char seed)
 }
 
 /*
- * A read that starts at EOF must report ERROR_CODE_FILE_EOF even when another
- * request's completion is queued ahead of it and the other request is polled
- * first. On the pre-routing code the two results swap: the ordinary read is the
- * one reporting EOF and the EOF read completes. Both requests terminate either
- * way, so this does not depend on a transfer window.
+ * Two requests are in flight on one ring; the first one's record is queued and
+ * left unpolled while the second is polled first. The transfers differ in size
+ * (8 bytes vs 64): if the second request consumes the first one's record it sees
+ * a short completion and reports a false FILE_EOF, so this case fails on the
+ * pre-routing code. Each result must report its own status and its own data.
  */
 static void test_fun_read_file_ring_routes_by_owner(bool adaptive_mode)
 {
-	char content[ROUTE_SIZE];
-	fill_pattern(content, ROUTE_SIZE, 'A');
-	assert(create_test_file(ROUTE_FILE_A, content, ROUTE_SIZE));
-	fill_pattern(content, ROUTE_SIZE, 'B');
-	assert(create_test_file(ROUTE_FILE_B, content, ROUTE_SIZE));
+	const size_t short_size = 8;
+	const size_t long_size = 64;
+	char short_content[8];
+	char long_content[64];
+	fill_pattern(short_content, short_size, 'A');
+	fill_pattern(long_content, long_size, 'B');
+	assert(create_test_file(ROUTE_FILE_A, short_content, short_size));
+	assert(create_test_file(ROUTE_FILE_B, long_content, long_size));
 
 	FileMode mode = adaptive_mode ? FILE_MODE_AUTO : FILE_MODE_RING_BASED;
 	FileAdaptiveState adaptive = { .iops_ema = 1000.0f, .last_op_ns = 1 };
 
-	MemoryResult eof_mem = fun_memory_allocate(ROUTE_SIZE);
-	MemoryResult plain_mem = fun_memory_allocate(ROUTE_SIZE);
-	assert(eof_mem.error.code == 0 && plain_mem.error.code == 0);
-	Memory eof_buffer = eof_mem.value;
-	Memory plain_buffer = plain_mem.value;
-	memset(eof_buffer, 0xEE, ROUTE_SIZE);
-	memset(plain_buffer, 0xEE, ROUTE_SIZE);
+	MemoryResult short_mem = fun_memory_allocate(short_size);
+	MemoryResult long_mem = fun_memory_allocate(long_size);
+	assert(short_mem.error.code == 0 && long_mem.error.code == 0);
+	Memory short_buffer = short_mem.value;
+	Memory long_buffer = long_mem.value;
+	memset(short_buffer, 0xEE, short_size);
+	memset(long_buffer, 0xEE, long_size);
 
-	/* The EOF record is queued and left unpolled. */
-	AsyncResult eof = ring_start(ROUTE_FILE_A, eof_buffer, ROUTE_SIZE,
-								 ROUTE_SIZE, mode,
-								 adaptive_mode ? &adaptive : NULL);
+	/* The short request's record is queued and left unpolled. */
+	AsyncResult short_read = ring_start(ROUTE_FILE_A, short_buffer, short_size,
+										0, mode,
+										adaptive_mode ? &adaptive : NULL);
 	Sleep(100);
-	AsyncResult plain = ring_start(ROUTE_FILE_B, plain_buffer, ROUTE_SIZE, 0,
-								   mode, adaptive_mode ? &adaptive : NULL);
+	AsyncResult long_read = ring_start(ROUTE_FILE_B, long_buffer, long_size, 0,
+									   mode, adaptive_mode ? &adaptive : NULL);
 
-	AsyncStatus plain_status = ring_poll_to_end(&plain, 5000);
-	AsyncStatus eof_status = ring_poll_to_end(&eof, 5000);
+	AsyncStatus long_status = ring_poll_to_end(&long_read, 5000);
+	AsyncStatus short_status = ring_poll_to_end(&short_read, 5000);
 
-	bool eof_untouched = true;
-	for (size_t i = 0; i < ROUTE_SIZE; i++) {
-		if (((char *)eof_buffer)[i] != (char)0xEE) {
-			eof_untouched = false;
-			break;
-		}
-	}
-
-	bool ok = plain_status == ASYNC_COMPLETED && fun_error_is_ok(plain.error) &&
-			  matches_pattern(plain_buffer, ROUTE_SIZE, 'B') &&
-			  eof_status == ASYNC_ERROR &&
-			  eof.error.code == ERROR_CODE_FILE_EOF && eof_untouched;
+	bool ok =
+		long_status == ASYNC_COMPLETED && fun_error_is_ok(long_read.error) &&
+		matches_pattern(long_buffer, long_size, 'B') &&
+		short_status == ASYNC_COMPLETED && fun_error_is_ok(short_read.error) &&
+		matches_pattern(short_buffer, short_size, 'A');
 	ring_expect(ok, adaptive_mode ?
 						"fun_read_file_ring_routes_by_owner_adaptive" :
 						"fun_read_file_ring_routes_by_owner");
 
 	/* Free only buffers whose transfer is over, and do not try to delete a file
 	   whose ring handle may still be open. */
-	if (eof_status != ASYNC_PENDING)
-		fun_memory_free(&eof_buffer);
-	if (plain_status != ASYNC_PENDING)
-		fun_memory_free(&plain_buffer);
-	if (eof_status != ASYNC_PENDING && plain_status != ASYNC_PENDING) {
+	if (short_status != ASYNC_PENDING)
+		fun_memory_free(&short_buffer);
+	if (long_status != ASYNC_PENDING)
+		fun_memory_free(&long_buffer);
+	if (short_status != ASYNC_PENDING && long_status != ASYNC_PENDING) {
 		delete_test_file(ROUTE_FILE_A);
 		delete_test_file(ROUTE_FILE_B);
 	}
@@ -909,7 +905,12 @@ static void test_fun_read_file_ring_cancel_releases_request()
 	bool created = result.poll != NULL;
 	voidResult awaited = created ? fun_async_await(&result, 0) :
 								   (voidResult){ .error = result.error };
-	bool state_cleared = result.state == NULL && result.poll == NULL;
+	/*
+	 * The result must no longer expose the operation state. A terminal poll
+	 * (file_poll_terminal) may remain so the result stays await-safe; what must
+	 * be gone is the operation state it pointed at.
+	 */
+	bool state_cleared = result.state == NULL;
 	bool deletable = !created;
 	bool ok;
 
@@ -1160,12 +1161,23 @@ static void test_fun_read_file_ring_submit_failure(int fault, const char *name)
 	MemoryResult b_mem = fun_memory_allocate(8);
 	assert(a_mem.error.code == 0 && b_mem.error.code == 0);
 
+	DWORD before = current_handle_count();
+
 	g_submit_fault = fault;
 	AsyncResult failed =
 		ring_start(ROUTE_FILE_A, a_mem.value, 8, 0, FILE_MODE_RING_BASED, NULL);
+	/*
+	 * Since the one-shot functions are wrappers over the handle API, the ring
+	 * submit happens while the wrapper's constructor builds the inner
+	 * operation, and the failure is reported when the wrapper is polled. Keep
+	 * the fault armed until the result is terminal; the code and message are
+	 * unchanged.
+	 */
+	if (failed.poll != NULL)
+		fun_async_await(&failed, 5000);
 	g_submit_fault = 0;
 
-	bool api_error = failed.poll == NULL && failed.status == ASYNC_ERROR &&
+	bool api_error = failed.status == ASYNC_ERROR &&
 					 failed.error.message != NULL &&
 					 strcmp(failed.error.message, "SubmitIoRing failed") == 0;
 
@@ -1178,8 +1190,15 @@ static void test_fun_read_file_ring_submit_failure(int fault, const char *name)
 	bool later_ok = later_created && later_status == ASYNC_COMPLETED &&
 					matches_pattern(b_mem.value, 8, 'B');
 
-	/* The failed request's handle is closed, so its file can be deleted. */
-	bool released = DeleteFileA(ROUTE_FILE_A) != 0;
+	/*
+	 * The failed request's file handle must be released once the later read
+	 * drains its record. DeleteFile is not proof any more: handles share delete
+	 * access, so an open handle no longer blocks it. The process handle count is
+	 * the observable that catches the leak.
+	 */
+	DWORD after = current_handle_count();
+	bool released = after <= before;
+	(void)DeleteFileA(ROUTE_FILE_A);
 	ring_expect(api_error && later_ok && released, name);
 
 	fun_memory_free(&a_mem.value);

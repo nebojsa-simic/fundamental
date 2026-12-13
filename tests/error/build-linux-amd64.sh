@@ -5,6 +5,7 @@ gcc \
     test.c \
     test_map_linux-amd64.c \
     ../../arch/file/linux-amd64/fileRead.c \
+    ../../arch/file/linux-amd64/fileHandle.c \
     ../../arch/file/linux-amd64/fileReadMmap.c \
     ../../arch/file/linux-amd64/fileReadRing.c \
     ../../arch/file/linux-amd64/fileWrite.c \

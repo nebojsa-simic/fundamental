@@ -4,6 +4,7 @@ gcc \
     -I ../../include \
     test.c \
     ../../arch/file/linux-amd64/fileAppend.c \
+    ../../arch/file/linux-amd64/fileHandle.c \
     ../../arch/file/linux-amd64/fileWrite.c \
     ../../arch/file/linux-amd64/fileWriteMmap.c \
     ../../arch/file/linux-amd64/fileWriteRing.c \

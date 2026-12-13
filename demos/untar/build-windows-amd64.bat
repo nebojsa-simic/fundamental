@@ -11,6 +11,7 @@ gcc ^
     ../../src/archive/tar.c ^
     ../../src/archive/extract.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
+    ../../arch/file/windows-amd64/fileHandle.c ^
     ../../arch/file/windows-amd64/fileReadMmap.c ^
     ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../arch/file/windows-amd64/fileWrite.c ^
