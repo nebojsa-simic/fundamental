@@ -6,6 +6,10 @@
  *
  * Build:  gcc -o generate-root-certs scripts/generate-root-certs.c
  * Run:    ./generate-root-certs [input.pem] [output.c]
+ *
+ * The emitted C is not clang-format clean (the hex pairs are packed), so run
+ * `clang-format -i -style=file` on the generated file before committing it,
+ * otherwise ./check-format.sh reports it.
  */
 #include <stdio.h>
 #include <stdlib.h>
