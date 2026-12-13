@@ -77,20 +77,18 @@ static void test_error_result_width(void)
 	ErrorResult ok = fun_error_result(ERROR_CODE_NO_ERROR, NULL);
 	error_expect(fun_error_is_ok(ok), "error_result_zero_is_ok");
 
-	error_expect(ERROR_RESULT_FILE_NOT_FOUND.code ==
-					 ERROR_CODE_FILE_NOT_FOUND &&
-				 ERROR_RESULT_FILE_NOT_FOUND.message != NULL &&
-				 ERROR_RESULT_FILE_NOT_REGULAR.code ==
-					 ERROR_CODE_FILE_NOT_REGULAR &&
-				 ERROR_RESULT_FILE_NOT_REGULAR.message != NULL &&
-				 ERROR_RESULT_FILE_EOF.code == ERROR_CODE_FILE_EOF &&
-				 ERROR_RESULT_FILE_EOF.message != NULL &&
-				 ERROR_RESULT_FILE_IO_FAILED.code ==
-					 ERROR_CODE_FILE_IO_FAILED &&
-				 ERROR_RESULT_FILE_IO_FAILED.message != NULL &&
-				 ERROR_RESULT_FILE_NOT_OPEN.code == ERROR_CODE_FILE_NOT_OPEN &&
-				 ERROR_RESULT_FILE_NOT_OPEN.message != NULL,
-				 "file_error_result_statics_match_codes");
+	error_expect(
+		ERROR_RESULT_FILE_NOT_FOUND.code == ERROR_CODE_FILE_NOT_FOUND &&
+			ERROR_RESULT_FILE_NOT_FOUND.message != NULL &&
+			ERROR_RESULT_FILE_NOT_REGULAR.code == ERROR_CODE_FILE_NOT_REGULAR &&
+			ERROR_RESULT_FILE_NOT_REGULAR.message != NULL &&
+			ERROR_RESULT_FILE_EOF.code == ERROR_CODE_FILE_EOF &&
+			ERROR_RESULT_FILE_EOF.message != NULL &&
+			ERROR_RESULT_FILE_IO_FAILED.code == ERROR_CODE_FILE_IO_FAILED &&
+			ERROR_RESULT_FILE_IO_FAILED.message != NULL &&
+			ERROR_RESULT_FILE_NOT_OPEN.code == ERROR_CODE_FILE_NOT_OPEN &&
+			ERROR_RESULT_FILE_NOT_OPEN.message != NULL,
+		"file_error_result_statics_match_codes");
 }
 
 static void test_read_missing_file(void)
@@ -300,16 +298,16 @@ static void test_stream_errors(void)
 		return;
 
 	remove_if_present(MISSING_FILE);
-	AsyncResult missing = fun_stream_create_file_read(MISSING_FILE, buffer, 16,
-													  FILE_MODE_AUTO);
+	AsyncResult missing =
+		fun_stream_create_file_read(MISSING_FILE, buffer, 16, FILE_MODE_AUTO);
 	fun_async_await(&missing, -1);
 	error_expect(missing.error.code == ERROR_CODE_FILE_NOT_FOUND,
 				 "stream_open_missing_is_file_not_found");
 	if (missing.state)
 		fun_stream_destroy((FileStream *)missing.state);
 
-	AsyncResult directory = fun_stream_create_file_read(
-		DIRECTORY_PATH, buffer, 16, FILE_MODE_AUTO);
+	AsyncResult directory =
+		fun_stream_create_file_read(DIRECTORY_PATH, buffer, 16, FILE_MODE_AUTO);
 	fun_async_await(&directory, -1);
 	error_expect(directory.error.code == ERROR_CODE_FILE_NOT_REGULAR,
 				 "stream_open_directory_is_file_not_regular");

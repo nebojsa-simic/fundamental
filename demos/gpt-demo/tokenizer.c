@@ -60,7 +60,7 @@ static int byte_from_codepoint(int cp)
 			return 0x7f;
 		if (n <= 66)
 			return n + 94; /* 0x80..0xa0 */
-		return 0xad;       /* n == 67 */
+		return 0xad; /* n == 67 */
 	}
 	return -1;
 }

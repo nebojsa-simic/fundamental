@@ -162,7 +162,6 @@ static int do_get(uint16_t port, const char *path, char *body, size_t cap,
 	return r.status == ASYNC_COMPLETED;
 }
 
-
 static HttpGet make_local_req(uint16_t port, const char *path)
 {
 	HttpGet req;
@@ -199,8 +198,7 @@ static void test_close_sized_body_reports_closed(void)
 	memset(body, 0, sizeof(body));
 	r = fun_http_get(&req, body, sizeof(body), &resp);
 	fun_async_await(&r, 5000);
-	CHECK(r.status == ASYNC_ERROR &&
-			  r.error.code == ERROR_CODE_NETWORK_CLOSED,
+	CHECK(r.status == ASYNC_ERROR && r.error.code == ERROR_CODE_NETWORK_CLOSED,
 		  "close during sized body -> NETWORK_CLOSED");
 	fun_test_peer_stop(peer);
 }

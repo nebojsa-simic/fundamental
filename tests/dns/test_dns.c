@@ -34,24 +34,25 @@ static void test_build_query(void)
 	size_t n = fun_dns_build_query(buf, sizeof(buf), "example.com", 0x1234);
 	static const uint8_t header[] = { 0x12, 0x34, 0x01, 0x00, 0x00, 0x01,
 									  0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
-	static const uint8_t qname[] = { 0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
-									 0x03, 'c', 'o', 'm', 0x00, 0x00, 0x01,
-									 0x00, 0x01 };
+	static const uint8_t qname[] = { 0x07, 'e',	 'x',  'a',	 'm', 'p',
+									 'l',  'e',	 0x03, 'c',	 'o', 'm',
+									 0x00, 0x00, 0x01, 0x00, 0x01 };
 
 	expect(n == 12 + 13 + 4, "test_build_query_length");
 	expect(bytes_eq(buf, header, sizeof(header)), "test_build_query_header");
-	expect(bytes_eq(buf + 12, qname, sizeof(qname)), "test_build_query_question");
+	expect(bytes_eq(buf + 12, qname, sizeof(qname)),
+		   "test_build_query_question");
 }
 
 static void test_parse_response(void)
 {
 	static const uint8_t resp[] = {
-		0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
-		0x00, 0x00, /* header */
-		0x07, 'e',  'x',  'a',  'm',  'p',  'l',  'e',  0x03, 'c',
-		'o',  'm',  0x00, 0x00, 0x01, 0x00, 0x01, /* question */
-		0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C,
-		0x00, 0x04, 0x5D, 0xB8, 0xD8, 0x22 /* answer: 93.184.216.34 */
+		0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00,
+		0x00, 0x00, 0x00, /* header */
+		0x07, 'e',	'x',  'a',	'm',  'p',	'l',  'e',	0x03,
+		'c',  'o',	'm',  0x00, 0x00, 0x01, 0x00, 0x01, /* question */
+		0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00,
+		0x3C, 0x00, 0x04, 0x5D, 0xB8, 0xD8, 0x22 /* answer: 93.184.216.34 */
 	};
 	uint8_t ip[4];
 	int rc = fun_dns_parse_response(resp, sizeof(resp), 0x1234, ip);
@@ -90,10 +91,10 @@ int main(void)
 
 	if (g_failures) {
 		char line[64];
-		StringTemplateParam params[] = {
-			{ "count", { .intValue = g_failures } }
-		};
-		fun_string_template("Failures: #{count}", params, 1, line, sizeof(line));
+		StringTemplateParam params[] = { { "count",
+										   { .intValue = g_failures } } };
+		fun_string_template("Failures: #{count}", params, 1, line,
+							sizeof(line));
 		fun_console_write_line(line);
 		fun_console_flush();
 		return 1;

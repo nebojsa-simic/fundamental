@@ -77,11 +77,11 @@ static void test_rsa_verify(void)
 		"3767f528255416eb464474e38614a495faaf6314657e69d654b2648e5b9d723d"
 		"33bba47fe907b3c642317e4b1c0ade19e52d26aff63c21165a35299fddcde8be"
 		"4dbe9dc8f18fd590e14a80f857381bd777fa00059e34e98976f68d47386159c2";
-	static const uint8_t hash[32] = {
-		0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40,
-		0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
-		0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad
-	};
+	static const uint8_t hash[32] = { 0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf,
+									  0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+									  0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96,
+									  0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+									  0xf2, 0x00, 0x15, 0xad };
 	static const uint8_t signed_hash[32] = {
 		0x55, 0x2b, 0xab, 0x68, 0x64, 0xc7, 0xa7, 0xb6, 0x9a, 0x50, 0x2e,
 		0xd1, 0x85, 0x4b, 0x92, 0x45, 0xc0, 0xe1, 0xa3, 0x0f, 0x00, 0x8a,
@@ -243,10 +243,10 @@ static void test_x509_anchor_identity_timing(void)
 	int i;
 	int ok;
 
-	ok = fun_crypto_x509_parse(test_p384_leaf_der,
-							   sizeof(test_p384_leaf_der), &leaf) == 0 &&
-		 fun_crypto_x509_parse(test_p384_root_der,
-							   sizeof(test_p384_root_der), &root) == 0;
+	ok = fun_crypto_x509_parse(test_p384_leaf_der, sizeof(test_p384_leaf_der),
+							   &leaf) == 0 &&
+		 fun_crypto_x509_parse(test_p384_root_der, sizeof(test_p384_root_der),
+							   &root) == 0;
 	chain_with[0] = leaf;
 	chain_with[1] = root;
 	chain_without[0] = leaf;
@@ -261,7 +261,7 @@ static void test_x509_anchor_identity_timing(void)
 	expect(fun_crypto_x509_validate_chain_at(chain_with, 2, roots, 1, NULL,
 											 1800000000) == 0 &&
 			   fun_crypto_x509_validate_chain_at(chain_without, 1, roots, 1,
-												  NULL, 1800000000) == 0,
+												 NULL, 1800000000) == 0,
 		   "test_x509_anchor_identity_valid");
 
 	for (i = 0; i < ANCHOR_TIMING_SAMPLES; i++) {
@@ -303,8 +303,8 @@ static void test_x509_single_cert_identity_not_trusted(void)
 	for (i = 0; i < sizeof(test_p384_root_der); i++)
 		broken[i] = test_p384_root_der[i];
 
-	ok = fun_crypto_x509_parse(test_p384_root_der,
-							   sizeof(test_p384_root_der), &root) == 0;
+	ok = fun_crypto_x509_parse(test_p384_root_der, sizeof(test_p384_root_der),
+							   &root) == 0;
 	if (ok) {
 		off = (size_t)(root.signature - root.der);
 		broken[off + root.signature_len - 1] ^= 0x01;
@@ -377,10 +377,10 @@ static void test_x509_rsa_chain(void)
 	fun_crypto_x509_cert leaf, root;
 	fun_crypto_x509_cert chain[2];
 	fun_crypto_x509_cert roots[1];
-	int ok = fun_crypto_x509_parse(test_rsa_leaf_der,
-								   sizeof(test_rsa_leaf_der), &leaf) == 0 &&
-			 fun_crypto_x509_parse(test_rsa_root_der,
-								   sizeof(test_rsa_root_der), &root) == 0;
+	int ok = fun_crypto_x509_parse(test_rsa_leaf_der, sizeof(test_rsa_leaf_der),
+								   &leaf) == 0 &&
+			 fun_crypto_x509_parse(test_rsa_root_der, sizeof(test_rsa_root_der),
+								   &root) == 0;
 	chain[0] = leaf;
 	chain[1] = root;
 	roots[0] = root;
@@ -391,9 +391,8 @@ static void test_x509_rsa_chain(void)
 			   root.rsa_key.modulus_len == 256 &&
 			   root.rsa_key.exponent == 65537,
 		   "test_x509_rsa_parse");
-	expect(ok && fun_crypto_x509_validate_chain_at(chain, 2, roots, 1,
-												   "example.com",
-												   1800000000) == 0,
+	expect(ok && fun_crypto_x509_validate_chain_at(
+					 chain, 2, roots, 1, "example.com", 1800000000) == 0,
 		   "test_x509_rsa_chain_valid");
 }
 
@@ -409,10 +408,10 @@ static void test_x509_rsa_chain_tampered(void)
 	for (i = 0; i < sizeof(test_rsa_leaf_der); i++)
 		tampered[i] = test_rsa_leaf_der[i];
 
-	int ok = fun_crypto_x509_parse(test_rsa_leaf_der,
-								   sizeof(test_rsa_leaf_der), &leaf) == 0 &&
-			 fun_crypto_x509_parse(test_rsa_root_der,
-								   sizeof(test_rsa_root_der), &root) == 0;
+	int ok = fun_crypto_x509_parse(test_rsa_leaf_der, sizeof(test_rsa_leaf_der),
+								   &leaf) == 0 &&
+			 fun_crypto_x509_parse(test_rsa_root_der, sizeof(test_rsa_root_der),
+								   &root) == 0;
 	if (ok) {
 		off = (size_t)(leaf.signature - leaf.der);
 		tampered[off + leaf.signature_len - 1] ^= 0x01;
@@ -443,14 +442,12 @@ static void test_x509_p384_chain(void)
 	roots[0] = root;
 
 	expect(ok && leaf.key_type == FUN_CRYPTO_X509_KEY_EC_P384 &&
-			   leaf.signature_algorithm ==
-				   FUN_CRYPTO_X509_SIG_ECDSA_SHA384 &&
+			   leaf.signature_algorithm == FUN_CRYPTO_X509_SIG_ECDSA_SHA384 &&
 			   !leaf.public_key_valid &&
 			   root.key_type == FUN_CRYPTO_X509_KEY_EC_P384,
 		   "test_x509_p384_parse");
-	expect(ok && fun_crypto_x509_validate_chain_at(chain, 2, roots, 1,
-												   "example.com",
-												   1800000000) == 0,
+	expect(ok && fun_crypto_x509_validate_chain_at(
+					 chain, 2, roots, 1, "example.com", 1800000000) == 0,
 		   "test_x509_p384_chain_valid");
 }
 

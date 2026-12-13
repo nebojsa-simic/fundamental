@@ -79,8 +79,7 @@ static void *peer_thread(void *p)
 		 * to the loop (and to fun_test_peer_stop). */
 		rcvtimeo.tv_sec = PEER_RECV_TIMEOUT_MS / 1000;
 		rcvtimeo.tv_usec = (PEER_RECV_TIMEOUT_MS % 1000) * 1000;
-		setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rcvtimeo,
-				   sizeof(rcvtimeo));
+		setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rcvtimeo, sizeof(rcvtimeo));
 		slot->fd = c;
 		slot->peer = peer;
 		slot->open = 1;
@@ -179,8 +178,7 @@ int fun_test_peer_send(TestPeerConn *conn, const void *data, size_t len)
 	if (!conn || !conn->open)
 		return -1;
 	while (sent < len) {
-		int r = (int)send(conn->fd, (const char *)data + sent,
-						  len - sent, 0);
+		int r = (int)send(conn->fd, (const char *)data + sent, len - sent, 0);
 		if (r <= 0)
 			return -1;
 		sent += (size_t)r;
@@ -205,8 +203,7 @@ void fun_test_peer_abort(TestPeerConn *conn)
 		return;
 	lg.l_onoff = 1;
 	lg.l_linger = 0;
-	setsockopt(conn->fd, SOL_SOCKET, SO_LINGER, (const void *)&lg,
-			   sizeof(lg));
+	setsockopt(conn->fd, SOL_SOCKET, SO_LINGER, (const void *)&lg, sizeof(lg));
 	close(conn->fd);
 	conn->open = 0;
 	conn->used = 0;

@@ -47,13 +47,12 @@ void run_error_map_tests(void)
 					 ERROR_CODE_PERMISSION_DENIED,
 				 "map_io_write_protect_is_permission_denied");
 
-	error_expect(file_error_from_hresult(S_OK, "m").code ==
-					 ERROR_CODE_NO_ERROR,
+	error_expect(file_error_from_hresult(S_OK, "m").code == ERROR_CODE_NO_ERROR,
 				 "map_hresult_ok_is_no_error");
-	error_expect(file_error_from_hresult(
-					 HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE), "m")
-					 .code == ERROR_CODE_FILE_NOT_OPEN,
-				 "map_hresult_win32_is_unwrapped");
+	error_expect(
+		file_error_from_hresult(HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE), "m")
+				.code == ERROR_CODE_FILE_NOT_OPEN,
+		"map_hresult_win32_is_unwrapped");
 	error_expect(file_error_from_hresult(E_FAIL, "m").code ==
 					 ERROR_CODE_FILE_IO_FAILED,
 				 "map_hresult_foreign_facility_is_file_io_failed");

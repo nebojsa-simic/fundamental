@@ -195,8 +195,7 @@ int fun_test_peer_send(TestPeerConn *conn, const void *data, size_t len)
 	if (!conn || !conn->open)
 		return -1;
 	while (sent < len) {
-		int r = send(conn->fd, (const char *)data + sent,
-					 (int)(len - sent), 0);
+		int r = send(conn->fd, (const char *)data + sent, (int)(len - sent), 0);
 		if (r <= 0)
 			return -1;
 		sent += (size_t)r;
@@ -221,8 +220,7 @@ void fun_test_peer_abort(TestPeerConn *conn)
 		return;
 	lg.l_onoff = 1;
 	lg.l_linger = 0;
-	setsockopt(conn->fd, SOL_SOCKET, SO_LINGER, (const char *)&lg,
-			   sizeof(lg));
+	setsockopt(conn->fd, SOL_SOCKET, SO_LINGER, (const char *)&lg, sizeof(lg));
 	closesocket(conn->fd);
 	conn->open = 0;
 	conn->used = 0;

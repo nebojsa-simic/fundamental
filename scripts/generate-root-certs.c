@@ -131,8 +131,7 @@ int main(int argc, char **argv)
 		for (size_t i = 0; i < derlen; i++) {
 			if (i % 12 == 0)
 				fprintf(out, "\t");
-			fprintf(out, "0x%02X%s", der[i],
-					(i + 1 == derlen) ? "" : ",");
+			fprintf(out, "0x%02X%s", der[i], (i + 1 == derlen) ? "" : ",");
 			if (i % 12 == 11)
 				fprintf(out, "\n");
 		}

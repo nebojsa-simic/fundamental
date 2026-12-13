@@ -15,11 +15,11 @@ typedef struct {
  * trie byte-by-byte and takes the longest prefix that ends at a token id (a
  * simple greedy longest-match, not a full BPE merge). */
 typedef struct {
-	int n_tokens;         /* vocab size */
-	char **tokens;        /* [n_tokens]: decoded byte strings, NUL-terminated */
-	int *token_lens;      /* [n_tokens]: byte length of each token string */
-	TrieNode *trie;       /* trie node pool */
-	int trie_count;       /* number of nodes in use */
+	int n_tokens; /* vocab size */
+	char **tokens; /* [n_tokens]: decoded byte strings, NUL-terminated */
+	int *token_lens; /* [n_tokens]: byte length of each token string */
+	TrieNode *trie; /* trie node pool */
+	int trie_count; /* number of nodes in use */
 	int bos_id;
 	int eos_id;
 } Tokenizer;

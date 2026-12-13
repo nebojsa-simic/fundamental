@@ -571,8 +571,7 @@ static void test_timeout_cancels_releases_slot(void)
 
 	for (int i = 0; i < 17; i++) {
 		TcpNetworkConnection conn = (TcpNetworkConnection)0;
-		AsyncResult cr =
-			fun_network_tls_connect(hold_addr, "localhost", &conn);
+		AsyncResult cr = fun_network_tls_connect(hold_addr, "localhost", &conn);
 		fun_async_await(&cr, 100);
 		if (!(cr.status == ASYNC_ERROR &&
 			  cr.error.code == ERROR_CODE_ASYNC_TIMEOUT)) {
