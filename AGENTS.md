@@ -76,6 +76,16 @@ vendored build — new/removed source files, symbol changes, or freestanding
 
 - **Windows**: `run-tests-windows-amd64.bat` - Run all tests by iterating through `tests\*` directories
 - **Linux**: `./run-tests-linux-amd64.sh` - Run all tests by iterating through `tests/*/` directories
+- Both runners execute **every** suite, even after one fails, then print a
+  summary: `passed=<n> failed=<n> skipped=<n>`, preceded by the list of failed
+  suites when there are any. They exit non-zero if any suite failed, and end on
+  `All tests completed successfully` on a clean run.
+- A suite is reported as **skipped**, never as passing and never as a failure,
+  when it has no build script for the platform or when its build script
+  succeeds without producing a test entry point (`test`, `test.exe`, or
+  `test.bat`).
+- Linux takes about 80 seconds for the full suite; a red run costs up to that
+  full time instead of stopping early.
 
 ### Individual Component Builds
 
@@ -94,12 +104,18 @@ vendored build — new/removed source files, symbol changes, or freestanding
 - **Windows**: `code-format.bat` - Runs `clang-format -i -style=file` on all `.c` and `.h` files
 - **Linux**: `./code-format.sh` - Unix equivalent using bash script
 - Code formatter uses `.clang-format` configuration (based on Linux kernel style)
+- **Build-script check**: `./check-build-scripts.sh` (WSL or Git Bash) - fails
+  when a test build script ends on a command that can mask a failed compile: a
+  trailing `echo`/`printf`/`true`/`rm`-style command, or a `sh`/`bash`
+  `if ... fi`. It also fails on a bare `exit` in a Windows build script. A
+  success message is allowed only before an explicit `exit 0` / `exit /b 0`
+  tail; see `openspec/specs/build-script-hygiene/spec.md`.
 
 ## Test Commands
 
 - Individual tests: Run specific `test.exe` (Windows) or `test` (Linux) in each component's test directory
-- Batch testing (Windows): Execute `run-tests-windows-amd64.bat` to run all test suites sequentially
-- Batch testing (Linux): Execute `./run-tests-linux-amd64.sh` to run all test suites sequentially
+- Batch testing (Windows): Execute `run-tests-windows-amd64.bat` to run every test suite and print a passed/failed/skipped summary; exits non-zero if any suite failed
+- Batch testing (Linux): Execute `./run-tests-linux-amd64.sh` to run every test suite and print a passed/failed/skipped summary; exits non-zero if any suite failed
 - Each test follows the same pattern:
   - Compile with build script  
   - Execute if compilation succeeds

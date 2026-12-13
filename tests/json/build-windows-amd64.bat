@@ -18,5 +18,7 @@ set SOURCES=^
 
 echo Building json tests...
 %CC% %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe
+if errorlevel 1 exit /b 1
 
 echo Build complete: test.exe
+exit /b 0

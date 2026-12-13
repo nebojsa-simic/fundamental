@@ -30,9 +30,12 @@ gcc ^
     ../../src/console/console.c ^
     ../../arch/console/windows-amd64/console.c ^
     -o test.exe
+if errorlevel 1 exit /b 1
 
 REM Strip unnecessary symbols
 strip --strip-unneeded test.exe
+if errorlevel 1 exit /b 1
 
 echo Stream module tests built successfully!
 echo All tests including write functionality are now included.
+exit /b 0

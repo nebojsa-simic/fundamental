@@ -1,0 +1,141 @@
+# test-suite-runner Specification
+
+## Purpose
+
+Defines how the repository-wide test runners discover test suites, build and
+run them, report per-suite and aggregate results, and signal failure through
+their exit status, so one red suite can never hide the state of the others.
+
+## Requirements
+
+### Requirement: Runners execute every discovered suite
+
+The platform test runner SHALL build every directory under `tests/` that
+provides a build script for that platform, and SHALL run every suite whose
+build produces a test entry point. The outcome of an earlier suite SHALL NOT
+stop the runner.
+
+#### Scenario: A build failure does not stop later suites
+
+- **WHEN** a suite fails to build
+- **THEN** every later suite that has a build script SHALL still be built, and
+  its outcome SHALL be reported
+
+#### Scenario: A test failure does not stop later suites
+
+- **WHEN** a suite builds successfully but its test entry point exits non-zero
+- **THEN** every later suite SHALL still be built, and its outcome SHALL be
+  reported
+
+### Requirement: Each failing suite is named as it fails
+
+The runner SHALL print a diagnostic the moment a suite fails, naming the suite
+directory and the stage that failed, and SHALL distinguish a build failure
+from a test failure.
+
+#### Scenario: Compilation failure is reported immediately
+
+- **WHEN** a suite's build script exits non-zero
+- **THEN** the runner SHALL print a line naming that suite directory and
+  stating that compilation failed
+- **AND** the runner SHALL continue with the next suite
+
+#### Scenario: Test failure is reported immediately
+
+- **WHEN** a suite's test entry point exits non-zero
+- **THEN** the runner SHALL print a line naming that suite directory and
+  stating that its tests failed
+
+### Requirement: Runs report an aggregate summary
+
+Every run that enumerates at least one suite SHALL print an aggregate summary
+after the last suite, reporting how many suites passed, how many failed and how
+many were skipped. When no suite failed, the runner SHALL print the
+repository's established success line after the summary.
+
+#### Scenario: Summary on a failing run
+
+- **WHEN** at least one suite failed
+- **THEN** the summary SHALL list every failed suite with its failed stage
+- **AND** it SHALL report how many suites passed, failed and were skipped
+
+#### Scenario: Summary on a clean run
+
+- **WHEN** every run suite passed
+- **THEN** the summary SHALL report zero failures and the number of suites
+  that passed
+- **AND** the run SHALL end with the success line
+
+### Requirement: Exit status reflects the whole run
+
+The runner SHALL exit with status 0 only when no suite failed to build or
+failed its tests, and with a non-zero status when any suite did.
+
+#### Scenario: Non-zero exit when a suite fails
+
+- **WHEN** any suite fails to build or its test entry point exits non-zero
+- **THEN** the runner SHALL exit non-zero
+
+#### Scenario: Zero exit when all suites pass
+
+- **WHEN** every run suite builds and passes
+- **THEN** the runner SHALL exit 0
+
+### Requirement: Suites without a platform build script are skipped
+
+A suite that has no build script for the current platform SHALL be named as
+skipped, counted separately in the summary, and SHALL NOT by itself affect the
+exit status.
+
+#### Scenario: Windows-only suite on the Linux runner
+
+- **WHEN** a test directory has `build-windows-amd64.bat` but no
+  `build-linux-amd64.sh`
+- **THEN** the Linux runner SHALL report that suite as skipped
+- **AND** the skip SHALL NOT make the run fail
+
+#### Scenario: Linux-only suite on the Windows runner
+
+- **WHEN** a test directory has `build-linux-amd64.sh` but no
+  `build-windows-amd64.bat`
+- **THEN** the Windows runner SHALL report that suite as skipped
+- **AND** the skip SHALL NOT make the run fail
+
+### Requirement: Suites that build no test entry point are skipped
+
+When a build script for the current platform exits successfully but leaves no
+test entry point, the runner SHALL report the suite as skipped, count it in the
+summary, and SHALL NOT treat it as a failure. A test entry point is the `test`
+binary on Linux, or `test.exe` / `test.bat` on Windows. Build scripts that
+deliberately no-op on a platform rely on this rule.
+
+#### Scenario: Stub build script on Windows
+
+- **WHEN** a suite's Windows build script succeeds but leaves no `test.exe`
+  and no `test.bat`
+- **THEN** the runner SHALL report that suite as skipped
+- **AND** the run SHALL still pass
+
+### Requirement: Runners use the platform test entry point
+
+The runner SHALL invoke the platform's entry point for a suite's tests: the
+`test` binary on Linux; on Windows `test.bat` when the suite provides one, and
+otherwise `test.exe`.
+
+#### Scenario: Suite with a multiple-binary runner script
+
+- **WHEN** a Windows suite contains `test.bat`
+- **THEN** the runner SHALL execute `test.bat` instead of `test.exe`
+- **AND** a non-zero status from `test.bat` SHALL be reported as a test failure
+
+### Requirement: A run that executes no suite fails
+
+If the runner enumerates test directories but executes no suite at all - every
+one was skipped - it SHALL print a diagnostic and exit non-zero instead of
+reporting success.
+
+#### Scenario: Every suite skipped
+
+- **WHEN** the runner discovers test directories but runs no suite
+- **THEN** it SHALL print a diagnostic naming that condition
+- **AND** it SHALL exit non-zero

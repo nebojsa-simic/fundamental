@@ -27,9 +27,10 @@ gcc \
     ../../arch/async/linux-amd64/async.c \
     ../../src/console/console.c \
     ../../arch/console/linux-amd64/console.c \
-    -o test 
+    -o test || exit 1
 
-strip --strip-unneeded test
+strip --strip-unneeded test || exit 1
 
 echo "Stream module tests built successfully!"
 echo "All tests including write functionality are now included."
+exit 0

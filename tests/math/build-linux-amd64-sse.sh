@@ -21,6 +21,7 @@ gcc \
     ../../arch/memory/linux-amd64/memory.c \
     ../../src/string/stringConversion.c \
     ../../src/string/stringOperations.c \
-    -o test
+    -o test || exit 1
 
-if [ $? -eq 0 ]; then echo "Build complete: test"; fi
+echo "Build complete: test"
+exit 0
