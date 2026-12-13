@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <windows.h>
 
 #include "fundamental/async/async.h"
 #include "fundamental/error/error.h"
@@ -223,6 +224,84 @@ static void test_append_ring_poll_once()
 	delete_test_file(TEST_FILE_PATH);
 }
 
+/*
+ * Four ring appends to distinct files, all submitted before any poll and polled
+ * in reverse order. Each result must be its own completion and each file must
+ * hold only its own appended data. The IoRing completes cached appends during
+ * submit, so this asserts correct behaviour rather than reproducing an
+ * interleaving.
+ */
+#define APPEND_ROUTE_COUNT 4
+#define APPEND_ROUTE_SIZE 96
+
+static void fill_append_pattern(char *buffer, size_t size, char seed)
+{
+	for (size_t i = 0; i < size; i++)
+		buffer[i] = (char)(seed + (i % 7));
+}
+
+static AsyncStatus append_poll_to_end(AsyncResult *result, int max_polls)
+{
+	if (result->poll == NULL)
+		return result->status;
+	AsyncStatus status = result->status;
+	for (int i = 0; i < max_polls; i++) {
+		status = result->poll(result);
+		if (status != ASYNC_PENDING)
+			break;
+		Sleep(1);
+	}
+	return status;
+}
+
+static void test_append_ring_routes_by_owner()
+{
+	char paths[APPEND_ROUTE_COUNT][40];
+	char expected[APPEND_ROUTE_COUNT][APPEND_ROUTE_SIZE];
+	Memory input[APPEND_ROUTE_COUNT];
+	AsyncResult results[APPEND_ROUTE_COUNT];
+	int ok = 1;
+	int all_terminal = 1;
+
+	for (int i = 0; i < APPEND_ROUTE_COUNT; i++) {
+		snprintf(paths[i], sizeof(paths[i]), ".\\test_append_route_%d.tmp", i);
+		delete_test_file(paths[i]);
+		assert(create_test_file(paths[i], "", 0));
+		fill_append_pattern(expected[i], APPEND_ROUTE_SIZE, (char)('A' + i));
+
+		MemoryResult mem_res = fun_memory_allocate(APPEND_ROUTE_SIZE);
+		assert(mem_res.error.code == 0 && mem_res.value != NULL);
+		input[i] = mem_res.value;
+		memcpy(input[i], expected[i], APPEND_ROUTE_SIZE);
+
+		Append params = { .file_path = paths[i],
+						  .input = input[i],
+						  .bytes_to_append = APPEND_ROUTE_SIZE,
+						  .mode = FILE_MODE_RING_BASED };
+		results[i] = fun_append_memory_to_file(params);
+	}
+
+	for (int i = APPEND_ROUTE_COUNT - 1; i >= 0; i--) {
+		AsyncStatus status = append_poll_to_end(&results[i], 5000);
+		if (status == ASYNC_PENDING) {
+			/* Not terminal: the transfer may still read the input buffer, so
+			   it is leaked rather than freed below. */
+			all_terminal = 0;
+		}
+		if (status != ASYNC_COMPLETED || !fun_error_is_ok(results[i].error) ||
+			!file_has_content(paths[i], expected[i], APPEND_ROUTE_SIZE))
+			ok = 0;
+	}
+	expect(ok, "fun_append_ring_routes_by_owner");
+
+	for (int i = 0; i < APPEND_ROUTE_COUNT; i++) {
+		if (all_terminal) {
+			fun_memory_free(&input[i]);
+			delete_test_file(paths[i]);
+		}
+	}
+}
+
 int main()
 {
 	printf("Running Windows IoRing append tests:\n");
@@ -233,6 +312,7 @@ int main()
 		test_append_ring_missing_dir();
 		test_append_ring_zero_bytes();
 		test_append_ring_poll_once();
+		test_append_ring_routes_by_owner();
 	} else if (ring == 0) {
 		printf("skipped ring tests (IoRing unavailable)\n");
 	} else {

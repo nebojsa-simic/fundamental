@@ -727,6 +727,83 @@ static void test_fun_write_memory_to_file_ring_poll_once()
 	delete_test_file(TEST_FILE_PATH);
 }
 
+/*
+ * Four ring writes to distinct files, all submitted before any poll and polled
+ * in reverse order. Each result must be its own completion and each file must
+ * hold only its own data. The IoRing completes cached writes during submit, so
+ * this asserts correct behaviour rather than reproducing an interleaving.
+ */
+#define WRITE_ROUTE_COUNT 4
+#define WRITE_ROUTE_SIZE 128
+
+static void fill_write_pattern(char *buffer, size_t size, char seed)
+{
+	for (size_t i = 0; i < size; i++)
+		buffer[i] = (char)(seed + (i % 7));
+}
+
+static AsyncStatus write_poll_to_end(AsyncResult *result, int max_polls)
+{
+	if (result->poll == NULL)
+		return result->status;
+	AsyncStatus status = result->status;
+	for (int i = 0; i < max_polls; i++) {
+		status = result->poll(result);
+		if (status != ASYNC_PENDING)
+			break;
+		Sleep(1);
+	}
+	return status;
+}
+
+static void test_fun_write_memory_to_file_ring_routes_by_owner()
+{
+	char paths[WRITE_ROUTE_COUNT][40];
+	char expected[WRITE_ROUTE_COUNT][WRITE_ROUTE_SIZE];
+	Memory input[WRITE_ROUTE_COUNT];
+	AsyncResult results[WRITE_ROUTE_COUNT];
+	bool ok = true;
+	bool all_terminal = true;
+
+	for (int i = 0; i < WRITE_ROUTE_COUNT; i++) {
+		snprintf(paths[i], sizeof(paths[i]), ".\\test_write_route_%d.tmp", i);
+		delete_test_file(paths[i]);
+		fill_write_pattern(expected[i], WRITE_ROUTE_SIZE, (char)('A' + i));
+
+		MemoryResult mem_res = fun_memory_allocate(WRITE_ROUTE_SIZE);
+		assert(mem_res.error.code == 0 && mem_res.value != NULL);
+		input[i] = mem_res.value;
+		memcpy(input[i], expected[i], WRITE_ROUTE_SIZE);
+
+		Write params = { .file_path = paths[i],
+						 .input = input[i],
+						 .bytes_to_write = WRITE_ROUTE_SIZE,
+						 .offset = 0,
+						 .mode = FILE_MODE_RING_BASED };
+		results[i] = fun_write_memory_to_file(params);
+	}
+
+	for (int i = WRITE_ROUTE_COUNT - 1; i >= 0; i--) {
+		AsyncStatus status = write_poll_to_end(&results[i], 5000);
+		if (status == ASYNC_PENDING) {
+			/* Not terminal: the transfer may still read the input buffer, so
+			   it is leaked rather than freed below. */
+			all_terminal = false;
+		}
+		ok = ok && status == ASYNC_COMPLETED &&
+			 fun_error_is_ok(results[i].error) &&
+			 file_has_content(paths[i], expected[i], WRITE_ROUTE_SIZE);
+	}
+	ring_write_expect(ok, "fun_write_memory_to_file_ring_routes_by_owner");
+
+	for (int i = 0; i < WRITE_ROUTE_COUNT; i++) {
+		if (all_terminal) {
+			fun_memory_free(&input[i]);
+			delete_test_file(paths[i]);
+		}
+	}
+}
+
 // --- Main Test Runner ---
 
 int main()
@@ -754,6 +831,7 @@ int main()
 		test_fun_write_memory_to_file_ring_offset();
 		test_fun_write_memory_to_file_ring_missing_dir();
 		test_fun_write_memory_to_file_ring_poll_once();
+		test_fun_write_memory_to_file_ring_routes_by_owner();
 	} else if (ring == 0) {
 		printf("skipped ring tests (IoRing unavailable)\n");
 	} else {
