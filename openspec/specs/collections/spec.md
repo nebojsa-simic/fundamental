@@ -81,42 +81,50 @@ Collections module SHALL remain OS-agnostic and rely on the fundamental library'
 ### Requirement: Hash Map Associative Storage
 The collections module SHALL provide OS-agnostic hash map functionality using library's cross-platform memory services for all allocation needs.
 
-#### Scenario: Create hash map  
-- **WHEN** fun_hmap_string_int_create(bucket_count) is called
-- **THEN** HashMap with specified number of initial buckets is allocated
-- **AND** hash function initialized for string keys
+#### Scenario: Create hash map
+- **WHEN** fun_hashmap_create(key_size, value_size, bucket_count, hash_fn, equals_fn) is called
+- **THEN** a HashMap with the requested number of buckets is allocated and zeroed
+- **AND** key_size, value_size and the hash/equality callbacks are stored on it
 - **IF** allocation of buckets fails
-- **THEN** ErrorResult.code indicates memory failure
+- **THEN** ErrorResult.code indicates the memory failure
+- **AND** a NULL hash_fn or equals_fn reports ERROR_CODE_INVALID_HASH
 - **AND** all allocation handled through fun_memory_ functions internally
 
 #### Scenario: Insert key-value pairs
-- **WHEN** fun_hmap_string_int_put(map, key, value) is called
-- **THEN** key-value pair stored associatively in map structure
+- **WHEN** fun_hashmap_put(map, key, value) is called
+- **THEN** the key and value bytes are copied into the map
 - **IF** key already exists
-- **THEN** associated value is updated (not duplicated)
+- **THEN** the stored value is overwritten in place and the entry count is unchanged
 - **IF** memory for new entry unavailable
-- **THEN** ErrorResult returned indicating allocation failure
+- **THEN** the map is unchanged and ErrorResult.code indicates ERROR_CODE_HASHMAP_FULL
 - **AND** internal key/value storage memory managed through library's fun_memory_* functions
 
+#### Scenario: Insert only when the key is absent
+- **WHEN** fun_hashmap_put_if_absent(map, key, value) is called
+- **THEN** an absent key is inserted, the value is copied in and the boolean result is true
+- **AND** a present key keeps its stored value, allocates nothing and reports the boolean result false
+- **AND** the boolean result is false whenever the call reports an error
+
 #### Scenario: Retrieve values by key
-- **WHEN** fun_hmap_string_int_get(map, key) is called for stored key
-- **THEN** associated value is returned with success result
-- **IF** key not present in map  
+- **WHEN** fun_hashmap_get(map, key, out_value) is called for stored key
+- **THEN** the stored value is copied to out_value with success result
+- **IF** key not present in map
 - **THEN** ErrorResult.code indicates KEY_NOT_FOUND condition
+- **AND** out_value keeps its previous contents
 - **AND** no platform-specific code used for value retrieval
 
 ### Requirement: Performance Characteristics
 Collections module SHALL provide OS-agnostic performance with predictable characteristics consistent across platforms.
 
 #### Scenario: O(1) hash map access average case
-- **WHEN** fun_hmap_string_int_get is called with uniformly distributed data
+- **WHEN** fun_hashmap_get is called with uniformly distributed data
 - **THEN** expected access performance is O(1) constant time
-- **IF** significant hash collisions occur  
+- **IF** significant hash collisions occur
 - **THEN** fallback mechanisms maintain reasonable performance
 - **AND** performance identical across Windows, Linux and other supported platforms
 
 #### Scenario: O(log n) tree operations
-- **WHEN** tree operations (insert, find, delete) are performed  
+- **WHEN** tree operations (insert, find, delete) are performed
 - **THEN** self-balancing ensures O(log n) performance guarantee
 - **AND** red-black coloring invariant maintained during rotations
 - **AND** tree operations remain platform-agnostic using library functions only
@@ -125,7 +133,7 @@ Collections module SHALL provide OS-agnostic performance with predictable charac
 Collections module SHALL provide standard container methods across all structures using OS-agnostic operations and memory management from the library.
 
 #### Scenario: Size queries
-- **WHEN** fun_array_int_size, fun_hmap_string_int_size, etc. called 
+- **WHEN** fun_array_int_size, fun_hashmap_size, etc. called
 - **THEN** current logical element count is returned (not memory capacity)
 - **AND** value represents actual populated entries
 - **AND** operation has no OS-specific code
@@ -177,15 +185,14 @@ Collections module SHALL handle extreme memory and size conditions gracefully wh
 - **AND** array data structure state remains unchanged
 
 #### Scenario: Massive collision scenarios
-- **WHEN** fun_hmap_string_int_put called with multiple keys producing same hash
-- **THEN** collision handled via chained storage mechanism
+- **WHEN** fun_hashmap_put is called with multiple keys producing the same hash
+- **THEN** the collision is handled by chaining the entries in one bucket
 - **AND** retrieval performance degrades gracefully to O(n) for that specific bucket
-- **IF** bucket overflow occurs for performance
-- **THEN** fallback mechanism activated (platform-agnostic)
-- **AND** all memory management for overflow uses only fun_memory_* functions
+- **AND** every collided key still returns its own stored value
+- **AND** all memory management for the chain uses only fun_memory_* functions
 
 #### Scenario: High growth rate handling
-- **WHEN** array repeatedly grows from 1 → 2 → 4 → 8 → ... → large sizes 
+- **WHEN** array repeatedly grows from 1 → 2 → 4 → 8 → ... → large sizes
 - **THEN** memory utilization maintains 50% efficiency during growing phase
 - **AND** no intermediate memory allocations leaked during resize
 - **IF** system memory cannot accommodate requested growth
@@ -193,11 +200,11 @@ Collections module SHALL handle extreme memory and size conditions gracefully wh
 - **AND** all resizing operations via fun_memory_reallocate
 
 #### Scenario: Duplicate key handling in maps
-- **WHEN** fun_hmap_string_int_put called with existing key
-- **THEN** previous value is properly freed to prevent memory leak
-- **AND** new value replaces the old value in associative storage
-- **AND** map count remains stable (unchanged count)
-- **AND** memory deallocation for old values uses fun_memory_free
+- **WHEN** fun_hashmap_put is called with an existing key
+- **THEN** the new value bytes are copied over the stored value in place
+- **AND** no allocation or deallocation occurs and the map count stays unchanged
+- **AND** fun_hashmap_put_if_absent with the same key keeps the first value instead
+- **AND** the map never takes ownership of pointer values, so nothing is freed
 
 #### Scenario: Invalid parameter guard
 - **WHEN** fun_array_int_get called with NULL array pointer

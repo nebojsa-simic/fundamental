@@ -383,6 +383,41 @@ size_tResult walk = fun_config_for_each_ini(config, visit_ini_pair, NULL);
 See `.opencode/skills/fundamental-config.md`,
 `.opencode/skills/fundamental-collections.md`, and `demos/ini-config/`.
 
+### HashMap First-Wins Insert
+
+`fun_hashmap_put()` replaces the stored value (last-wins). When the first value
+must win — duplicate INI keys, layered configuration — use
+`fun_hashmap_put_if_absent()` from `fundamental/hashmap/hashmap.h`:
+
+```c
+boolResult inserted = fun_hashmap_put_if_absent(&map.map, &key, &value);
+if (inserted.value) {
+    /* the key was absent and the pair was copied in */
+}
+```
+
+- Present key: `value == false`, nothing allocated, stored bytes untouched.
+  Absent key: allocation plus copy, `value == true`.
+- `value` is `false` on every error, including `ERROR_CODE_NULL_POINTER`,
+  `ERROR_CODE_HASHMAP_FULL` (map unchanged) and
+  `ERROR_CODE_HASHMAP_DESTROYED`.
+- Typed maps get `fun_hashmap_<K>_<V>_put_if_absent()`, returning `boolResult`,
+  from all three macro families.
+- `ERROR_CODE_HASHMAP_DESTROYED` (205) is returned by `put`, `put_if_absent`,
+  `get`, `contains` and `remove` for a zeroed or destroyed map. The check runs
+  before `hash_fn`, which `fun_hashmap_destroy()` clears; `size()` returns 0 and
+  `for_each()` is a successful no-op on such a map. A never-created (not
+  zero-initialised) map is not detected, so always create or zero-initialise it.
+- Typed `_get` wrappers discard the error and return a zero-initialised value, so
+  a missing key and an unusable map both read as `0`; call `fun_hashmap_get()`
+  when the two must be told apart.
+- `DEFINE_HASHMAP_STRING_KEY` hashes the key *pointer* rather than the string it
+  points at, so two content-equal `char *` keys stay distinct. For content-keyed
+  string maps define `hash_fn`/`equals_fn` that dereference the stored `char *`,
+  as shown in `.opencode/skills/fundamental-collections.md`.
+
+See `.opencode/skills/fundamental-collections.md` and `tests/hashmap/test.c`.
+
 ### Freestanding Linux runtime invariants
 
 `demos/trace` and `demos/gpt-demo` are built with `-nostdlib -ffreestanding`.
