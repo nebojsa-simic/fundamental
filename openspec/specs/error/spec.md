@@ -1,7 +1,7 @@
 # Error Module Specification
 
 ## Purpose 
-Error handling module provides standardized result types to represent success and error conditions across library components. 
+Error handling module provides standardized result types to represent success and error conditions across library components.
 
 ## Requirements 
 
@@ -45,6 +45,152 @@ The error module SHALL provide macro to create typed result types that include b
 - **WHEN** DEFINE_RESULT_TYPE(int) is used
 - **THEN** intResult type is created containing int value and ErrorResult
 - **AND** value and error can be accessed separately
+
+### Requirement: File Error Codes
+
+The error module SHALL define codes for file-oriented failures:
+`ERROR_CODE_FILE_NOT_FOUND` (16), `ERROR_CODE_FILE_NOT_REGULAR` (17),
+`ERROR_CODE_FILE_EOF` (18), `ERROR_CODE_FILE_IO_FAILED` (19) and
+`ERROR_CODE_FILE_NOT_OPEN` (20), each with a matching `ERROR_RESULT_*` static
+whose message is non-NULL.
+
+#### Scenario: Reference a file error code
+
+- **WHEN** `ERROR_CODE_FILE_NOT_FOUND`, `ERROR_CODE_FILE_NOT_REGULAR`,
+  `ERROR_CODE_FILE_EOF`, `ERROR_CODE_FILE_IO_FAILED` and
+  `ERROR_CODE_FILE_NOT_OPEN` are referenced
+- **THEN** they equal 16, 17, 18, 19 and 20 respectively
+
+#### Scenario: Use a matching static
+
+- **WHEN** `ERROR_RESULT_FILE_NOT_FOUND`, `ERROR_RESULT_FILE_NOT_REGULAR`,
+  `ERROR_RESULT_FILE_EOF`, `ERROR_RESULT_FILE_IO_FAILED` and
+  `ERROR_RESULT_FILE_NOT_OPEN` are used as error values
+- **THEN** each `.code` equals the corresponding `ERROR_CODE_FILE_*` constant
+- **AND** each `.message` is non-NULL
+
+### Requirement: Error Result Preserves Code Width
+
+`fun_error_result()` SHALL accept a 16-bit code, so every value representable in
+`ErrorResult.code` (0-65535) reaches the struct unchanged. The caller is
+responsible for passing a documented `ERROR_CODE_*` value; the constructor does
+not reinterpret or validate it.
+
+#### Scenario: Code above 255 survives construction
+
+- **WHEN** `fun_error_result()` is called with a code of 305 or 600
+- **THEN** the returned `ErrorResult.code` equals 305 or 600 respectively
+
+#### Scenario: Code zero still means no error
+
+- **WHEN** `fun_error_result()` is called with `ERROR_CODE_NO_ERROR`
+- **THEN** `fun_error_is_ok()` reports true for the result
+
+### Requirement: Platform Failures Are Translated
+
+In file read, write, append and lock operations, and in stream open, read and
+write operations, the architecture layer SHALL translate an operating-system
+failure into a documented `ERROR_CODE_*` value. It SHALL NOT store a raw `errno`,
+`GetLastError()` value or `HRESULT`, and SHALL NOT use an unrelated code as a
+generic placeholder.
+
+#### Scenario: Translate a missing file
+
+- **WHEN** the operating system reports `ENOENT`, `ERROR_FILE_NOT_FOUND` or
+  `ERROR_PATH_NOT_FOUND` while opening a file
+- **THEN** the error code is `ERROR_CODE_FILE_NOT_FOUND`
+
+#### Scenario: Translate a permission failure
+
+- **WHEN** the operating system reports `EACCES`, `EPERM`, `EROFS`,
+  `ERROR_ACCESS_DENIED` or `ERROR_WRITE_PROTECT` for a target that is not a
+  directory
+- **THEN** the error code is `ERROR_CODE_PERMISSION_DENIED`
+
+#### Scenario: Translate a non-regular target
+
+- **WHEN** the operating system reports `EISDIR`, `ENODEV`, `ERROR_DIRECTORY`,
+  or a Windows open that is denied because the target has
+  `FILE_ATTRIBUTE_DIRECTORY`
+- **THEN** the error code is `ERROR_CODE_FILE_NOT_REGULAR`
+
+#### Scenario: Translate an unmapped failure
+
+- **WHEN** a platform failure has no more specific library code
+- **THEN** the error code is `ERROR_CODE_FILE_IO_FAILED`
+- **AND** `.message` still names the failing operation
+
+#### Scenario: Never store a raw platform number
+
+- **WHEN** any covered file or stream operation fails
+- **THEN** `ErrorResult.code` is one of the documented `ERROR_CODE_*` values
+- **AND** no `errno`, `GetLastError()` value or `HRESULT` is stored verbatim
+
+### Requirement: Path Open Error Mapping
+
+Opening a path SHALL map the remaining platform failures as follows:
+`ENOTDIR` to `ERROR_CODE_FILE_NOT_FOUND`; `ELOOP` to
+`ERROR_CODE_PATH_INVALID`; `ENAMETOOLONG` and `ERROR_FILENAME_EXCED_RANGE` to
+`ERROR_CODE_PATH_TOO_LONG`; `EOVERFLOW` to `ERROR_CODE_INTEGER_OVERFLOW`.
+
+#### Scenario: Missing path component
+
+- **WHEN** a path component exists but is not a directory (`ENOTDIR`)
+- **THEN** the error code is `ERROR_CODE_FILE_NOT_FOUND`
+
+#### Scenario: Symlink loop
+
+- **WHEN** the operating system reports `ELOOP`
+- **THEN** the error code is `ERROR_CODE_PATH_INVALID`
+
+#### Scenario: Over-long path
+
+- **WHEN** the operating system reports `ENAMETOOLONG` or
+  `ERROR_FILENAME_EXCED_RANGE`
+- **THEN** the error code is `ERROR_CODE_PATH_TOO_LONG`
+
+#### Scenario: Offset arithmetic overflow
+
+- **WHEN** the operating system reports `EOVERFLOW`
+- **THEN** the error code is `ERROR_CODE_INTEGER_OVERFLOW`
+
+### Requirement: Operation Error Mapping
+
+Failures of an operation on an already-open descriptor or handle SHALL map
+`EBADF` and `ERROR_INVALID_HANDLE` to `ERROR_CODE_FILE_NOT_OPEN`, `EISDIR` and
+`ENODEV` to `ERROR_CODE_FILE_NOT_REGULAR`, `EACCES`/`EPERM`/`EROFS` and
+`ERROR_ACCESS_DENIED`/`ERROR_WRITE_PROTECT` to
+`ERROR_CODE_PERMISSION_DENIED`, `ERROR_HANDLE_EOF` to
+`ERROR_CODE_FILE_EOF`, and every other failure to
+`ERROR_CODE_FILE_IO_FAILED`. Ring setup and submission failures SHALL never be
+reported with a path code.
+
+#### Scenario: Invalid descriptor
+
+- **WHEN** a read, write or seek fails with `EBADF` or `ERROR_INVALID_HANDLE`
+- **THEN** the error code is `ERROR_CODE_FILE_NOT_OPEN`
+
+#### Scenario: Read at end of handle
+
+- **WHEN** a read on an open handle reports `ERROR_HANDLE_EOF`
+- **THEN** the error code is `ERROR_CODE_FILE_EOF`
+
+#### Scenario: Ring setup failure
+
+- **WHEN** `io_uring_setup` or `io_uring_enter` fails with `EINVAL`
+- **THEN** the error code is `ERROR_CODE_FILE_IO_FAILED`
+- **AND** not `ERROR_CODE_PATH_INVALID`
+
+#### Scenario: IoRing HRESULT
+
+- **WHEN** an IoRing call returns an `HRESULT` whose facility is
+  `FACILITY_WIN32`
+- **THEN** the embedded Win32 code is mapped through the platform table
+
+#### Scenario: Non-Win32 HRESULT
+
+- **WHEN** an `HRESULT` has a facility other than `FACILITY_WIN32`
+- **THEN** the error code is `ERROR_CODE_FILE_IO_FAILED`
 
 ## Constraints
 - Error code 0 ALWAYS indicates no error condition

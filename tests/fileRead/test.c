@@ -272,6 +272,7 @@ void test_fun_read_file_in_memory_offset_beyond_eof()
 	fun_async_await(&read_res, -1);
 	// Attempting to read starting past EOF. Should likely fail as exact bytes are required.
 	ASSERT_ERROR(read_res);
+	assert(GET_FINAL_RESULT(read_res).code == ERROR_CODE_FILE_EOF);
 	// Or, if reading 0 bytes is expected:
 	// ASSERT_NO_ERROR(read_res);
 	// assert(... buffer is unchanged or check bytes read result ...);
@@ -306,6 +307,7 @@ void test_fun_read_file_in_memory_read_beyond_eof()
 	// Since the API requires reading the *exact* number of bytes,
 	// reading fewer bytes than requested should be an error.
 	ASSERT_ERROR(read_res);
+	assert(GET_FINAL_RESULT(read_res).code == ERROR_CODE_FILE_EOF);
 	// If the API allowed partial reads, the check would be:
 	// ASSERT_NO_ERROR(read_res);
 	// // Check that only actual_available bytes were read and buffer content is correct
@@ -336,6 +338,7 @@ void test_fun_read_file_in_memory_non_existent_file()
 	fun_async_await(&read_res, -1);
 	// Should fail because the file doesn't exist.
 	ASSERT_ERROR(read_res);
+	assert(GET_FINAL_RESULT(read_res).code == ERROR_CODE_FILE_NOT_FOUND);
 
 	// Cleanup
 	fun_memory_free(&buffer);

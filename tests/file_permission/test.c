@@ -44,7 +44,7 @@ static void test_read_nonexistent_file(void)
 	AsyncResult read_res = fun_read_file_in_memory(params);
 	fun_async_await(&read_res, -1);
 
-	assert(read_res.error.code != 0);
+	assert(read_res.error.code == ERROR_CODE_FILE_NOT_FOUND);
 
 	fun_memory_free(&buffer);
 	print_test_result("read_nonexistent_file");
@@ -80,7 +80,7 @@ static void test_read_file_no_permission(void)
 	if (fun_error_is_ok(read_res.error))
 		fun_async_await(&read_res, -1);
 
-	assert(read_res.error.code != 0);
+	assert(read_res.error.code == ERROR_CODE_PERMISSION_DENIED);
 
 	fun_memory_free(&buffer);
 	delete_test_file(TEST_FILE_PATH);
@@ -117,7 +117,7 @@ static void test_write_to_readonly_file(void)
 	AsyncResult write_res = fun_write_memory_to_file(params);
 	fun_async_await(&write_res, -1);
 
-	assert(write_res.error.code != 0);
+	assert(write_res.error.code == ERROR_CODE_PERMISSION_DENIED);
 
 	fun_memory_free(&buffer);
 	delete_test_file(TEST_READ_ONLY_PATH);
@@ -126,9 +126,10 @@ static void test_write_to_readonly_file(void)
 
 static void test_write_to_directory(void)
 {
-	Write params = { .file_path = "/tmp",
-					 .input = NULL,
-					 .bytes_to_write = 0,
+	char data = 'x';
+	Write params = { .file_path = ".",
+					 .input = (Memory)&data,
+					 .bytes_to_write = 1,
 					 .offset = 0,
 					 .mode = FILE_MODE_AUTO,
 					 .durability_mode = FILE_DURABILITY_ASYNC };
@@ -137,7 +138,7 @@ static void test_write_to_directory(void)
 	if (fun_error_is_ok(write_res.error))
 		fun_async_await(&write_res, -1);
 
-	assert(write_res.error.code != 0);
+	assert(write_res.error.code == ERROR_CODE_FILE_NOT_REGULAR);
 	print_test_result("write_to_directory");
 }
 
@@ -147,7 +148,7 @@ static void test_read_directory(void)
 	assert(mem_res.error.code == 0 && mem_res.value != NULL);
 	Memory buffer = mem_res.value;
 
-	Read params = { .file_path = "/tmp",
+	Read params = { .file_path = ".",
 					.output = buffer,
 					.bytes_to_read = 1024,
 					.offset = 0,
@@ -157,7 +158,7 @@ static void test_read_directory(void)
 	if (fun_error_is_ok(read_res.error))
 		fun_async_await(&read_res, -1);
 
-	assert(read_res.error.code != 0);
+	assert(read_res.error.code == ERROR_CODE_FILE_NOT_REGULAR);
 
 	fun_memory_free(&buffer);
 	print_test_result("read_directory");

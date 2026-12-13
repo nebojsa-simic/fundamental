@@ -129,6 +129,8 @@ Current test directories:
 - `collections/` - Dynamic arrays
 - `config/` - Configuration cascade, INI parsing, INI key enumeration
 - `console/` - Console I/O
+- `error/` - File/stream error taxonomy: missing file, non-regular target, EOF,
+  permission, lock timeout, platform mapping tables
 - `filesystem/` - Directory and path operations
 - `hashmap/` - Hash map operations
 - `memory/` - Memory allocation

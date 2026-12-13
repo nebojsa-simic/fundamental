@@ -236,7 +236,7 @@ static bool test_fun_read_file_past_end(void)
 	fun_async_await(&result, -1);
 
 	bool success = (result.status == ASYNC_ERROR) &&
-				   result.error.code == ERROR_CODE_INDEX_OUT_OF_BOUNDS;
+				   result.error.code == ERROR_CODE_FILE_EOF;
 
 	fun_memory_free(&buf.value);
 	unlink(TEST_FILENAME);
@@ -271,13 +271,80 @@ static bool test_fun_read_file_offset_past_end(void)
 	fun_async_await(&result, -1);
 
 	bool success = (result.status == ASYNC_ERROR) &&
-				   result.error.code == ERROR_CODE_INDEX_OUT_OF_BOUNDS;
+				   result.error.code == ERROR_CODE_FILE_EOF;
 
 	fun_memory_free(&buf.value);
 	unlink(TEST_FILENAME);
 
 	if (success)
 		printf("%s test_fun_read_file_offset_past_end\n", GREEN_CHECK);
+	return success;
+}
+
+/* The IoRing strategy must report the same short-read error as mmap. */
+static bool test_fun_read_file_ring_past_end(void)
+{
+	const char *content = "tiny";
+	size_t len = strlen(content);
+
+	if (!create_test_file(TEST_FILENAME, content, len))
+		return false;
+
+	/* Probe the ring path first: io_uring may be unavailable (seccomp). */
+	MemoryResult exact = fun_memory_allocate(len);
+	if (fun_error_is_error(exact.error)) {
+		unlink(TEST_FILENAME);
+		return false;
+	}
+
+	Read probe = { .file_path = TEST_FILENAME,
+				   .output = exact.value,
+				   .bytes_to_read = len,
+				   .offset = 0,
+				   .mode = FILE_MODE_RING_BASED };
+	AsyncResult probe_result = fun_read_file_in_memory(probe);
+	fun_async_await(&probe_result, -1);
+
+	if (probe_result.error.message != NULL &&
+		strcmp(probe_result.error.message, "io_uring_setup failed") == 0) {
+		printf("skipped test_fun_read_file_ring_past_end "
+			   "(io_uring unavailable)\n");
+		fun_memory_free(&exact.value);
+		unlink(TEST_FILENAME);
+		return true;
+	}
+
+	bool probe_ok = fun_error_is_ok(probe_result.error) &&
+					memcmp(exact.value, content, len) == 0;
+	fun_memory_free(&exact.value);
+	if (!probe_ok) {
+		unlink(TEST_FILENAME);
+		return false;
+	}
+
+	MemoryResult buf = fun_memory_allocate(16);
+	if (fun_error_is_error(buf.error)) {
+		unlink(TEST_FILENAME);
+		return false;
+	}
+
+	Read params = { .file_path = TEST_FILENAME,
+					.output = buf.value,
+					.bytes_to_read = 16,
+					.offset = 0,
+					.mode = FILE_MODE_RING_BASED };
+
+	AsyncResult result = fun_read_file_in_memory(params);
+	fun_async_await(&result, -1);
+
+	bool success = (result.status == ASYNC_ERROR) &&
+				   result.error.code == ERROR_CODE_FILE_EOF;
+
+	fun_memory_free(&buf.value);
+	unlink(TEST_FILENAME);
+
+	if (success)
+		printf("%s test_fun_read_file_ring_past_end\n", GREEN_CHECK);
 	return success;
 }
 
@@ -299,6 +366,8 @@ int main(void)
 	if (!test_fun_read_file_past_end())
 		failures++;
 	if (!test_fun_read_file_offset_past_end())
+		failures++;
+	if (!test_fun_read_file_ring_past_end())
 		failures++;
 
 	if (failures == 0) {
