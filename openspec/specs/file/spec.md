@@ -237,3 +237,13 @@ On Windows, a ring-based file operation SHALL receive the completion record of t
 - Different FileMode strategies SHOULD optimize for various access patterns
 - Lock handles MUST be released with matching unlock calls
 - Callbacks in file change notification SHOULD avoid blocking the monitoring thread
+- A ring operation (`FILE_MODE_RING_BASED`, or `FILE_MODE_AUTO` once the adaptive
+  state crosses the ring threshold) has no fallback: when `io_uring_setup`
+  (Linux) or `CreateIoRing` (Windows) is refused or unavailable, the operation
+  SHALL fail with the platform error. This is a deliberate choice, not an
+  untreated edge.
+- Positioned reads and writes on one `FileHandle` MUST be safe to call
+  concurrently; closing a handle MUST NOT race an in-flight operation on it.
+- A file opened for a mapped read MUST NOT be truncated while the mapping is in
+  use: the mapping cannot observe shrinkage, and touching a page that was a
+  valid range when the mapping was created faults once the file has shrunk.

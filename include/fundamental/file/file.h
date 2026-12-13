@@ -9,6 +9,23 @@
 // File I/O Core Types
 // ------------------------------------------------------------------
 
+/*
+ * I/O strategy for a read, write or append.
+ *
+ * FILE_MODE_AUTO        - Follow the caller's FileAdaptiveState EMA: below
+ *                         FILE_IOPS_DB_THRESHOLD mmap, above io_uring/IoRing.
+ * FILE_MODE_MMAP        - Map the requested range and copy. Needs no ring.
+ * FILE_MODE_RING_BASED  - Submit to the process-wide ring. There is NO
+ *                         fallback: if io_uring_setup (Linux) or CreateIoRing
+ *                         (Windows) is refused or unavailable - hardened
+ *                         kernels, container seccomp profiles, Windows builds
+ *                         before 22000 - the operation fails with the platform
+ *                         error instead of degrading to a synchronous path.
+ *
+ * These strategies and thresholds are measured. Read AGENTS.md ("File I/O: the
+ * read/write strategies are measured, not incidental") before changing the
+ * strategy set or adding a synchronous read/write mechanism.
+ */
 typedef enum {
 	FILE_MODE_AUTO,
 	FILE_MODE_MMAP,

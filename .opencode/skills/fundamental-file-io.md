@@ -58,7 +58,7 @@ int read_file_example(void)
     });
     
     // STEP 3: Wait for completion
-    fun_async_await(&read_result);
+    fun_async_await(&read_result, -1);
     
     // STEP 4: Check for errors
     if (read_result.status == ASYNC_ERROR) {
@@ -80,7 +80,7 @@ int read_file_example(void)
 
 **Key Points:**
 - Buffer must be pre-allocated (caller-allocated memory pattern)
-- Async operation requires `fun_async_await()` to block until complete
+- Async operation requires `fun_async_await(&result, -1)` to block until complete
 - Always check `read_result.status` for `ASYNC_ERROR`
 - Free memory even on error paths
 
@@ -117,7 +117,7 @@ int write_file_example(void)
     });
     
     // STEP 3: Wait and check
-    fun_async_await(&write_result);
+    fun_async_await(&write_result, -1);
     
     if (write_result.status == ASYNC_ERROR) {
         fun_console_error_line("Failed to write file");
@@ -179,7 +179,7 @@ AsyncResult result = fun_read_file_in_memory((Read){
     .output = buffer,
     .bytes_to_read = 1
 });
-fun_async_await(&result);
+fun_async_await(&result, -1);
 
 if (result.status == ASYNC_ERROR) {
     // File doesn't exist or can't be read
@@ -215,7 +215,7 @@ int append_file_example(void)
         .bytes_to_append = 14  // Length of data
     });
     
-    fun_async_await(&append_result);
+    fun_async_await(&append_result, -1);
     
     if (append_result.status == ASYNC_ERROR) {
         fun_console_error_line("Failed to append");
@@ -259,7 +259,7 @@ int stream_read_example(void)
         4096,  // Buffer size
         FILE_MODE_STANDARD
     );
-    fun_async_await(&open_result);
+    fun_async_await(&open_result, -1);
     
     if (open_result.status == ASYNC_ERROR) {
         fun_console_error_line("Failed to open file");
@@ -273,7 +273,7 @@ int stream_read_example(void)
     while (fun_stream_can_read(stream)) {
         uint64_t bytes_read;
         AsyncResult read_result = fun_stream_read(stream, &bytes_read);
-        fun_async_await(&read_result);
+        fun_async_await(&read_result, -1);
         
         if (read_result.status == ASYNC_ERROR) {
             break;
@@ -314,7 +314,7 @@ Common file operation error codes:
 
 ```c
 AsyncResult result = fun_read_file_in_memory(params);
-fun_async_await(&result);
+fun_async_await(&result, -1);
 
 if (result.status == ASYNC_ERROR) {
     // Handle error based on result.error.code
@@ -359,7 +359,7 @@ fun_memory_free(&r.value);
 ```c
 MemoryResult r = fun_memory_allocate(1024);
 AsyncResult read = fun_read_file_in_memory(...);
-fun_async_await(&read);
+fun_async_await(&read, -1);
 if (read.status == ASYNC_ERROR) {
     return 1;  // LEAK! Buffer not freed
 }
@@ -370,7 +370,7 @@ fun_memory_free(&r.value);
 ```c
 MemoryResult r = fun_memory_allocate(1024);
 AsyncResult read = fun_read_file_in_memory(...);
-fun_async_await(&read);
+fun_async_await(&read, -1);
 if (read.status == ASYNC_ERROR) {
     fun_memory_free(&r.value);  // Free before return
     return 1;

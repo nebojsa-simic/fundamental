@@ -435,6 +435,45 @@ if (inserted.value) {
 
 See `.opencode/skills/fundamental-collections.md` and `tests/hashmap/test.c`.
 
+### File I/O: the read/write strategies are measured, not incidental
+
+`file` has three read/write paths and they are not interchangeable guesses:
+
+- `FILE_MODE_MMAP` — `arch/file/*/fileReadMmap.c`, `fileWriteMmap.c`
+- `FILE_MODE_RING_BASED` — `fileReadRing.c`, `fileWriteRing.c`, `fileAppend.c`
+  (one process-wide io_uring, or a Windows IoRing routed by `ring_shared.h`)
+- `FILE_MODE_AUTO` — `file_adaptive_choose()` in `arch/file/*/fileAdaptive.h`,
+  switching on an EMA: below `FILE_IOPS_DB_THRESHOLD` (50) → mmap, above → ring.
+  The state is caller-owned (`FileAdaptiveState`) and must be zero-initialised.
+
+These thresholds are measured results, not tuning guesses. `pread`/`pwrite` were
+part of that measurement and **lost**; they are absent from the tree on purpose.
+Do not "simplify" the module to a single synchronous `pread`/`ReadFile` engine,
+and do not introduce `pread`/`pwrite` as an optimisation, a fallback, a floor or
+a "cleaner primitive" without before/after numbers from the same harness,
+recorded in the change's `design.md`. A syscall-count argument is not a
+measurement — mmap and the ring both beat `pread` here for reasons that do not
+show up in one.
+
+Two properties follow from the design and must not be silently changed:
+
+- **No fallback.** If `io_uring_setup` (Linux) or `CreateIoRing` (Windows) is
+  refused or unavailable — Docker's default seccomp profile, `io_uring_disabled`,
+  Windows builds before 22000 — the operation fails with the platform error. It
+  does not degrade to a synchronous path. This is deliberate.
+- **Positioned I/O on Windows uses `OVERLAPPED` offsets** (or the ring's
+  `fileOffset`), never `SetFilePointerEx` + `ReadFile`: `SetFilePointerEx` moves
+  the handle's shared file pointer, so a NULL-`OVERLAPPED` read serves whatever
+  position another caller set last. `fileReadStandard.h` is UNREFERENCED and
+  must stay that way. `SetFilePointerEx` still works for extending a file before
+  `SetEndOfFile`, including on a `FILE_FLAG_OVERLAPPED` handle.
+
+A `FileHandle` that may use either strategy is opened with
+`FILE_FLAG_OVERLAPPED`, because `CreateFileMappingW`/`MapViewOfFile` work on such
+a handle — measured, not assumed (spike recorded in the issue #18 plan).
+Concurrent positioned reads on one handle are therefore safe; only `close` must
+not race an in-flight operation.
+
 ### Freestanding Linux runtime invariants
 
 `demos/trace` and `demos/gpt-demo` are built with `-nostdlib -ffreestanding`.
@@ -533,10 +572,45 @@ Demo-specific traps (line endings, executable bits, ignored binaries) live in
 
 ### Async Pattern
 
-- Async operations follow `AsyncResult`/`AsyncStatus` pattern for non-blocking operations
-- Use `fun_async_await(&result)` for blocking wait
-- Status values: `ASYNC_PENDING`, `ASYNC_COMPLETED`, `ASYNC_ERROR`
-- Functions return immediately as `AsyncResult` which can be polled later
+- Async operations follow `AsyncResult`/`AsyncStatus` for non-blocking work.
+  Status values: `ASYNC_PENDING`, `ASYNC_COMPLETED`, `ASYNC_ERROR`.
+- The blocking wait is
+  `CanReturnError(void) fun_async_await(AsyncResult *result, int timeout_ms)` —
+  the timeout argument is **required**: `-1` blocks indefinitely, `0` polls
+  once and cancels the operation if it is still pending, `>0` waits that many
+  milliseconds.
+- It returns `voidResult` and leaves the terminal status in the result. On
+  timeout it sets `result->status = ASYNC_ERROR` and
+  `result->error = ERROR_RESULT_ASYNC_TIMEOUT`, and the result is then terminal
+  — do not poll it again. The poll function receives one final call with the
+  timeout error pre-set so it can release what it owns, which is why an
+  operation's poll checks `result->error.code == ERROR_CODE_ASYNC_TIMEOUT` at
+  entry.
+- Byte counts and other outputs come back through caller-supplied out-parameters
+  (`size_t *got`), never as the async result type. `ASYNC_COMPLETED` with
+  `got == 0` is a valid terminal outcome (EOF); it is not an error.
+- `fun_async_await_all(AsyncResult **results, size_t count, int timeout_ms)`
+  waits for several results under one wall-clock deadline.
+- `ErrorResult fun_async_await_result(AsyncResult result, int timeout_ms)` is the
+  by-value form for a freshly created result whose status you never inspect. It
+  consumes the result and returns only the error, which keeps one-shot call
+  sites to one line. The caller's copy must not be awaited, polled or inspected
+  afterwards:
+  `if (fun_error_is_error(fun_async_await_result(fun_something(...), -1))) ...`
+
+```c
+/* observable result */
+AsyncResult result = fun_something(...);
+(void)fun_async_await(&result, -1);
+if (result.status != ASYNC_COMPLETED) {
+	/* result.error carries the cause: operation failure or ASYNC_TIMEOUT */
+}
+
+/* one-shot: only the error matters, the result is consumed */
+if (fun_error_is_error(fun_async_await_result(fun_something(...), -1))) {
+	/* same error codes, no status to inspect */
+}
+```
 
 ### Test Organization
 
