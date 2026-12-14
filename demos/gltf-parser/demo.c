@@ -1,5 +1,6 @@
 // glTF Parser Demo — Streaming via Fundamental Library
-// Reads Sponza.gltf (167KB) in 4KB chunks, parses incrementally
+// Reads Sponza.gltf (175,749 bytes) in 4 KiB chunks through a bounded 64 KiB
+// parse window, compacting the window after each chunk's tokens.
 
 #include "fundamental/console/console.h"
 #include "fundamental/string/string.h"
@@ -8,7 +9,8 @@
 #include "fundamental/async/async.h"
 #include "fundamental/json/json.h"
 
-#define BUF_SIZE 4096
+#define READ_SIZE 4096
+#define PARSE_CAPACITY 65536
 
 static void print_count(const char *label, int64_t count)
 {
@@ -21,34 +23,64 @@ static void print_count(const char *label, int64_t count)
 	fun_console_write_line(buf);
 }
 
+// Grows the parse window when the retained bytes plus the read that is about to
+// land no longer fit. The condition is a range, not `retained == capacity`.
+static bool grow_parse_window(Memory *parse_memory, FunJsonState *state,
+							  uint64_t *capacity, uint64_t needed)
+{
+	if (needed <= *capacity)
+		return true;
+
+	uint64_t wanted = *capacity;
+	while (wanted < needed)
+		wanted *= 2;
+
+	MemoryResult grown = fun_memory_reallocate(*parse_memory, (size_t)wanted);
+	if (fun_error_is_error(grown.error))
+		return false;
+
+	*parse_memory = grown.value;
+	*capacity = wanted;
+	state->_data = (char *)grown.value;
+	return true;
+}
+
 int cli_main(int argc, const char **argv)
 {
 	(void)argc;
 	(void)argv;
 
-	// --- Allocate buffer for stream + JSON parser ---
-	MemoryResult mem = fun_memory_allocate(BUF_SIZE);
-	if (fun_error_is_error(mem.error)) {
+	// --- Read buffer for the stream, separate parse window for the parser ---
+	MemoryResult read_memory = fun_memory_allocate(READ_SIZE);
+	if (fun_error_is_error(read_memory.error)) {
 		fun_console_write_line("ERR: memory allocation failed");
 		return 1;
 	}
-	char *data = (char *)mem.value;
 
-	// --- Open file stream ---
-	AsyncResult open =
-		fun_stream_create_file_read("Sponza.gltf", mem.value, BUF_SIZE, 0);
-	fun_async_await(&open, -1);
-
-	if (open.status != ASYNC_COMPLETED) {
-		fun_console_write_line("ERR: failed to open file");
-		(void)fun_memory_free(&mem.value);
+	MemoryResult parse_memory = fun_memory_allocate(PARSE_CAPACITY);
+	if (fun_error_is_error(parse_memory.error)) {
+		fun_console_write_line("ERR: memory allocation failed");
+		(void)fun_memory_free(&read_memory.value);
 		return 1;
 	}
-	void *stream = open.state;
+	char *parse = (char *)parse_memory.value;
+	uint64_t capacity = PARSE_CAPACITY;
 
-	// --- Init JSON parser on empty buffer ---
+	// --- Open file stream ---
+	AsyncResult open = fun_stream_create_file_read(
+		"Sponza.gltf", read_memory.value, READ_SIZE, 0);
+	fun_async_await(&open, -1);
+	if (open.status != ASYNC_COMPLETED) {
+		fun_console_write_line("ERR: failed to open file");
+		(void)fun_memory_free(&read_memory.value);
+		(void)fun_memory_free(&parse_memory.value);
+		return 1;
+	}
+	FileStream *stream = (FileStream *)open.state;
+
+	// --- Init JSON parser on an empty window ---
 	FunJsonState state;
-	fun_json_init(&state, data, 0);
+	fun_json_init(&state, parse, 0);
 
 	fun_console_write_line("=== Streaming glTF Parser ===");
 	fun_console_write_line("");
@@ -57,29 +89,64 @@ int cli_main(int argc, const char **argv)
 	int64_t scalar_count = 0, vec2_count = 0, vec3_count = 0, vec4_count = 0;
 	int64_t chunks = 0;
 	bool type_key_active = false;
+	uint64_t retained = 0;
+	int exit_code = 0;
+	// Caller-side truncation detection: only the caller knows that its input
+	// is exhausted, so a window that still ends inside a token at EOF is a
+	// truncated document, not a finished one.
+	FunJsonTokenType last_stop = FUN_JSON_INCOMPLETE;
 
 	// --- Read + parse loop ---
 	while (1) {
-		uint64_t bytes_read;
+		uint64_t bytes_read = 0;
 		AsyncResult read_result = fun_stream_read(stream, &bytes_read);
 		fun_async_await(&read_result, -1);
-
-		if (bytes_read == 0 || read_result.status != ASYNC_COMPLETED)
+		if (read_result.status != ASYNC_COMPLETED) {
+			fun_console_write_line("ERR: stream read failed");
+			exit_code = 1;
+			break;
+		}
+		if (bytes_read == 0)
 			break;
 		chunks++;
 
-		uint64_t new_len = state._len + bytes_read;
-		fun_json_feed(&state, new_len);
+		if (!grow_parse_window(&parse_memory.value, &state, &capacity,
+							   retained + bytes_read)) {
+			fun_console_write_line("ERR: parse window growth failed");
+			exit_code = 1;
+			break;
+		}
+		parse = (char *)parse_memory.value;
+
+		voidResult copied =
+			fun_memory_copy(read_memory.value, parse + retained, bytes_read);
+		if (fun_error_is_error(copied.error)) {
+			fun_console_write_line("ERR: buffer copy failed");
+			exit_code = 1;
+			break;
+		}
+		retained += bytes_read;
+
+		// The caller owns the window length: retained bytes plus this read.
+		ErrorResult fed = fun_json_feed(&state, retained);
+		if (fun_error_is_error(fed)) {
+			fun_console_write_line(fed.message);
+			exit_code = 1;
+			break;
+		}
 
 		FunJsonToken t;
 		while (1) {
 			ErrorResult err = fun_json_next(&state, &t);
-			if (fun_error_is_error(err))
+			if (fun_error_is_error(err)) {
+				fun_console_write_line(err.message);
+				exit_code = 1;
 				break;
-			if (t.type == FUN_JSON_INCOMPLETE)
+			}
+			if (t.type == FUN_JSON_INCOMPLETE || t.type == FUN_JSON_TOKEN_END) {
+				last_stop = t.type;
 				break;
-			if (t.type == FUN_JSON_TOKEN_END)
-				break;
+			}
 
 			switch (t.type) {
 			case FUN_JSON_OBJECT_START:
@@ -117,14 +184,42 @@ int cli_main(int argc, const char **argv)
 				break;
 			}
 		}
+		if (exit_code != 0)
+			break;
+
+		// Token values point into the window, so they are consumed above
+		// before the window shifts.
+		uint64_tResult compacted = fun_json_compact(&state);
+		if (fun_error_is_error(compacted.error)) {
+			fun_console_write_line(compacted.error.message);
+			exit_code = 1;
+			break;
+		}
+		retained = compacted.value;
 	}
 
 	// --- Cleanup ---
 	fun_stream_destroy(stream);
-	(void)fun_memory_free(&mem.value);
+	(void)fun_memory_free(&read_memory.value);
+	(void)fun_memory_free(&parse_memory.value);
+
+	if (exit_code != 0)
+		return exit_code;
+
+	// The last drain must have reached the end of the document and unwound every
+	// container: a pending token at EOF means the file stopped mid-value (a bare
+	// scalar root such as `42` is legitimately incomplete without a delimiter),
+	// and a non-zero depth means the root object/array was never closed. The
+	// parser cannot report either on its own, because a drained window and a
+	// finished document both yield FUN_JSON_TOKEN_END.
+	if (last_stop != FUN_JSON_TOKEN_END || state._depth != 0) {
+		fun_console_write_line("ERR: incomplete JSON document");
+		return 1;
+	}
 
 	fun_console_write_line("Token counts:");
 	print_count("objects (starts)", obj_starts);
+	print_count("objects (ends)", obj_ends);
 	print_count("keys", keys);
 	print_count("strings", strings);
 	print_count("numbers", numbers);
