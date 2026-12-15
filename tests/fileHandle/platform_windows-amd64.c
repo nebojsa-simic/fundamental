@@ -189,6 +189,14 @@ TestCaseOutcome test_platform_unknown_size_read(const char *scratch_path)
 					  FILE_MODE_RING_BASED),
 		-1));
 
+	/*
+	 * Ordering precondition: the read below is submitted only after the
+	 * 4-byte write completed. The pipe is PIPE_TYPE_BYTE | PIPE_WAIT with a
+	 * 64-byte buffer, so WriteFile returns once the bytes are buffered and
+	 * written == 4 means they are there. Do not move the read ahead of this
+	 * gate: it would then race the producer and the completion would not be
+	 * the fixture's bytes.
+	 */
 	DWORD written = 0;
 	bool wrote = opened && WriteFile(server, "data", 4, &written, NULL) &&
 				 written == 4;

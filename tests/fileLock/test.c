@@ -3,6 +3,14 @@
 #include "fundamental/memory/memory.h"
 #include "fundamental/async/async.h"
 
+#include "../file_fixture.h"
+
+/* Lock targets are scratch space: created before the first case, removed
+   after the last unlock, so a clean tree can run the suite. */
+static const char *const g_lock_targets[] = { "test_lock.txt",
+											  "test_lock_exclusive.txt" };
+#define LOCK_TARGET_COUNT (sizeof g_lock_targets / sizeof g_lock_targets[0])
+
 bool test_fun_lock_file_basic(void)
 {
 	FileLockHandle lockHandle;
@@ -68,25 +76,48 @@ bool test_fun_unlock_file_invalid_handle(void)
 	return success;
 }
 
+static void remove_lock_targets(void)
+{
+	for (size_t index = 0; index < LOCK_TARGET_COUNT; ++index)
+		(void)test_fixture_remove(g_lock_targets[index]);
+}
+
+static bool create_lock_targets(void)
+{
+	for (size_t index = 0; index < LOCK_TARGET_COUNT; ++index) {
+		if (!test_fixture_create(g_lock_targets[index])) {
+			/* Do not leave the fixtures this call already made behind. */
+			remove_lock_targets();
+			return false;
+		}
+	}
+	return true;
+}
+
 int main()
 {
+	int exit_code = 0;
+
 	fun_console_write_line("Running file lock module tests:");
 
-	if (!test_fun_lock_file_basic()) {
+	if (!create_lock_targets()) {
+		fun_console_write_line("Creating the lock targets failed");
+		exit_code = 1;
+	} else if (!test_fun_lock_file_basic()) {
 		fun_console_write_line("Basic lock test failed");
-		return 1;
-	}
-
-	if (!test_fun_lock_unavailable_file()) {
+		exit_code = 1;
+	} else if (!test_fun_lock_unavailable_file()) {
 		fun_console_write_line("Unavailable file test failed");
-		return 1;
-	}
-
-	if (!test_fun_unlock_file_invalid_handle()) {
+		exit_code = 1;
+	} else if (!test_fun_unlock_file_invalid_handle()) {
 		fun_console_write_line("Unlock invalid file failed");
-		return 1;
+		exit_code = 1;
 	}
 
-	fun_console_write_line("All file lock tests passed!");
-	return 0;
+	/* Single cleanup path: every exit above reaches it. */
+	remove_lock_targets();
+
+	if (exit_code == 0)
+		fun_console_write_line("All file lock tests passed!");
+	return exit_code;
 }

@@ -665,6 +665,18 @@ if (fun_error_is_error(fun_async_await_result(fun_something(...), -1))) {
   `#ifdef _WIN32`, `windows.h`, `pthread.h`, socket types or thread
   calls. `tests/fileRead` (`test.c` / `test_linux.c`) is the older,
   file-scoped example.
+- **A suite creates the fixtures it cannot check in.** A scratch lock
+  target, a FIFO or a named pipe is created at run time through the
+  test-only fixture seam — `tests/file_fixture.h` plus one unit per
+  platform (`tests/file_fixture_<platform>.c`) selected by the suite's
+  build script — before the first case that uses it, idempotently, and
+  removed once no case needs it. Creation never truncates an existing
+  fixture and removal succeeds when the path is already gone, so a
+  second run and a run that died before its cleanup both pass. The
+  units live under `tests/`, are not vendored, and keep shared sources
+  free of platform includes and file-descriptor types. Immutable
+  reference data may stay checked in. See
+  `openspec/specs/test-fixtures/spec.md`.
 - Test names start with `test_` and follow function-under-test naming
 - Include negative tests (expected failures) to verify error handling
 - Test output convention (match the existing suites, e.g. `tests/crypto`):

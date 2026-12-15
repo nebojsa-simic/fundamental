@@ -3,6 +3,7 @@ gcc \
     --std=c17 -Os \
     -I ../../include \
     test.c \
+    ../file_fixture_linux-amd64.c \
     ../../arch/file/linux-amd64/fileLock.c \
     ../../arch/memory/linux-amd64/memory.c \
     ../../src/async/async.c \

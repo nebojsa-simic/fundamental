@@ -4,6 +4,18 @@
 #include "fundamental/async/async.h"
 #include "fundamental/console/console.h"
 
+#include "../file_fixture.h"
+
+/* Lock targets are scratch space: created before the first case, removed
+   after the last one, so a clean tree can run the suite. The null-handle case
+   needs no target: fun_lock_file rejects a NULL handle before it touches the
+   path. */
+static const char *const g_lock_targets[] = { "test_concurrent_lock.txt",
+											  "test_concurrent_timeout.txt",
+											  "test_concurrent_held.txt",
+											  "test_concurrent_relock.txt" };
+#define LOCK_TARGET_COUNT (sizeof g_lock_targets / sizeof g_lock_targets[0])
+
 static bool test_lock_file_basic(void)
 {
 	FileLockHandle handle = { .state = NULL };
@@ -108,46 +120,70 @@ static bool test_lock_file_null_handle(void)
 {
 	ErrorResult result = fun_lock_file("test_concurrent_null_handle.txt", NULL);
 
-	bool success = fun_error_is_error(result);
+	/* The handle is validated before the path is touched, so the code is
+	   NULL_POINTER and not FILE_NOT_FOUND for the absent target. */
+	bool success = fun_error_is_error(result) &&
+				   result.code == ERROR_CODE_NULL_POINTER;
 
 	if (success)
 		fun_console_write_line("✓ test_lock_file_null_handle passed");
 	return success;
 }
 
+static void remove_lock_targets(void)
+{
+	for (size_t index = 0; index < LOCK_TARGET_COUNT; ++index)
+		(void)test_fixture_remove(g_lock_targets[index]);
+}
+
+static bool create_lock_targets(void)
+{
+	for (size_t index = 0; index < LOCK_TARGET_COUNT; ++index) {
+		if (!test_fixture_create(g_lock_targets[index])) {
+			/* Do not leave the fixtures this call already made behind. */
+			remove_lock_targets();
+			return false;
+		}
+	}
+	return true;
+}
+
 int main(void)
 {
+	int exit_code = 0;
+
 	fun_console_write_line("Running concurrent file tests:");
 
-	if (!test_lock_file_basic()) {
+	if (!create_lock_targets()) {
+		fun_console_write_line("Creating the lock targets failed");
+		exit_code = 1;
+	} else if (!test_lock_file_basic()) {
 		fun_console_write_line("Basic lock test failed");
-		return 1;
-	}
-	if (!test_lock_file_with_timeout()) {
+		exit_code = 1;
+	} else if (!test_lock_file_with_timeout()) {
 		fun_console_write_line("Lock with timeout test failed");
-		return 1;
-	}
-	if (!test_lock_already_locked_file()) {
+		exit_code = 1;
+	} else if (!test_lock_already_locked_file()) {
 		fun_console_write_line("Already-locked file test failed");
-		return 1;
-	}
-	if (!test_lock_after_unlock()) {
+		exit_code = 1;
+	} else if (!test_lock_after_unlock()) {
 		fun_console_write_line("Lock after unlock test failed");
-		return 1;
-	}
-	if (!test_unlock_invalid_handle()) {
+		exit_code = 1;
+	} else if (!test_unlock_invalid_handle()) {
 		fun_console_write_line("Unlock invalid handle test failed");
-		return 1;
-	}
-	if (!test_lock_file_null_path()) {
+		exit_code = 1;
+	} else if (!test_lock_file_null_path()) {
 		fun_console_write_line("Lock null path test failed");
-		return 1;
-	}
-	if (!test_lock_file_null_handle()) {
+		exit_code = 1;
+	} else if (!test_lock_file_null_handle()) {
 		fun_console_write_line("Lock null handle test failed");
-		return 1;
+		exit_code = 1;
 	}
 
-	fun_console_write_line("All concurrent file tests passed!");
-	return 0;
+	/* Single cleanup path: every exit above reaches it. */
+	remove_lock_targets();
+
+	if (exit_code == 0)
+		fun_console_write_line("All concurrent file tests passed!");
+	return exit_code;
 }

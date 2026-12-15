@@ -169,7 +169,28 @@ TestCaseOutcome test_platform_unknown_size_read(const char *scratch_path)
 	if (!test_platform_create_fifo(scratch_path))
 		return TEST_CASE_SKIP;
 
-	struct writer_job job = { .path = scratch_path, .length = 4, .ok = 0 };
+	/*
+	 * The writer blocks in open(O_WRONLY) until a reader exists, so the
+	 * reading handle is opened first and the writer joined before the read
+	 * is submitted: joining after the read would submit it against a pipe
+	 * the writer may not have written to yet, so the completion would not
+	 * be the fixture's 4 buffered bytes.
+	 *
+	 * This order relies on fun_file_open completing the OS open
+	 * synchronously (arch/file/linux-amd64/fileHandle.c does): the open is
+	 * what unblocks the writer. A deferred open would leave the join below
+	 * waiting on a writer that is still in open(O_WRONLY), which is a hang
+	 * rather than a failure.
+	 *
+	 * The job is static because the detach on the open-failure path below
+	 * can outlive this frame: a detached writer must not point at stack
+	 * storage of a function that has returned. The suite is sequential and
+	 * concurrent runs are separate processes, so one static is safe.
+	 */
+	static struct writer_job job;
+	job.path = scratch_path;
+	job.length = 4;
+	job.ok = 0;
 	pthread_t writer;
 	if (pthread_create(&writer, NULL, fifo_writer, &job) != 0) {
 		unlink(scratch_path);
@@ -183,19 +204,29 @@ TestCaseOutcome test_platform_unknown_size_read(const char *scratch_path)
 					  FILE_MODE_RING_BASED),
 		-1));
 
+	if (!opened) {
+		/* No reader ever existed, so the writer is still blocked in
+		   open(O_WRONLY): joining it would hang. Detach it and let the
+		   process exit reap it, so the case reports a failure. */
+		(void)pthread_detach(writer);
+		unlink(scratch_path);
+		return TEST_CASE_FAIL;
+	}
+
+	/* The writer has written 4 bytes and closed its end. */
+	pthread_join(writer, NULL);
+
 	char buffer[16] = { 0 };
 	size_t got = 0;
 	bool ok =
-		opened &&
+		job.ok &&
 		fun_error_is_ok(fun_async_await_result(
 			fun_file_read_at(&handle, 0, buffer, sizeof buffer, &got), -1)) &&
 		got == 4 && memcmp(buffer, "data", 4) == 0;
-	if (opened)
-		(void)fun_async_await_result(fun_file_close(&handle), -1);
+	(void)fun_async_await_result(fun_file_close(&handle), -1);
 
-	pthread_join(writer, NULL);
 	unlink(scratch_path);
-	return (ok && job.ok) ? TEST_CASE_PASS : TEST_CASE_FAIL;
+	return ok ? TEST_CASE_PASS : TEST_CASE_FAIL;
 }
 
 TestCaseOutcome test_platform_write_non_regular(const char *scratch_path)
