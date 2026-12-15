@@ -31,31 +31,39 @@ static int read_prompt_file(const char *path, char *out, size_t out_size)
 		return -1;
 	Memory buffer = buf_res.value;
 
-	AsyncResult open_res =
-		fun_stream_create_file_read(path, buffer, CHUNK_SIZE, FILE_MODE_AUTO);
-	fun_async_await(&open_res, -1);
-	if (fun_error_is_error(open_res.error)) {
+	FileHandle handle = { 0 };
+	if (fun_error_is_error(fun_async_await_result(
+			fun_file_open(&handle, path, FUN_FILE_READ, FILE_MODE_AUTO), -1))) {
 		fun_memory_free(&buffer);
 		return -1;
 	}
-	FileStream *stream = (FileStream *)open_res.state;
 
-	size_t out_len = 0;
-	while (!fun_stream_is_end_of_stream(stream)) {
-		uint64_t bytes_read = 0;
-		AsyncResult read_res = fun_stream_read(stream, &bytes_read);
-		fun_async_await(&read_res, -1);
-		if (fun_error_is_error(read_res.error))
-			break;
-		if (bytes_read > 0) {
-			if (out_len + bytes_read >= out_size)
-				bytes_read = out_size - out_len - 1;
-			fun_memory_copy(buffer, out + out_len, bytes_read);
-			out_len += (size_t)bytes_read;
-		}
+	FunFileStreamState stream_state = { 0 };
+	FunStream stream = { 0 };
+	if (fun_error_is_error(fun_async_await_result(
+			fun_stream_from_file(&stream_state, &handle, &stream), -1))) {
+		(void)fun_async_await_result(fun_file_close(&handle), -1);
+		fun_memory_free(&buffer);
+		return -1;
 	}
 
-	fun_stream_destroy(stream);
+	size_t out_len = 0;
+	for (;;) {
+		size_t bytes_read = 0;
+		if (fun_error_is_error(fun_async_await_result(
+				fun_stream_read(&stream, buffer, (size_t)CHUNK_SIZE,
+								&bytes_read),
+				-1)))
+			break;
+		if (bytes_read == 0)
+			break;
+		if (out_len + bytes_read >= out_size)
+			bytes_read = out_size - out_len - 1;
+		fun_memory_copy(buffer, out + out_len, bytes_read);
+		out_len += bytes_read;
+	}
+
+	(void)fun_async_await_result(fun_file_close(&handle), -1);
 	fun_memory_free(&buffer);
 
 	out[out_len] = '\0';

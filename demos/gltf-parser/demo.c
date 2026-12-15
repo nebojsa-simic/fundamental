@@ -66,17 +66,27 @@ int cli_main(int argc, const char **argv)
 	char *parse = (char *)parse_memory.value;
 	uint64_t capacity = PARSE_CAPACITY;
 
-	// --- Open file stream ---
-	AsyncResult open = fun_stream_create_file_read(
-		"Sponza.gltf", read_memory.value, READ_SIZE, 0);
-	fun_async_await(&open, -1);
-	if (open.status != ASYNC_COMPLETED) {
+	// --- Open the file and wrap it in a stream over the handle ---
+	FileHandle handle = { 0 };
+	if (fun_error_is_error(
+			fun_async_await_result(fun_file_open(&handle, "Sponza.gltf",
+												 FUN_FILE_READ, FILE_MODE_AUTO),
+								   -1))) {
 		fun_console_write_line("ERR: failed to open file");
 		(void)fun_memory_free(&read_memory.value);
 		(void)fun_memory_free(&parse_memory.value);
 		return 1;
 	}
-	FileStream *stream = (FileStream *)open.state;
+	FunFileStreamState stream_state = { 0 };
+	FunStream stream = { 0 };
+	if (fun_error_is_error(fun_async_await_result(
+			fun_stream_from_file(&stream_state, &handle, &stream), -1))) {
+		fun_console_write_line("ERR: failed to open file");
+		(void)fun_async_await_result(fun_file_close(&handle), -1);
+		(void)fun_memory_free(&read_memory.value);
+		(void)fun_memory_free(&parse_memory.value);
+		return 1;
+	}
 
 	// --- Init JSON parser on an empty window ---
 	FunJsonState state;
@@ -98,10 +108,11 @@ int cli_main(int argc, const char **argv)
 
 	// --- Read + parse loop ---
 	while (1) {
-		uint64_t bytes_read = 0;
-		AsyncResult read_result = fun_stream_read(stream, &bytes_read);
-		fun_async_await(&read_result, -1);
-		if (read_result.status != ASYNC_COMPLETED) {
+		size_t bytes_read = 0;
+		if (fun_error_is_error(fun_async_await_result(
+				fun_stream_read(&stream, read_memory.value, READ_SIZE,
+								&bytes_read),
+				-1))) {
 			fun_console_write_line("ERR: stream read failed");
 			exit_code = 1;
 			break;
@@ -199,7 +210,7 @@ int cli_main(int argc, const char **argv)
 	}
 
 	// --- Cleanup ---
-	fun_stream_destroy(stream);
+	(void)fun_async_await_result(fun_file_close(&handle), -1);
 	(void)fun_memory_free(&read_memory.value);
 	(void)fun_memory_free(&parse_memory.value);
 

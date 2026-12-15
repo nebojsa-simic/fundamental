@@ -1,22 +1,13 @@
 @ECHO OFF
 
-REM Compile main test suite
+REM Compile - no arch/stream unit: reads go through the handle API.
 gcc ^
     --std=c17 -Os ^
     -I ../../include ^
     test.c ^
-    testFileStreamError.c ^
-    testFileStreamLifecycle.c ^
-    testFileStreamRead.c ^
-    testFileStreamWrite.c ^
-    testStreamCanWrite.c ^
-    testFileStreamAdvanced.c ^
-    ../../src/stream/streamFile.c ^
-    ../../src/stream/streamLifecycle.c ^
-    ../../src/stream/streamFlow.c ^
-    ../../arch/stream/windows-amd64/streamOpen.c ^
-    ../../arch/stream/windows-amd64/streamRead.c ^
-    ../../arch/stream/windows-amd64/streamWrite.c ^
+    ../../src/stream/streamFromFile.c ^
+    ../../src/stream/streamFromMemory.c ^
+    ../../src/stream/streamRead.c ^
     ../../arch/file/windows-amd64/fileReadMmap.c ^
     ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
@@ -38,5 +29,4 @@ strip --strip-unneeded test.exe
 if errorlevel 1 exit /b 1
 
 echo Stream module tests built successfully!
-echo All tests including write functionality are now included.
 exit /b 0

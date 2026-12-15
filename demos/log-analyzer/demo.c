@@ -147,36 +147,45 @@ int cli_main(int argc, const char **argv)
 	}
 	Memory buffer = buffer_result.value;
 
-	AsyncResult open_result = fun_stream_create_file_read(
-		file_path, buffer, CHUNK_SIZE, FILE_MODE_AUTO);
-	fun_async_await(&open_result, -1);
-
-	if (fun_error_is_error(open_result.error)) {
+	FileHandle handle = { 0 };
+	if (fun_error_is_error(fun_async_await_result(
+			fun_file_open(&handle, file_path, FUN_FILE_READ, FILE_MODE_AUTO),
+			-1))) {
 		fun_console_write_line("Failed to open file: ");
 		fun_console_write_line(file_path);
 		fun_memory_free(&buffer);
 		return 1;
 	}
 
-	FileStream *stream = (FileStream *)open_result.state;
+	FunFileStreamState stream_state = { 0 };
+	FunStream stream = { 0 };
+	if (fun_error_is_error(fun_async_await_result(
+			fun_stream_from_file(&stream_state, &handle, &stream), -1))) {
+		fun_console_write_line("Failed to open file: ");
+		fun_console_write_line(file_path);
+		(void)fun_async_await_result(fun_file_close(&handle), -1);
+		fun_memory_free(&buffer);
+		return 1;
+	}
 
 	LogStats stats = { 0 };
 	char carry_over[8192] = { 0 };
 	uint64_t carry_len = 0;
 
-	while (!fun_stream_is_end_of_stream(stream)) {
-		uint64_t bytes_read = 0;
-		AsyncResult read_result = fun_stream_read(stream, &bytes_read);
-		fun_async_await(&read_result, -1);
-
-		if (fun_error_is_error(read_result.error)) {
+	for (;;) {
+		size_t bytes_read = 0;
+		if (fun_error_is_error(fun_async_await_result(
+				fun_stream_read(&stream, buffer, (size_t)CHUNK_SIZE,
+								&bytes_read),
+				-1))) {
 			break;
 		}
 
-		if (bytes_read > 0) {
-			parse_chunk((char *)buffer, bytes_read, &stats, carry_over,
-						&carry_len, sizeof(carry_over));
-		}
+		if (bytes_read == 0)
+			break;
+
+		parse_chunk((char *)buffer, (uint64_t)bytes_read, &stats, carry_over,
+					&carry_len, sizeof(carry_over));
 	}
 
 	if (carry_len > 0) {
@@ -184,7 +193,7 @@ int cli_main(int argc, const char **argv)
 		parse_log_line(carry_over, &stats);
 	}
 
-	fun_stream_destroy(stream);
+	(void)fun_async_await_result(fun_file_close(&handle), -1);
 	fun_memory_free(&buffer);
 
 	char output[512];

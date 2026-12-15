@@ -1,134 +1,186 @@
 # Stream Module Specification
 
 ## Purpose
-Stream module provides asynchronous file I/O operations with buffering, allowing non-blocking read/write to files using platform-appropriate mechanisms.
+The stream module provides a pull-based, provider-driven byte-stream abstraction for reading byte sequences from a file (via a caller-owned `FileHandle`) or from a caller-owned memory buffer.
 
 ## Requirements
 
-### Requirement: Stream Creation
-The stream module SHALL provide functions to open streams for file operations.
+### Requirement: Stream Type and VTable
 
-#### Scenario: Open read-only file stream
-- **WHEN** fun_stream_create_file_read(file_path, buffer, buffer_size, file_mode) is called with valid params
-- **THEN** FileStream for reading is created
-- **AND** stream.status is ASYNC_PENDING initially
-- **AND** caller-provided buffer is associated with stream
+The stream module SHALL define a `FunStreamVTable` with `read` and `close` function pointers, a `FunStream` struct pairing a vtable pointer with opaque state, and provider state structs `FunFileStreamState` and `FunMemoryStreamState`. All types SHALL be caller-allocated and visible in the public header.
 
-#### Scenario: Create file stream with invalid parameters
-- **WHEN** fun_stream_open is called with NULL buffer or file_path
-- **THEN** AsyncResult.status returns ASYNC_ERROR
-- **AND** error.code indicates ERROR_CODE_NULL_POINTER
+#### Scenario: Stream struct layout
 
-### Requirement: Stream Lifecycle
-The stream module SHALL provide functions to close and destroy streams safely.
+- **WHEN** `FunStream` is inspected
+- **THEN** it SHALL contain a `const FunStreamVTable *vtable` and a `void *state`
+- **AND** `FunStreamVTable` SHALL contain `AsyncStatus (*read)(void *, void *, size_t, size_t *, ErrorResult *)` and `AsyncStatus (*close)(void *)`
 
-#### Scenario: Close stream properly
-- **WHEN** fun_stream_close(stream) is called with valid stream
-- **THEN** stream resources are released
-- **AND** file handle is closed
-- **AND** internal state is freed
-- **AND** AsyncResult with ASYNC_COMPLETED status is returned
+#### Scenario: Provider state structs are caller-owned
 
-#### Scenario: Destroy stream instance
-- **WHEN** fun_stream_destroy(stream) is called with valid stream
-- **THEN** stream including internal resources is cleaned up
-- **AND** memory occupied by stream is freed
+- **WHEN** `FunFileStreamState` is inspected
+- **THEN** it SHALL contain a `FileHandle *handle` and a `uint64_t offset`
+- **WHEN** `FunMemoryStreamState` is inspected
+- **THEN** it SHALL contain a `const void *data`, a `size_t length` and a `size_t offset`
 
-### Requirement: Read Operations
-The stream module SHALL provide functions for asynchronous read operations.
+### Requirement: File Stream Construction
 
-#### Scenario: Read from stream
-- **WHEN** fun_stream_read(stream, bytes_read) is called with valid stream
-- **THEN** data is read asynchronously into associated buffer
-- **AND** bytes_read reports the amount actually read
-- **AND** AsyncResult.status remains ASYNC_PENDING during operation
+`fun_stream_from_file(FunFileStreamState *state, FileHandle *h, FunStream *out)` SHALL return an `AsyncResult` and SHALL initialize the state with the given handle, reset the offset to zero, and populate `out` with the file vtable. The file handle SHALL remain caller-owned; the stream SHALL NOT close it.
 
-### Requirement: Write Operations
-The stream module SHALL provide functions for asynchronous write operations.
+#### Scenario: Construct a file stream from an open handle
 
-#### Scenario: Write to stream
-- **WHEN** fun_stream_write(stream, data, data_size) is called with valid stream and data
-- **THEN** data is written asynchronously to the underlying file/device
-- **AND** data_size bytes are written from the data buffer
-- **AND** stream.position is updated to reflect the current location in file
+- **WHEN** `fun_stream_from_file` is called with a valid state and an open read-capable handle
+- **THEN** the result SHALL be `ASYNC_COMPLETED` with no error
+- **AND** `state->offset` SHALL be `0`
+- **AND** `out->vtable` SHALL point to the file provider vtable
 
-### Requirement: Stream State Checks
-The stream module SHALL provide functions to check stream operational status.
+#### Scenario: Null parameters
 
-#### Scenario: Check read availability
-- **WHEN** fun_stream_can_read(stream) is called with active stream
-- **THEN** function returns true if data is available and not end-of-stream
-- **WHEN** called with NULL or exhausted stream
-- **THEN** function returns false
+- **WHEN** `fun_stream_from_file` is called with a NULL state, handle or out pointer
+- **THEN** the result SHALL be `ASYNC_ERROR` with `ERROR_CODE_NULL_POINTER`
 
-#### Scenario: Check write availability
-- **WHEN** fun_stream_can_write(stream, requested_size) is called with available space
-- **THEN** function returns true if stream can accommodate requested_size bytes
-- **WHEN** stream has insufficient space or access
-- **THEN** function returns false
+#### Scenario: Closed handle
 
-#### Scenario: Check end-of-stream status
-- **WHEN** fun_stream_is_end_of_stream(stream) is called
-- **THEN** function returns true if stream has reached end
-- **AND** returns false if more data may be available
+- **WHEN** `fun_stream_from_file` is called with a handle that is not open
+- **THEN** the result SHALL be `ASYNC_ERROR` with `ERROR_CODE_FILE_NOT_OPEN`
 
-#### Scenario: Check current position
-- **WHEN** fun_stream_current_position(stream) is called with valid stream
-- **THEN** function returns current byte position in file
-- **WHEN** stream is NULL
-- **THEN** function returns 0
+### Requirement: Resume a file stream at an offset
 
-### Requirement: Stream Failure Codes
+After `fun_stream_from_file` resets `state->offset` to zero, the caller MAY set a non-zero offset before the first `fun_stream_read` to resume from that position. The stream SHALL read from the offset stored in `state->offset` at the time `read` is called.
 
-Stream open, read and write operations SHALL report the cause of a failure with
-a documented library code - the same codes the error capability defines for
-file failures - instead of a raw platform number or an unrelated placeholder.
+#### Scenario: Resume from a non-zero offset
 
-#### Scenario: Open a missing file
+- **WHEN** `state->offset` is set to `N` before the first `fun_stream_read`
+- **THEN** the first read SHALL deliver bytes starting at file offset `N`
 
-- **WHEN** `fun_stream_create_file_read` or `fun_stream_open` is called for a
-  path that does not exist
-- **THEN** the result is `ASYNC_ERROR` with `ERROR_CODE_FILE_NOT_FOUND`
+### Requirement: Memory Stream Construction
 
-#### Scenario: Open a directory
+`fun_stream_from_memory(FunMemoryStreamState *state, const void *data, size_t length, FunStream *out)` SHALL return an `AsyncResult` and SHALL initialize the state with the buffer, reset the offset to zero, and populate `out` with the memory vtable.
 
-- **WHEN** a stream is opened on a directory in any mode
-- **THEN** the result is `ASYNC_ERROR` with `ERROR_CODE_FILE_NOT_REGULAR`
-- **AND** no file descriptor or handle is left open
-- **AND** a later read or write on that stream reports
-  `ERROR_CODE_FILE_NOT_OPEN`
+#### Scenario: Construct a memory stream
 
-#### Scenario: Read or write a stream whose open never ran
+- **WHEN** `fun_stream_from_memory` is called with valid state, data and length
+- **THEN** the result SHALL be `ASYNC_COMPLETED` with no error
+- **AND** `state->offset` SHALL be `0`
+- **AND** `out->vtable` SHALL point to the memory provider vtable
 
-- **WHEN** `fun_stream_read` or `fun_stream_write` is called on a zeroed
-  `FileStream` whose internal state is absent
-- **THEN** the result is `ASYNC_ERROR` with `ERROR_CODE_FILE_NOT_OPEN`
+#### Scenario: Empty memory buffer
 
-#### Scenario: Permission denied at open
+- **WHEN** `fun_stream_from_memory` is called with `length == 0`
+- **THEN** the result SHALL be `ASYNC_COMPLETED` with no error
+- **AND** the first `fun_stream_read` SHALL complete with `got == 0`
 
-- **WHEN** the operating system denies access while opening a stream
-- **THEN** the result is `ASYNC_ERROR` with `ERROR_CODE_PERMISSION_DENIED`
+#### Scenario: Null data with zero length
 
-#### Scenario: Unclassified stream I/O failure
+- **WHEN** `fun_stream_from_memory` is called with `data == NULL` and `length == 0`
+- **THEN** the result SHALL be `ASYNC_COMPLETED` with no error
 
-- **WHEN** a stream operation fails for a reason with no more specific code
-- **THEN** the result is `ASYNC_ERROR` with `ERROR_CODE_FILE_IO_FAILED`
+#### Scenario: Null data with non-zero length
 
-### Requirement: Stream Open Leaves No Usable Handle After Failure
+- **WHEN** `fun_stream_from_memory` is called with `data == NULL` and `length > 0`
+- **THEN** the result SHALL be `ASYNC_ERROR` with `ERROR_CODE_NULL_POINTER`
 
-When a stream open fails after the underlying descriptor or handle was created,
-the stream SHALL close it and reset its recorded value so that no later
-operation can use a closed or recycled descriptor or handle.
+### Requirement: Stream Read Operation
 
-#### Scenario: Rejected non-regular file
+`fun_stream_read(FunStream *stream, void *dest, size_t capacity, size_t *got)` SHALL return an `AsyncResult` and SHALL dispatch to the vtable's `read` function. `*got` SHALL be set on terminal completion and left untouched on error.
 
-- **WHEN** a read stream open rejects a directory after opening the descriptor
-- **THEN** the descriptor or handle is closed
-- **AND** the stream records it as absent, so `fun_stream_read` reports
-  `ERROR_CODE_FILE_NOT_OPEN`
+#### Scenario: Read through a file stream
+
+- **WHEN** `fun_stream_read` is called on a file stream backed by a handle with data available
+- **THEN** the file provider's `read` SHALL call `fun_file_read_at` from the stored offset
+- **AND** `state->offset` SHALL advance by `*got` on success
+
+#### Scenario: Read through a memory stream
+
+- **WHEN** `fun_stream_read` is called on a memory stream with data remaining
+- **THEN** the memory provider's `read` SHALL use `fun_memory_copy` to copy up to `capacity` bytes
+- **AND** `state->offset` SHALL advance by `*got`
+
+#### Scenario: Null vtable stream
+
+- **WHEN** `fun_stream_read` is called on a `FunStream` whose `vtable` field is NULL
+- **THEN** the result SHALL be `ASYNC_ERROR` with `ERROR_CODE_FILE_NOT_OPEN`
+
+#### Scenario: Provider error propagates
+
+- **WHEN** `fun_stream_read` is called and the provider's `read` function returns `ASYNC_ERROR`
+- **THEN** `fun_stream_read` SHALL return `ASYNC_ERROR` with the error the provider set in `*error`
+
+#### Scenario: got is zero at EOF
+
+- **WHEN** `fun_stream_read` is called at or past the end of the data
+- **THEN** the result SHALL complete without error with `*got == 0`
+
+#### Scenario: Short read is not an error
+
+- **WHEN** fewer than `capacity` bytes remain but more than zero
+- **THEN** the result SHALL complete without error with `*got` less than `capacity`
+
+#### Scenario: Zero capacity
+
+- **WHEN** `fun_stream_read` is called with a valid non-NULL stream and `capacity == 0`
+- **THEN** the result SHALL complete without error with `*got == 0`
+- **AND** the underlying resource SHALL NOT be accessed
+
+#### Scenario: Null stream
+
+- **WHEN** `fun_stream_read` is called with a NULL stream
+- **THEN** the result SHALL be `ASYNC_ERROR` with `ERROR_CODE_NULL_POINTER`
+
+#### Scenario: Null destination with non-zero capacity
+
+- **WHEN** `fun_stream_read` is called with `dest == NULL` and `capacity > 0`
+- **THEN** the result SHALL be `ASYNC_ERROR` with `ERROR_CODE_NULL_POINTER`
+
+### Requirement: File Stream is Non-Owning
+
+The file stream provider SHALL NOT close or destroy the `FileHandle` it wraps.
+
+#### Scenario: Stream destroyed, handle lives on
+
+- **WHEN** a file stream goes out of scope or its state is discarded
+- **THEN** the caller MAY still use the `FileHandle` directly
+
+### Requirement: Two File Streams over One Handle Do Not Interfere
+
+Two independent `FunStream` instances constructed from the same `FileHandle` with different offsets SHALL deliver correct data for each stream without corrupting each other's position.
+
+#### Scenario: Concurrent streams at different offsets
+
+- **WHEN** two file streams share one handle with offsets `A` and `B`
+- **THEN** reading from the first SHALL deliver bytes from offset `A`
+- **AND** reading from the second SHALL deliver bytes from offset `B`
+
+### Requirement: Memory Stream is Synchronous
+
+The memory stream provider's `read` vtable function SHALL complete synchronously. Its `AsyncResult` SHALL be terminal (`ASYNC_COMPLETED` or `ASYNC_ERROR`) when returned; awaiting SHALL be a no-op.
+
+#### Scenario: Memory stream read completes immediately
+
+- **WHEN** `fun_stream_read` is called on a memory stream
+- **THEN** the returned `AsyncResult` SHALL be terminal
+- **AND** `fun_async_await` with any timeout SHALL return immediately with the same error
+
+### Requirement: Buffer Ownership
+
+The stream module SHALL only read into caller-owned buffers passed as the `dest` parameter. It SHALL NOT allocate, reallocate or take ownership of memory.
+
+#### Scenario: Read into caller buffer
+
+- **WHEN** `fun_stream_read` is called with a caller-allocated buffer
+- **THEN** data SHALL be copied into that buffer
+- **AND** the caller SHALL remain responsible for freeing the buffer
+
+### Requirement: No Size Hint
+
+The stream interface SHALL NOT expose a size hint or remaining-byte count. Callers determine EOF by `*got == 0` on a completed read.
+
+#### Scenario: Detect EOF via got of zero
+
+- **WHEN** a caller reads in a loop
+- **THEN** it SHALL detect end-of-stream when `got == 0` on a terminal result
 
 ## Constraints
-- Buffer memory must be managed by caller and freed separately  
-- Streams SHALL be checked for validity before operations
-- File handles SHALL be properly closed during cleanup
-- Stream mode restrictions must be respected during I/O operations
+
+- Stream types SHALL be caller-allocated; the module SHALL NOT allocate, reallocate or take ownership of caller memory.
+- The file stream provider SHALL NOT close or destroy the `FileHandle` it wraps; the handle lifecycle stays with the caller.
+- The file and memory providers SHALL return a terminal status from their vtable `read` function.

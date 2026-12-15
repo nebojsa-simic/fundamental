@@ -88,11 +88,7 @@ not reinterpret or validate it.
 
 ### Requirement: Platform Failures Are Translated
 
-In file read, write, append and lock operations, and in stream open, read and
-write operations, the architecture layer SHALL translate an operating-system
-failure into a documented `ERROR_CODE_*` value. It SHALL NOT store a raw `errno`,
-`GetLastError()` value or `HRESULT`, and SHALL NOT use an unrelated code as a
-generic placeholder.
+In file read, write, append and lock operations, the architecture layer SHALL translate an operating-system failure into a documented `ERROR_CODE_*` value. It SHALL NOT store a raw `errno`, `GetLastError()` value or `HRESULT`, and SHALL NOT use an unrelated code as a generic placeholder. Stream read operations receive already-translated error codes from the file module and SHALL propagate them unchanged.
 
 #### Scenario: Translate a missing file
 
@@ -191,6 +187,20 @@ reported with a path code.
 
 - **WHEN** an `HRESULT` has a facility other than `FACILITY_WIN32`
 - **THEN** the error code is `ERROR_CODE_FILE_IO_FAILED`
+
+### Requirement: Stream Read Propagates File Error Codes
+
+When a stream read operation fails, the stream module SHALL propagate the error code from the underlying file operation without substitution or remapping.
+
+#### Scenario: File stream read fails with permission denied
+
+- **WHEN** `fun_stream_read` is called on a file stream whose handle was opened for a file the caller cannot read
+- **THEN** the result SHALL be `ASYNC_ERROR` with `ERROR_CODE_PERMISSION_DENIED`
+
+#### Scenario: Stream from closed handle reports file not open
+
+- **WHEN** `fun_stream_read` is called on a `FunStream` constructed from a `FileHandle` that was never successfully opened
+- **THEN** the result SHALL be `ASYNC_ERROR` with `ERROR_CODE_FILE_NOT_OPEN`
 
 ## Constraints
 - Error code 0 ALWAYS indicates no error condition

@@ -1,21 +1,12 @@
 #!/bin/sh
-# Compile main test suite - includes all stream tests (read, write, lifecycle, etc.)
+# Compile - no arch/stream unit: reads go through the handle API.
 gcc \
     --std=c17 -Os \
     -I ../../include \
     test.c \
-    testFileStreamError.c \
-    testFileStreamLifecycle.c \
-    testFileStreamRead.c \
-    testFileStreamWrite.c \
-    testStreamCanWrite.c \
-    testFileStreamAdvanced.c \
-    ../../src/stream/streamFile.c \
-    ../../src/stream/streamLifecycle_linux.c \
-    ../../src/stream/streamFlow.c \
-    ../../arch/stream/linux-amd64/streamOpen.c \
-    ../../arch/stream/linux-amd64/streamRead.c \
-    ../../arch/stream/linux-amd64/streamWrite.c \
+    ../../src/stream/streamFromFile.c \
+    ../../src/stream/streamFromMemory.c \
+    ../../src/stream/streamRead.c \
     ../../arch/file/linux-amd64/fileReadMmap.c \
     ../../arch/file/linux-amd64/fileRead.c \
     ../../arch/file/linux-amd64/fileHandle.c \
@@ -33,5 +24,4 @@ gcc \
 strip --strip-unneeded test || exit 1
 
 echo "Stream module tests built successfully!"
-echo "All tests including write functionality are now included."
 exit 0

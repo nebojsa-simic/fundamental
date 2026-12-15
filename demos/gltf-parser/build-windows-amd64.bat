@@ -15,12 +15,9 @@ set SOURCES=^
     %PROJECT_ROOT%/arch/file/windows-amd64/fileHandle.c ^
     %PROJECT_ROOT%\arch\file\windows-amd64\fileReadMmap.c ^
     %PROJECT_ROOT%\arch\file\windows-amd64\fileReadRing.c ^
-    %PROJECT_ROOT%\src\stream\streamFile.c ^
-    %PROJECT_ROOT%\src\stream\streamLifecycle.c ^
-    %PROJECT_ROOT%\src\stream\streamFlow.c ^
-    %PROJECT_ROOT%\arch\stream\windows-amd64\streamOpen.c ^
-    %PROJECT_ROOT%\arch\stream\windows-amd64\streamRead.c ^
-    %PROJECT_ROOT%\arch\stream\windows-amd64\streamWrite.c ^
+    %PROJECT_ROOT%\src\stream\streamFromFile.c ^
+    %PROJECT_ROOT%\src\stream\streamFromMemory.c ^
+    %PROJECT_ROOT%\src\stream\streamRead.c ^
     %PROJECT_ROOT%\src\string\stringOperations.c ^
     %PROJECT_ROOT%\src\string\stringConversion.c ^
     %PROJECT_ROOT%\src\string\stringValidation.c ^

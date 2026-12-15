@@ -13,12 +13,9 @@ gcc \
     ../../arch/file/linux-amd64/fileWriteRing.c \
     ../../arch/file/linux-amd64/fileAppend.c \
     ../../arch/file/linux-amd64/fileLock.c \
-    ../../arch/stream/linux-amd64/streamOpen.c \
-    ../../arch/stream/linux-amd64/streamRead.c \
-    ../../arch/stream/linux-amd64/streamWrite.c \
-    ../../src/stream/streamFile.c \
-    ../../src/stream/streamLifecycle_linux.c \
-    ../../src/stream/streamFlow.c \
+    ../../src/stream/streamFromFile.c \
+    ../../src/stream/streamFromMemory.c \
+    ../../src/stream/streamRead.c \
     ../../src/string/stringOperations.c \
     ../../src/string/stringConversion.c \
     ../../src/string/stringTemplate.c \

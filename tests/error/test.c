@@ -204,18 +204,19 @@ static void test_read_permission_denied(void)
 					 "read_permission_denied");
 	}
 
-	AsyncResult denied = fun_stream_create_file_read(PERMISSION_FILE, buffer,
-													 16, FILE_MODE_AUTO);
-	fun_async_await(&denied, -1);
-	if (denied.error.code == ERROR_CODE_NO_ERROR) {
+	FileHandle denied_handle = { 0 };
+	ErrorResult denied =
+		fun_async_await_result(fun_file_open(&denied_handle, PERMISSION_FILE,
+											 FUN_FILE_READ, FILE_MODE_AUTO),
+							   -1);
+	if (fun_error_is_ok(denied)) {
 		fun_console_write_line("skipped stream_open_permission_denied "
 							   "(permissions not enforced)");
+		(void)fun_async_await_result(fun_file_close(&denied_handle), -1);
 	} else {
-		error_expect(denied.error.code == ERROR_CODE_PERMISSION_DENIED,
+		error_expect(denied.code == ERROR_CODE_PERMISSION_DENIED,
 					 "stream_open_permission_denied");
 	}
-	if (denied.state)
-		fun_stream_destroy((FileStream *)denied.state);
 
 	fun_memory_free(&buffer);
 	remove_if_present(PERMISSION_FILE);
@@ -293,82 +294,43 @@ static void test_lock_contention(void)
 
 static void test_stream_errors(void)
 {
-	Memory buffer = allocate_buffer(16);
-	if (!buffer)
-		return;
-
 	remove_if_present(MISSING_FILE);
-	AsyncResult missing =
-		fun_stream_create_file_read(MISSING_FILE, buffer, 16, FILE_MODE_AUTO);
+	FileHandle missing_handle = { 0 };
+	AsyncResult missing = fun_file_open(&missing_handle, MISSING_FILE,
+										FUN_FILE_READ, FILE_MODE_AUTO);
 	fun_async_await(&missing, -1);
 	error_expect(missing.error.code == ERROR_CODE_FILE_NOT_FOUND,
 				 "stream_open_missing_is_file_not_found");
-	if (missing.state)
-		fun_stream_destroy((FileStream *)missing.state);
+	error_expect(!missing_handle.is_open,
+				 "stream_open_missing_leaves_handle_closed");
 
-	AsyncResult directory =
-		fun_stream_create_file_read(DIRECTORY_PATH, buffer, 16, FILE_MODE_AUTO);
+	FileHandle directory_handle = { 0 };
+	AsyncResult directory = fun_file_open(&directory_handle, DIRECTORY_PATH,
+										  FUN_FILE_READ, FILE_MODE_AUTO);
 	fun_async_await(&directory, -1);
 	error_expect(directory.error.code == ERROR_CODE_FILE_NOT_REGULAR,
 				 "stream_open_directory_is_file_not_regular");
-	error_expect(directory.state != NULL,
-				 "stream_open_directory_returns_state");
+	error_expect(!directory_handle.is_open,
+				 "stream_open_directory_returns_closed_state");
 
-	if (directory.state) {
-		FileStream *stream = (FileStream *)directory.state;
-		uint64_t bytes_read = 0;
-		AsyncResult read = fun_stream_read(stream, &bytes_read);
-		fun_async_await(&read, -1);
-		error_expect(read.error.code == ERROR_CODE_FILE_NOT_OPEN,
-					 "stream_read_after_failed_open_is_file_not_open");
-		fun_stream_destroy(stream);
-	}
+	FunFileStreamState directory_state = { 0 };
+	FunStream directory_stream = { 0 };
+	AsyncResult failed_stream = fun_stream_from_file(
+		&directory_state, &directory_handle, &directory_stream);
+	fun_async_await(&failed_stream, -1);
+	error_expect(failed_stream.error.code == ERROR_CODE_FILE_NOT_OPEN,
+				 "stream_read_after_failed_open_is_file_not_open");
+	if (directory_handle.is_open)
+		(void)fun_async_await_result(fun_file_close(&directory_handle), -1);
 
-	AsyncResult write_directory = fun_stream_open(
-		DIRECTORY_PATH, STREAM_MODE_WRITE, buffer, 16, FILE_MODE_AUTO);
-	fun_async_await(&write_directory, -1);
-	error_expect(write_directory.error.code == ERROR_CODE_FILE_NOT_REGULAR,
-				 "stream_open_directory_write_is_file_not_regular");
-	if (write_directory.state) {
-		FileStream *stream = (FileStream *)write_directory.state;
-		char payload = 'x';
-		AsyncResult write = fun_stream_write(stream, (Memory)&payload, 1);
-		fun_async_await(&write, -1);
-		error_expect(write.error.code == ERROR_CODE_FILE_NOT_OPEN,
-					 "stream_write_after_failed_open_is_file_not_open");
-		fun_stream_destroy(stream);
-	}
-
-	AsyncResult append_directory = fun_stream_open(
-		DIRECTORY_PATH, STREAM_MODE_APPEND, buffer, 16, FILE_MODE_AUTO);
-	fun_async_await(&append_directory, -1);
-	error_expect(append_directory.error.code == ERROR_CODE_FILE_NOT_REGULAR,
-				 "stream_open_directory_append_is_file_not_regular");
-	if (append_directory.state) {
-		FileStream *stream = (FileStream *)append_directory.state;
-		char payload = 'x';
-		AsyncResult write = fun_stream_write(stream, (Memory)&payload, 1);
-		fun_async_await(&write, -1);
-		error_expect(write.error.code == ERROR_CODE_FILE_NOT_OPEN,
-					 "stream_append_after_failed_open_is_file_not_open");
-		fun_stream_destroy(stream);
-	}
-
-	FileStream unopened;
+	FunStream unopened;
 	memset(&unopened, 0, sizeof(unopened));
-	uint64_t bytes_read = 0;
-	AsyncResult read = fun_stream_read(&unopened, &bytes_read);
+	char byte = 0;
+	size_t got = 0;
+	AsyncResult read = fun_stream_read(&unopened, &byte, 1, &got);
 	fun_async_await(&read, -1);
 	error_expect(read.error.code == ERROR_CODE_FILE_NOT_OPEN,
 				 "stream_read_unopened_is_file_not_open");
-
-	char data = 'x';
-	AsyncResult write = fun_stream_write(&unopened, (Memory)&data, 1);
-	fun_async_await(&write, -1);
-	error_expect(write.error.code == ERROR_CODE_FILE_NOT_OPEN,
-				 "stream_write_unopened_is_file_not_open");
-
-	fun_memory_free(&buffer);
 }
 
 int main(void)

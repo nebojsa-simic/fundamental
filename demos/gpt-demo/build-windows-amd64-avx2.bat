@@ -33,12 +33,9 @@ gcc --std=c17 -Os -fno-math-errno -nostdlib -ffreestanding ^
     ../../src/string/stringConversion.c ^
     ../../src/string/stringOperations.c ^
     ../../src/string/stringTemplate.c ^
-    ../../src/stream/streamFile.c ^
-    ../../src/stream/streamFlow.c ^
-    ../../src/stream/streamLifecycle.c ^
-    ../../arch/stream/windows-amd64/streamOpen.c ^
-    ../../arch/stream/windows-amd64/streamRead.c ^
-    ../../arch/stream/windows-amd64/streamWrite.c ^
+    ../../src/stream/streamFromFile.c ^
+    ../../src/stream/streamFromMemory.c ^
+    ../../src/stream/streamRead.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
     ../../arch/file/windows-amd64/fileHandle.c ^
     ../../arch/file/windows-amd64/fileReadMmap.c ^

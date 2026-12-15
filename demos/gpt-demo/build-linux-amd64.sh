@@ -32,12 +32,9 @@ gcc --std=c17 -Os -fno-math-errno -nostdlib -ffreestanding -mavx512f -mavx512bw 
     ../../src/string/stringConversion.c \
     ../../src/string/stringOperations.c \
     ../../src/string/stringTemplate.c \
-    ../../src/stream/streamFile.c \
-    ../../src/stream/streamFlow.c \
-    ../../src/stream/streamLifecycle.c \
-    ../../arch/stream/linux-amd64/streamOpen.c \
-    ../../arch/stream/linux-amd64/streamRead.c \
-    ../../arch/stream/linux-amd64/streamWrite.c \
+    ../../src/stream/streamFromFile.c \
+    ../../src/stream/streamFromMemory.c \
+    ../../src/stream/streamRead.c \
     ../../arch/file/linux-amd64/fileRead.c \
     ../../arch/file/linux-amd64/fileHandle.c \
     ../../arch/file/linux-amd64/fileReadMmap.c \
