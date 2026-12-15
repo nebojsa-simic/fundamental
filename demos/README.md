@@ -604,11 +604,12 @@ Link: -lws2_32 (Windows) or -lpthread (Linux)
 ### Stream I/O
 ```
 Headers: fundamental/stream/stream.h, fundamental/file/file.h
-Sources: src/stream/streamFile.c, src/stream/streamFlow.c, src/stream/streamLifecycle.c
-Arch: arch/stream/<platform>/streamOpen.c, arch/stream/<platform>/streamRead.c, arch/stream/<platform>/streamWrite.c,
-      arch/file/<platform>/fileRead.c, arch/file/<platform>/fileReadMmap.c, arch/file/<platform>/fileReadRing.c
-Also needs: src/console/console.c, src/hashmap/hashmap.c, src/async/async.c, src/string/*.c,
-            arch/console/<platform>/console.c, arch/memory/<platform>/memory.c, arch/async/<platform>/async.c
+Sources: src/stream/streamFromFile.c, src/stream/streamFromMemory.c, src/stream/streamRead.c
+Arch: arch/file/<platform>/fileRead.c, arch/file/<platform>/fileReadMmap.c,
+      arch/file/<platform>/fileReadRing.c, arch/file/<platform>/fileHandle.c
+Also needs: src/async/async.c, src/string/*.c (all 4 files), src/console/console.c,
+            arch/async/<platform>/async.c, arch/memory/<platform>/memory.c,
+            arch/console/<platform>/console.c
 ```
 
 ---

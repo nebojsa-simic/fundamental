@@ -71,7 +71,7 @@ Platform-specific code goes ONLY in `arch/`. Never put OS-specific logic in `src
 
 - Include: `#include "..."` (no angle brackets except system headers), local first
 - Header guards: `#ifndef LIBRARY_*_H`
-- Types uppercase: `Memory`, `String`, `FileStream`
+- Types uppercase: `Memory`, `String`, `FunStream`
 - Functions: `fun_*` prefix, fully descriptive
 - Error types: `CanReturnError(ActualType)` macro, `DEFINE_RESULT_TYPE(TypeName)`
 - Constants: `ERROR_CODE_*` uppercase with underscores
@@ -89,7 +89,7 @@ Platform-specific code goes ONLY in `arch/`. Never put OS-specific logic in `src
 | Process | Complete | `fun_process_spawn()`, `fun_process_terminate()`, `fun_process_free()` |
 | Console | Complete | `fun_console_write()`, `fun_console_write_line()` |
 | File | Complete | `fun_read_file_in_memory()`, `fun_write_memory_to_file()` |
-| Stream | Complete | `fun_stream_create_file_read()`, `fun_stream_read()` |
+| Stream | Complete | `fun_stream_from_file()`, `fun_stream_from_memory()`, `fun_stream_read()` |
 | Filesystem | Complete | `fun_filesystem_create_directory()`, path utils, `fun_filesystem_walk_init/next/close()` |
 | TSV | Complete | `fun_tsv_init()`, `fun_tsv_next()` |
 | Platform | Complete | `fun_platform_get()`, OS/arch detection via arch layer |

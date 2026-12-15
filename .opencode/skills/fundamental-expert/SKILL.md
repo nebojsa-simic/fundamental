@@ -31,7 +31,6 @@ fundamental/
 │   ├── filesystem/   # Filesystem operations
 │   ├── memory/       # Memory management (syscalls, VirtualAlloc)
 │   ├── startup/      # Platform entry points (_start, main)
-│   └── stream/       # Stream I/O per platform
 ├── include/          # Public API headers
 │   ├── array/        # Dynamic arrays
 │   ├── async/        # Async primitives
@@ -57,7 +56,7 @@ fundamental/
 │   ├── rbtree/       # Red-black tree implementation
 │   ├── set/          # Set implementation
 │   ├── startup/      # Cross-platform entry point
-│   ├── stream/       # Stream lifecycle, file streams
+│   ├── stream/       # FunStream providers (file, memory)
 │   └── string/       # Conversion, templating, validation
 └── tests/            # Comprehensive test suites
 ```
@@ -85,7 +84,7 @@ fundamental/
 | **Async** | `fun_async_await()`, process spawn | Complete |
 | **Console** | `fun_console_write()`, `fun_console_write_line()` | Complete |
 | **File** | `fun_read_file_in_memory()`, `fun_write_memory_to_file()` | Complete |
-| **Stream** | `fun_stream_create_file_read()`, `fun_stream_read()` | Complete |
+| **Stream** | `fun_stream_from_file()`, `fun_stream_from_memory()`, `fun_stream_read()` | Complete |
 | **Filesystem** | `fun_filesystem_create_directory()`, path utils | Complete |
 | **Collections** | Arrays, HashMaps (incl. `fun_hashmap_for_each()`), RB-Trees, Sets | Complete |
 | **Config** | `fun_config_load()`, cascading config, `fun_config_for_each_ini()` | Complete |
@@ -251,7 +250,7 @@ export MYAPP_DATABASE_HOST=production.db
 | Parse command-line | `config` | `fun_config_load("myapp", argc, argv)` |
 | List INI keys | `config` | `fun_config_for_each_ini(config, visit, NULL)` |
 | Read/write files | `file` or `stream` | `fun_read_file_in_memory()` |
-| Buffer I/O | `stream` | `fun_stream_read()` |
+| Buffer I/O | `stream` | `fun_stream_read(&stream, buf, cap, &got)` |
 | String formatting | `string` | `fun_string_template()` |
 | Store key-value | `hashmap` | `fun_hashmap_put()`, `fun_hashmap_get()` |
 | Iterate map entries | `hashmap` | `fun_hashmap_for_each(map, visit, ctx)` |
@@ -373,44 +372,44 @@ int cli_main(int argc, const char **argv)
 ### File Processing with Stream
 
 ```c
-#include "stream/stream.h"
-#include "console/console.h"
-#include "memory/memory.h"
+#include "fundamental/stream/stream.h"
+#include "fundamental/file/file.h"
+#include "fundamental/console/console.h"
 
 int cli_main(int argc, const char **argv)
 {
-    // Allocate buffer for stream
-    MemoryResult mem_result = fun_memory_allocate(4096);
-    if (fun_error_is_error(mem_result.error)) {
+    (void)argc;
+
+    // Open the file into a caller-owned handle
+    FileHandle handle = { 0 };
+    if (fun_error_is_error(fun_async_await_result(
+            fun_file_open(&handle, "input.txt", FUN_FILE_READ,
+                          FILE_MODE_AUTO),
+            -1)))
+        return 1;
+
+    // Wrap the handle in a pull-based file stream
+    FunFileStreamState state = { 0 };
+    FunStream stream = { 0 };
+    if (fun_error_is_error(fun_async_await_result(
+            fun_stream_from_file(&state, &handle, &stream), -1))) {
+        (void)fun_async_await_result(fun_file_close(&handle), -1);
         return 1;
     }
-    
-    // Open file stream
-    AsyncResult open_result = fun_stream_create_file_read(
-        "input.txt",
-        mem_result.value,
-        4096,
-        FILE_MODE_STANDARD
-    );
-    fun_async_await(&open_result);
-    
-    FileStream *stream = (FileStream *)open_result.state;
-    
-    // Read and process
-    while (fun_stream_can_read(stream)) {
-        uint64_t bytes_read;
-        AsyncResult read_result = fun_stream_read(stream, &bytes_read);
-        fun_async_await(&read_result);
-        
-        // Process buffer contents...
-        fun_console_write("Read ");
-        // ... output bytes_read ...
+
+    // Pull chunks until EOF (got == 0)
+    char buf[4096];
+    size_t got = 0;
+    for (;;) {
+        if (fun_error_is_error(fun_async_await_result(
+                fun_stream_read(&stream, buf, sizeof buf, &got), -1)))
+            break;
+        if (got == 0)
+            break;
+        // Process got bytes in buf
     }
-    
-    // Cleanup
-    fun_stream_destroy(stream);
-    voidResult free_result = fun_memory_free(&mem_result.value);
-    
+
+    (void)fun_async_await_result(fun_file_close(&handle), -1);
     return 0;
 }
 ```

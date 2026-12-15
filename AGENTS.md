@@ -555,7 +555,7 @@ Demo-specific traps (line endings, executable bits, ignored binaries) live in
 
 ### Type Conventions
 
-- Types start with uppercase: `Memory`, `String`, `FileStream`
+- Types start with uppercase: `Memory`, `String`, `FunStream`
 - Function parameters use: `typedef` for custom types, `typedef struct` for compound types
 - Error types follow `ErrorResult` pattern with `code` and `message` fields
 - Return types use `CanReturnError(ActualType)` macro syntax
@@ -564,7 +564,7 @@ Demo-specific traps (line endings, executable bits, ignored binaries) live in
 ### Naming Conventions
 
 - All functions start with prefix: `fun_*`
-- Functions are fully descriptive: `fun_stream_create_file_read` not abbreviated
+- Functions are fully descriptive: `fun_stream_from_memory` not abbreviated
 - Variables are descriptive and readable
 - Constants are uppercase with underscores: `ERROR_VALUE`
 
