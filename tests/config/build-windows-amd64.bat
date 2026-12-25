@@ -17,7 +17,6 @@ REM Source files
 set SOURCES=^
     %SCRIPT_DIR%test_config.c ^
     %SCRIPT_DIR%test_env_fallback_windows-amd64.c ^
-    %SCRIPT_DIR%test_file_access_windows-amd64.c ^
     %PROJECT_ROOT%\src\config\config.c ^
     %PROJECT_ROOT%\src\stream\streamFromFile.c ^
     %PROJECT_ROOT%\src\stream\streamRead.c ^

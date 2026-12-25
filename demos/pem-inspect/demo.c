@@ -2,7 +2,7 @@
  * pem-inspect — read a PEM file and print the X.509 certificate details.
  *
  * Demonstrates the crypto module's PEM and X.509 parsers together with
- * file I/O, filesystem and console modules.
+ * file I/O and console modules.
  *
  * Usage: pem-inspect [path/to/certs.pem]   (defaults to sample.pem)
  */
@@ -10,8 +10,6 @@
 #include "fundamental/console/console.h"
 #include "fundamental/crypto/crypto.h"
 #include "fundamental/file/file.h"
-#include "fundamental/filesystem/filesystem.h"
-#include "fundamental/filesystem/path.h"
 #include "fundamental/memory/memory.h"
 #include "fundamental/timing/timing.h"
 
@@ -133,54 +131,53 @@ static size_t count_pem_blocks(const char *data, size_t len)
 
 static int read_whole_file(const char *path, Memory *out, uint64_t *out_size)
 {
-	char path_buf[512];
-	const char *components[FUN_PATH_MAX_COMPONENTS];
-	Path parsed = { components, 0, false, FUN_PATH_MAX_COMPONENTS };
+	FileHandle handle = { 0 };
 	uint64_t size = 0;
-	voidResult size_result;
 	MemoryResult mem_result;
-	Read read;
-	AsyncResult read_result;
+	size_t total = 0;
 	uint8_t *bytes;
 
-	if (fun_error_is_error(
-			fun_path_from_cstr(path, path_buf, sizeof(path_buf), &parsed))) {
-		fun_console_error_line("Invalid path");
+	if (fun_error_is_error(fun_async_await_result(
+			fun_file_open(&handle, path, FUN_FILE_READ | FUN_FILE_FOLLOW_LINKS,
+						  FILE_MODE_AUTO),
+			-1))) {
+		fun_console_error_line("Cannot open file");
 		return -1;
 	}
 
-	size_result = fun_file_size(parsed, &size);
-	if (fun_error_is_error(size_result.error)) {
+	if (fun_error_is_error(
+			fun_async_await_result(fun_file_size_of(&handle, &size), -1))) {
 		fun_console_error_line("Cannot stat file");
+		(void)fun_async_await_result(fun_file_close(&handle), -1);
 		return -1;
 	}
 	if (size == 0) {
 		fun_console_error_line("File is empty");
+		(void)fun_async_await_result(fun_file_close(&handle), -1);
 		return -1;
 	}
 	if (size > DEMO_MAX_FILE) {
 		fun_console_error_line("File is larger than the 4 MiB demo limit");
+		(void)fun_async_await_result(fun_file_close(&handle), -1);
 		return -1;
 	}
 
 	mem_result = fun_memory_allocate((size_t)size + 1);
 	if (fun_error_is_error(mem_result.error)) {
 		fun_console_error_line("Out of memory");
+		(void)fun_async_await_result(fun_file_close(&handle), -1);
 		return -1;
 	}
 
-	read = (Read){ .file_path = path,
-				   .output = mem_result.value,
-				   .bytes_to_read = size,
-				   .offset = 0,
-				   .mode = FILE_MODE_AUTO };
-	read_result = fun_read_file_in_memory(read);
-	fun_async_await(&read_result, -1);
-	if (fun_error_is_error(read_result.error)) {
+	if (fun_error_is_error(fun_async_await_result(
+			fun_file_read_whole(&handle, mem_result.value, &total), -1)) ||
+		(uint64_t)total != size) {
 		fun_console_error_line("Failed to read file");
+		(void)fun_async_await_result(fun_file_close(&handle), -1);
 		fun_memory_free(&mem_result.value);
 		return -1;
 	}
+	(void)fun_async_await_result(fun_file_close(&handle), -1);
 
 	bytes = (uint8_t *)mem_result.value;
 	bytes[size] = '\0';

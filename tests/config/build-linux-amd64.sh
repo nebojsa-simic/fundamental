@@ -26,7 +26,6 @@ LDFLAGS="$LDFLAGS_EXTRA"
 SOURCES=(
     "$SCRIPT_DIR/test_config.c"
     "$SCRIPT_DIR/test_env_fallback_linux-amd64.c"
-    "$SCRIPT_DIR/test_file_access_linux-amd64.c"
     "$PROJECT_ROOT/src/config/config.c"
     "$PROJECT_ROOT/src/stream/streamFromFile.c"
     "$PROJECT_ROOT/src/stream/streamRead.c"

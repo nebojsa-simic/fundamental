@@ -2,10 +2,9 @@
  * Environment fallback regression test - Linux AMD64.
  *
  * Issue #9: the Linux env fallback in arch/config/linux-amd64/env.c read
- * /proc/self/environ into an exactly-sized 64 KiB array while asking
- * fun_platform_read_text_file() for 64 KiB, so a 64 KiB-or-larger
- * environment block made the read helper write its terminator one byte
- * past the array.
+ * /proc/self/environ into an exactly-sized 64 KiB array while requesting
+ * 64 KiB, so a 64 KiB-or-larger environment block made the read write its
+ * terminator one byte past the array.
  *
  * The block is only large enough to trigger the bug when execve() supplies
  * it, so this unit re-executes the test binary with custom environment

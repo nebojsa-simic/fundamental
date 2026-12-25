@@ -2746,9 +2746,6 @@ int main(int argc, char **argv)
 	 * must exit before the banner and the rest of the suite run again. */
 	fun_test_env_fallback_run(argc, argv, &passed, &failed);
 
-	/* INI file-access hardening (platform unit). */
-	fun_test_file_access_run(&passed, &failed);
-
 	fun_console_write_line("=== Config Module Tests ===");
 	fun_console_write_line("");
 

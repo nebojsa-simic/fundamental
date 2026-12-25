@@ -2,21 +2,8 @@
 #include "fundamental/async/async.h"
 #include "fundamental/console/console.h"
 #include "fundamental/file/file.h"
-#include "fundamental/filesystem/filesystem.h"
-#include "fundamental/filesystem/path.h"
 #include "fundamental/memory/memory.h"
 #include "fundamental/string/string.h"
-
-static int path_for(const char *text, char *buffer, size_t buffer_size,
-					Path *path)
-{
-	ErrorResult result = fun_path_from_cstr(text, buffer, buffer_size, path);
-	if (fun_error_is_error(result)) {
-		fun_console_error_line("Invalid path");
-		return 0;
-	}
-	return 1;
-}
 
 int main(int argc, char **argv)
 {
@@ -28,42 +15,42 @@ int main(int argc, char **argv)
 	const char *input_path = argv[1];
 	const char *target = argc > 2 ? argv[2] : ".";
 
-	char path_buffer[512];
-	const char *components[FUN_PATH_MAX_COMPONENTS];
-	Path path = { .components = components,
-				  .count = 0,
-				  .is_absolute = false,
-				  .capacity = FUN_PATH_MAX_COMPONENTS };
-
-	if (!path_for(input_path, path_buffer, sizeof(path_buffer), &path))
+	FileHandle handle = { 0 };
+	if (fun_error_is_error(fun_async_await_result(
+			fun_file_open(&handle, input_path,
+						  FUN_FILE_READ | FUN_FILE_FOLLOW_LINKS, FILE_MODE_AUTO),
+			-1))) {
+		fun_console_error_line("Failed to read input file");
 		return 1;
+	}
 
 	uint64_t file_size = 0;
-	voidResult size_result = fun_file_size(path, &file_size);
-	if (fun_error_is_error(size_result.error) || file_size == 0) {
+	if (fun_error_is_error(fun_async_await_result(
+			fun_file_size_of(&handle, &file_size), -1)) ||
+		file_size == 0) {
 		fun_console_error_line("Failed to read input size");
+		(void)fun_async_await_result(fun_file_close(&handle), -1);
 		return 1;
 	}
 
 	MemoryResult input_alloc = fun_memory_allocate((size_t)file_size);
 	if (fun_error_is_error(input_alloc.error)) {
 		fun_console_error_line("Out of memory");
+		(void)fun_async_await_result(fun_file_close(&handle), -1);
 		return 1;
 	}
 
-	AsyncResult read_result = fun_read_file_in_memory((Read){
-		.file_path = input_path,
-		.output = input_alloc.value,
-		.bytes_to_read = file_size,
-		.offset = 0,
-	});
-	fun_async_await(&read_result, -1);
-
-	if (fun_error_is_error(read_result.error)) {
+	size_t read_total = 0;
+	if (fun_error_is_error(fun_async_await_result(
+			fun_file_read_whole(&handle, input_alloc.value, &read_total),
+			-1)) ||
+		(uint64_t)read_total != file_size) {
 		fun_console_error_line("Failed to read input file");
+		(void)fun_async_await_result(fun_file_close(&handle), -1);
 		fun_memory_free(&input_alloc.value);
 		return 1;
 	}
+	(void)fun_async_await_result(fun_file_close(&handle), -1);
 
 	FunArchiveTarReader tar;
 	ErrorResult init_result = fun_archive_tar_init(

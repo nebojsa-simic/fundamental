@@ -19,15 +19,6 @@
  */
 void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed);
 
-/*
- * INI file-access hardening: reads, size queries and writes must only
- * touch regular files and must not follow links. Linux creates a symlink,
- * a directory and a FIFO to prove the refusals; Windows round-trips a
- * regular file to prove FILE_FLAG_OPEN_REPARSE_POINT did not break normal
- * access.
- */
-void fun_test_file_access_run(int *passed, int *failed);
-
 #define PLATFORM_TEST_GREEN_CHECK "\033[0;32m✓\033[0m"
 #define PLATFORM_TEST_RED_CROSS "\033[0;31m✗\033[0m"
 

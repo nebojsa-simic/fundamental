@@ -1,8 +1,7 @@
 #!/bin/bash
 # pem-inspect demo - Linux AMD64 build
 # Dependencies: crypto (PEM/X.509, SHA-256/384, EC P-256/P-384, RSA),
-#               file (read), filesystem (path, file_size), async, console,
-#               memory, string, timing
+#               file (read), async, console, memory, string, timing
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$SCRIPT_DIR/../.."
@@ -18,10 +17,6 @@ gcc --std=c17 -D_POSIX_C_SOURCE=200809L -Os \
     "$ROOT/src/crypto/rsa.c" \
     "$ROOT/src/bignumber/bignumber.c" \
     "$ROOT/arch/timing/linux-amd64/timing.c" \
-    "$ROOT/src/filesystem/path.c" \
-    "$ROOT/src/filesystem/file_size.c" \
-    "$ROOT/arch/filesystem/linux-amd64/path.c" \
-    "$ROOT/arch/filesystem/linux-amd64/file_size.c" \
     "$ROOT/arch/file/linux-amd64/fileRead.c" \
     "$ROOT/arch/file/linux-amd64/fileHandle.c" \
     "$ROOT/arch/file/linux-amd64/fileReadMmap.c" \

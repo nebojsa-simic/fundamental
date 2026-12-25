@@ -1,8 +1,8 @@
 @ECHO OFF
 
 REM gzip-decompress demo - Windows AMD64 build
-REM Dependencies: compression, file (read/write), filesystem (path, file_size),
-REM               async, console, memory, string
+REM Dependencies: compression, file (read/write), async, console, memory,
+REM               string
 
 gcc ^
     --std=c17 -Os ^
@@ -21,10 +21,6 @@ gcc ^
     ../../arch/file/windows-amd64/fileWrite.c ^
     ../../arch/file/windows-amd64/fileWriteMmap.c ^
     ../../arch/file/windows-amd64/fileWriteRing.c ^
-    ../../src/filesystem/path.c ^
-    ../../src/filesystem/file_size.c ^
-    ../../arch/filesystem/windows-amd64/path.c ^
-    ../../arch/filesystem/windows-amd64/file_size.c ^
     ../../src/async/async.c ^
     ../../arch/async/windows-amd64/async.c ^
     ../../src/console/console.c ^

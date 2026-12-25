@@ -2,7 +2,7 @@
 
 REM untar demo - Windows AMD64 build
 REM Dependencies: archive, file (read/write), filesystem (path, directory,
-REM               file_create, file_size), async, console, memory, string
+REM               file_create), async, console, memory, string
 
 gcc ^
     --std=c17 -Os ^
@@ -20,11 +20,9 @@ gcc ^
     ../../src/filesystem/path.c ^
     ../../src/filesystem/directory.c ^
     ../../src/filesystem/file_create.c ^
-    ../../src/filesystem/file_size.c ^
     ../../arch/filesystem/windows-amd64/path.c ^
     ../../arch/filesystem/windows-amd64/directory.c ^
     ../../arch/filesystem/windows-amd64/file_create.c ^
-    ../../arch/filesystem/windows-amd64/file_size.c ^
     ../../src/async/async.c ^
     ../../arch/async/windows-amd64/async.c ^
     ../../src/console/console.c ^
