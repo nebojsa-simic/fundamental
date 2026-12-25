@@ -2,7 +2,7 @@
  * INI config end-to-end demo.
  *
  * Loads ini-config.ini from the executable directory through
- * fun_config_load() and verifies that every key=value line is retrievable.
+ * fun_config_init() and verifies that every key=value line is retrievable.
  *
  * Regression demo for: "INI parser (fun_ini_parse) only stores the first
  * key=value line".
@@ -119,23 +119,24 @@ int cli_main(int argc, const char **argv)
 
 	fun_console_write_line("=== INI config end-to-end demo ===");
 	fun_console_write_line(
-		"Loading ini-config.ini via fun_config_load(\"ini-config\")");
+		"Loading ini-config.ini via fun_config_init(\"ini-config\")");
 	fun_console_write_line("");
 
-	ConfigResult config_result = fun_config_load("ini-config", 0, NULL);
-	if (fun_error_is_error(config_result.error)) {
+	Config config = { 0 };
+	ErrorResult init_result = fun_async_await_result(
+		fun_config_init(&config, "ini-config", 0, NULL), -1);
+	if (fun_error_is_error(init_result)) {
 		fun_console_write_line("FAIL: could not load config");
 		return 1;
 	}
-	Config *config = &config_result.value;
 
 	size_t ok_count = 0;
 	for (size_t i = 0; i < expected_count; i++) {
-		if (check_key(config, expected[i].key, expected[i].expected))
+		if (check_key(&config, expected[i].key, expected[i].expected))
 			ok_count++;
 	}
 
-	boolResult has_cpu = fun_config_has(config, "cpu");
+	boolResult has_cpu = fun_config_has(&config, "cpu");
 
 	fun_console_write_line("");
 	fun_console_write("fun_config_has(\"cpu\") = ");
@@ -149,7 +150,7 @@ int cli_main(int argc, const char **argv)
 
 	EnumState walk = { expected, expected_count, 0, 0, 0, 0 };
 	size_tResult enumerated =
-		fun_config_for_each_ini(config, enum_visitor, &walk);
+		fun_config_for_each_ini(&config, enum_visitor, &walk);
 	bool enum_ok = fun_error_is_ok(enumerated.error) &&
 				   enumerated.value == expected_count &&
 				   walk.matched == expected_count && walk.format_failures == 0;
@@ -167,7 +168,7 @@ int cli_main(int argc, const char **argv)
 
 	EnumState stop_walk = { expected, expected_count, 0, 0, 2, 0 };
 	size_tResult stopped =
-		fun_config_for_each_ini(config, stop_visitor, &stop_walk);
+		fun_config_for_each_ini(&config, stop_visitor, &stop_walk);
 	bool early_ok = fun_error_is_ok(stopped.error) && stopped.value == 2 &&
 					stop_walk.visited == 2;
 
@@ -185,6 +186,6 @@ int cli_main(int argc, const char **argv)
 	fun_console_write_line(ok ? "PASS: all INI keys retrieved" :
 								"FAIL: INI keys missing");
 
-	fun_config_destroy(config);
+	fun_config_destroy(&config);
 	return ok ? 0 : 1;
 }

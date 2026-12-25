@@ -5,6 +5,7 @@
  */
 
 #include "fundamental/startup/startup.h"
+#include "fundamental/config/config.h"
 #include "fundamental/console/console.h"
 #include "fundamental/error/error.h"
 #include <stdio.h>
@@ -54,8 +55,21 @@ static void test_filesystem_init_succeeds(void)
 
 static void test_config_init_succeeds(void)
 {
-	int result = fun_config_init();
-	print_test_result("test_config_init_succeeds", result == 0);
+	/* Phase 4 initialised the global config through fun_config_init(). */
+	Config *global = fun_config_get_global();
+	print_test_result("test_config_init_succeeds",
+					  global != NULL && global->ini_map_valid);
+}
+
+static void test_config_caller_owned_init(void)
+{
+	Config cfg = { 0 };
+	ErrorResult err = fun_async_await_result(
+		fun_config_init(&cfg, "startuptestapp", 0, NULL), -1);
+	int ok = fun_error_is_ok(err);
+	if (ok)
+		fun_config_destroy(&cfg);
+	print_test_result("test_config_caller_owned_init", ok);
 }
 
 static void test_network_init_succeeds(void)
@@ -76,6 +90,7 @@ int cli_main(int argc, const char **argv)
 	test_platform_init_succeeds();
 	test_filesystem_init_succeeds();
 	test_config_init_succeeds();
+	test_config_caller_owned_init();
 	test_network_init_succeeds();
 
 	if (tests_failed == 0) {
@@ -89,5 +104,8 @@ int cli_main(int argc, const char **argv)
 
 int main(int argc, char **argv)
 {
+	/* The hosted entry point plays the role the arch entry points fill in
+	 * freestanding builds: run startup with argc/argv before cli_main. */
+	fun_startup_run(argc, (const char **)argv);
 	return cli_main(argc, (const char **)argv);
 }

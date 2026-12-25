@@ -16,6 +16,11 @@ gcc --std=c17 -Os -nostdlib -ffreestanding -I ../../include demo.c \
     ../../src/filesystem/file_exists.c \
     ../../src/filesystem/directory.c \
     ../../src/config/config.c \
+    ../../src/stream/streamFromFile.c \
+    ../../src/stream/streamRead.c \
+    ../../arch/file/linux-amd64/fileRead.c \
+    ../../arch/file/linux-amd64/fileReadMmap.c \
+    ../../arch/file/linux-amd64/fileReadRing.c \
     ../../src/config/iniParser.c \
     ../../src/config/cliParser.c \
     ../../src/hashmap/hashmap.c \

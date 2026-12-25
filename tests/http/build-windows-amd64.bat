@@ -14,6 +14,15 @@ gcc ^
     %PROJECT_ROOT%/src/async/async.c ^
     %PROJECT_ROOT%/arch/async/windows-amd64/async.c ^
     %PROJECT_ROOT%/src/config/config.c ^
+    %PROJECT_ROOT%/src/stream/streamFromFile.c ^
+    %PROJECT_ROOT%/src/stream/streamRead.c ^
+    %PROJECT_ROOT%/arch/file/windows-amd64/fileRead.c ^
+    %PROJECT_ROOT%/arch/file/windows-amd64/fileReadMmap.c ^
+    %PROJECT_ROOT%/arch/file/windows-amd64/fileReadRing.c ^
+    %PROJECT_ROOT%/arch/file/windows-amd64/fileWrite.c ^
+    %PROJECT_ROOT%/arch/file/windows-amd64/fileWriteMmap.c ^
+    %PROJECT_ROOT%/arch/file/windows-amd64/fileWriteRing.c ^
+    %PROJECT_ROOT%/arch/file/windows-amd64/fileHandle.c ^
     %PROJECT_ROOT%/src/config/iniParser.c ^
     %PROJECT_ROOT%/src/config/cliParser.c ^
     %PROJECT_ROOT%/arch/config/windows-amd64/env.c ^

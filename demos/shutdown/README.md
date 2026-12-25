@@ -32,10 +32,10 @@ Demonstrates graceful shutdown handling with cleanup on Ctrl+C (SIGINT).
 1. **Normal exit** (wait 10 seconds): Program completes countdown and exits normally. No cleanup file is created.
 
 2. **Graceful shutdown** (press Ctrl+C during countdown):
-   - Signal handler catches Ctrl+C
-   - Registered cleanup functions execute in reverse phase order
-   - `app_cleanup()` writes `shutdown_cleanup.txt`
-   - Process exits with code 130 (128 + SIGINT)
+   - Signal handler catches Ctrl+C and exits with code 130 (128 + SIGINT)
+   - Because the demo registers its cleanup after entry-point startup installed
+     the signal handlers, `app_cleanup()` is not expected to run on Ctrl+C in
+     this demo (see "Register Cleanup Function" below)
 
 ### Example Output (Ctrl+C)
 
@@ -69,7 +69,10 @@ Shutdown framework demo: cleanup function executed!
 
 ### 1. Register Cleanup Function
 
-Call `shutdown_register_cleanup()` **before** `fun_startup_run()`:
+Startup is implicit: the freestanding arch entry point calls
+`fun_startup_run(argc, argv)` through a weak reference before `cli_main()` when
+the startup unit is linked. This demo therefore registers its cleanup inside
+`cli_main()`:
 
 ```c
 static void app_cleanup(void)
@@ -77,15 +80,19 @@ static void app_cleanup(void)
     // Cleanup code here
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
     shutdown_register_cleanup(SHUTDOWN_PHASE_APP, app_cleanup);
-    fun_startup_run();  // Installs signal handlers
     // ... rest of program
 }
 ```
 
-**Important:** Registration must happen before `fun_startup_run()` because signal handlers are installed during startup.
+**Important:** Because the entry-point startup already installed the signal
+handlers before `cli_main()` ran, this registration happens *after* signal
+handler install. Normal shutdown still runs the cleanup, but Ctrl+C in this
+demo will not invoke handlers registered here. Applications that need cleanup
+on Ctrl+C must register before startup (for example through a constructor or
+before an explicit call to startup in their own entry flow).
 
 ### 2. Shutdown Phases
 

@@ -94,7 +94,7 @@ Platform-specific code goes ONLY in `arch/`. Never put OS-specific logic in `src
 | TSV | Complete | `fun_tsv_init()`, `fun_tsv_next()` |
 | Platform | Complete | `fun_platform_get()`, OS/arch detection via arch layer |
 | Collections | Complete | Arrays, HashMaps (incl. `fun_hashmap_for_each()`), RB-Trees, Sets |
-| Config | Complete | `fun_config_load()`, cascading CLI > env > INI, `fun_config_for_each_ini()` |
+| Config | Complete | `fun_config_init()`, `fun_config_destroy()`, cascading CLI > env > INI, `fun_config_for_each_ini()` |
 | Network | Complete | `fun_network_tcp_connect()`, `fun_network_tcp_send()`, `fun_network_tcp_receive_exact()`, `fun_network_udp_send()`, `fun_network_tls_connect()`, `fun_network_tls_upgrade()` |
 | HTTP | Complete | `fun_http_get()` — GET over HTTP/HTTPS, redirects, chunked, truncation |
 | DNS | Complete | `fun_dns_resolve()`, `fun_dns_resolve_a()` — A-record (IPv4) |

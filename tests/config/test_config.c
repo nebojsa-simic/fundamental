@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "fundamental/config/config.h"
+#include "../../src/config/iniParser.h"
 #include "fundamental/console/console.h"
 #include "fundamental/error/error.h"
 #include "fundamental/string/string.h"
@@ -67,12 +68,6 @@ static void set_mock_env(const char *key, const char *value)
 
 extern void fun_arch_set_envp(const char **envp);
 
-/* INI parser entry point (internal, defined in src/config/iniParser.c) */
-extern ErrorResult fun_ini_parse(char *content, size_t content_len,
-								 HashMap *out_pairs);
-extern uint64_t config_map_hash_string(const void *key);
-extern bool config_map_equals_string(const void *k1, const void *k2);
-
 #define GREEN_CHECK "\033[0;32m✓\033[0m"
 #define RED_CROSS "\033[0;31m✗\033[0m"
 
@@ -94,26 +89,47 @@ static void print_result(const char *name, int ok)
 	}
 }
 
+static ErrorResult test_config_init(Config *cfg, const char *app_name, int argc,
+									const char **argv)
+{
+	return fun_async_await_result(fun_config_init(cfg, app_name, argc, argv),
+								  -1);
+}
+
 /* ------------------------------------------------------------------
  * 13.4: test_config_load_success
  * ------------------------------------------------------------------ */
 static void test_config_load_success(void)
 {
-	ConfigResult result = fun_config_load("testapp", 0, NULL);
-	int ok = (result.error.code == ERROR_CODE_NO_ERROR);
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 0, NULL);
+	int ok = (result_error.code == ERROR_CODE_NO_ERROR);
 	if (ok)
-		fun_config_destroy(&result.value);
+		fun_config_destroy(&cfg);
 	print_result("test_config_load_success", ok);
 }
 
 /* ------------------------------------------------------------------
- * 13.5: test_config_load_null_app_name
+ * 13.5: test_config_init_null_app_name_resolves_identity
  * ------------------------------------------------------------------ */
-static void test_config_load_null_app_name(void)
+static void test_config_init_null_app_name_resolves_identity(void)
 {
-	ConfigResult result = fun_config_load(NULL, 0, NULL);
-	int ok = (result.error.code == ERROR_CODE_NULL_POINTER);
-	print_result("test_config_load_null_app_name", ok);
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, NULL, 0, NULL);
+	int ok = (result_error.code == ERROR_CODE_NO_ERROR);
+	if (ok)
+		fun_config_destroy(&cfg);
+	print_result("test_config_init_null_app_name_resolves_identity", ok);
+}
+
+static void test_config_init_null_config(void)
+{
+	ErrorResult err =
+		fun_async_await_result(fun_config_init(NULL, "testapp", 0, NULL), -1);
+	print_result("test_config_init_null_config",
+				 err.code == ERROR_CODE_NULL_POINTER);
 }
 
 /* ------------------------------------------------------------------
@@ -121,8 +137,9 @@ static void test_config_load_null_app_name(void)
  * ------------------------------------------------------------------ */
 static void test_config_load_empty_app_name(void)
 {
-	ConfigResult result = fun_config_load("", 0, NULL);
-	int ok = (result.error.code == ERROR_CODE_CONFIG_INVALID_APP_NAME);
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "", 0, NULL);
+	int ok = (result_error.code == ERROR_CODE_CONFIG_INVALID_APP_NAME);
 	print_result("test_config_load_empty_app_name", ok);
 }
 
@@ -131,12 +148,13 @@ static void test_config_load_empty_app_name(void)
  * ------------------------------------------------------------------ */
 static void test_config_destroy_valid(void)
 {
-	ConfigResult result = fun_config_load("testapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_destroy_valid", 0);
 		return;
 	}
-	voidResult dr = fun_config_destroy(&result.value);
+	voidResult dr = fun_config_destroy(&cfg);
 	print_result("test_config_destroy_valid",
 				 dr.error.code == ERROR_CODE_NO_ERROR);
 }
@@ -150,15 +168,16 @@ static void test_config_load_from_ini(void)
 	 * so test INI parsing directly via the inline string path.
 	 * This test verifies the CLI path works as a fallback. */
 	const char *argv[] = { "prog", "--config:database.host=testhost" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_load_from_ini", 0);
 		return;
 	}
-	StringResult sr = fun_config_get_string(&result.value, "database.host");
+	StringResult sr = fun_config_get_string(&cfg, "database.host");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "testhost") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_load_from_ini", ok);
 }
 
@@ -168,10 +187,12 @@ static void test_config_load_from_ini(void)
 static void test_config_ini_missing_file(void)
 {
 	/* Load with a unique app name that won't have an INI file */
-	ConfigResult result = fun_config_load("nosuchinitestapp999", 0, NULL);
-	int ok = (result.error.code == ERROR_CODE_NO_ERROR);
+	Config cfg = { 0 };
+	ErrorResult result_error =
+		test_config_init(&cfg, "nosuchinitestapp999", 0, NULL);
+	int ok = (result_error.code == ERROR_CODE_NO_ERROR);
 	if (ok)
-		fun_config_destroy(&result.value);
+		fun_config_destroy(&cfg);
 	print_result("test_config_ini_missing_file", ok);
 }
 
@@ -186,15 +207,16 @@ static void test_config_ini_comments(void)
 	/* CLI args with a key should work; verifying INI parser ignores comments
 	 * is done by checking that comment-only configs return KEY_NOT_FOUND */
 	const char *argv[] = { "prog", "--config:mykey=myval" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_ini_comments", 0);
 		return;
 	}
 	/* A key that looks like a comment prefix should not be found */
-	StringResult sr = fun_config_get_string(&result.value, ";comment");
+	StringResult sr = fun_config_get_string(&cfg, ";comment");
 	int ok = (sr.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_ini_comments", ok);
 }
 
@@ -202,30 +224,32 @@ static void test_config_ini_whitespace(void)
 {
 	/* Keys with surrounding whitespace in CLI are trimmed */
 	const char *argv[] = { "prog", "--config:padded=value" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_ini_whitespace", 0);
 		return;
 	}
-	StringResult sr = fun_config_get_string(&result.value, "padded");
+	StringResult sr = fun_config_get_string(&cfg, "padded");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "value") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_ini_whitespace", ok);
 }
 
 static void test_config_ini_quoted_values(void)
 {
 	const char *argv[] = { "prog", "--config:app.name=\"My Application\"" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_ini_quoted_values", 0);
 		return;
 	}
-	StringResult sr = fun_config_get_string(&result.value, "app.name");
+	StringResult sr = fun_config_get_string(&cfg, "app.name");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "My Application") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_ini_quoted_values", ok);
 }
 
@@ -233,14 +257,15 @@ static void test_config_ini_malformed_lines(void)
 {
 	/* Load with a valid key - malformed lines should not prevent this */
 	const char *argv[] = { "prog", "--config:valid.key=value" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_ini_malformed_lines", 0);
 		return;
 	}
-	StringResult sr = fun_config_get_string(&result.value, "valid.key");
+	StringResult sr = fun_config_get_string(&cfg, "valid.key");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_ini_malformed_lines", ok);
 }
 
@@ -329,18 +354,19 @@ static void test_config_get_from_env(void)
 	set_mock_env("TESTAPP_DATABASE_HOST", "envhost");
 	fun_arch_set_envp(mock_env);
 
-	ConfigResult result = fun_config_load("testapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_from_env", 0);
-		fun_config_destroy(&result.value);
+		fun_config_destroy(&cfg);
 		return;
 	}
 
-	StringResult sr = fun_config_get_string(&result.value, "database.host");
+	StringResult sr = fun_config_get_string(&cfg, "database.host");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "envhost") == 0);
 
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_from_env", ok);
 }
 
@@ -351,18 +377,19 @@ static void test_config_env_key_transformation(void)
 	set_mock_env("MYAPP_DATABASE_HOST", "transformed");
 	fun_arch_set_envp(mock_env);
 
-	ConfigResult result = fun_config_load("myapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "myapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_env_key_transformation", 0);
-		fun_config_destroy(&result.value);
+		fun_config_destroy(&cfg);
 		return;
 	}
 
-	StringResult sr = fun_config_get_string(&result.value, "database.host");
+	StringResult sr = fun_config_get_string(&cfg, "database.host");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "transformed") == 0);
 
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_env_key_transformation", ok);
 }
 
@@ -371,16 +398,17 @@ static void test_config_env_missing(void)
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
 
-	ConfigResult result = fun_config_load("testapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_env_missing", 0);
 		return;
 	}
 
-	StringResult sr = fun_config_get_string(&result.value, "missing.key.xyz");
+	StringResult sr = fun_config_get_string(&cfg, "missing.key.xyz");
 	int ok = (sr.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND);
 
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_env_missing", ok);
 }
 
@@ -390,18 +418,19 @@ static void test_config_env_prefix_correct(void)
 	set_mock_env("MYAPP_SERVER_PORT", "9090");
 	fun_arch_set_envp(mock_env);
 
-	ConfigResult result = fun_config_load("myapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "myapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_env_prefix_correct", 0);
-		fun_config_destroy(&result.value);
+		fun_config_destroy(&cfg);
 		return;
 	}
 
-	StringResult sr = fun_config_get_string(&result.value, "server.port");
+	StringResult sr = fun_config_get_string(&cfg, "server.port");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "9090") == 0);
 
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_env_prefix_correct", ok);
 }
 
@@ -412,15 +441,16 @@ static void test_config_env_prefix_correct(void)
 static void test_config_get_from_cli(void)
 {
 	const char *argv[] = { "prog", "--config:database.host=localhost" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_from_cli", 0);
 		return;
 	}
-	StringResult sr = fun_config_get_string(&result.value, "database.host");
+	StringResult sr = fun_config_get_string(&cfg, "database.host");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "localhost") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_from_cli", ok);
 }
 
@@ -428,18 +458,19 @@ static void test_config_cli_multiple_args(void)
 {
 	const char *argv[] = { "prog", "--config:key1=val1", "--other-flag",
 						   "--config:key2=val2" };
-	ConfigResult result = fun_config_load("testapp", 4, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 4, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_cli_multiple_args", 0);
 		return;
 	}
-	StringResult sr1 = fun_config_get_string(&result.value, "key1");
-	StringResult sr2 = fun_config_get_string(&result.value, "key2");
+	StringResult sr1 = fun_config_get_string(&cfg, "key1");
+	StringResult sr2 = fun_config_get_string(&cfg, "key2");
 	int ok = (sr1.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr1.value, "val1") == 0 &&
 			  sr2.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr2.value, "val2") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_cli_multiple_args", ok);
 }
 
@@ -449,32 +480,34 @@ static void test_config_cli_override_env(void)
 	set_mock_env("TESTAPP_DATABASE_HOST", "envhost");
 	fun_arch_set_envp(mock_env);
 	const char *argv[] = { "prog", "--config:database.host=clihost" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_cli_override_env", 0);
-		fun_config_destroy(&result.value);
+		fun_config_destroy(&cfg);
 		return;
 	}
-	StringResult sr = fun_config_get_string(&result.value, "database.host");
+	StringResult sr = fun_config_get_string(&cfg, "database.host");
 	/* CLI should win over env */
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "clihost") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_cli_override_env", ok);
 }
 
 static void test_config_cli_quoted_values(void)
 {
 	const char *argv[] = { "prog", "--config:conn=\"host=db;port=5432\"" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_cli_quoted_values", 0);
 		return;
 	}
-	StringResult sr = fun_config_get_string(&result.value, "conn");
+	StringResult sr = fun_config_get_string(&cfg, "conn");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "host=db;port=5432") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_cli_quoted_values", ok);
 }
 
@@ -488,16 +521,17 @@ static void test_config_cli_overrides_all(void)
 	set_mock_env("TESTAPP_DATABASE_HOST", "envhost");
 	fun_arch_set_envp(mock_env);
 	const char *argv[] = { "prog", "--config:database.host=clihost" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_cli_overrides_all", 0);
-		fun_config_destroy(&result.value);
+		fun_config_destroy(&cfg);
 		return;
 	}
-	StringResult sr = fun_config_get_string(&result.value, "database.host");
+	StringResult sr = fun_config_get_string(&cfg, "database.host");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "clihost") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_cli_overrides_all", ok);
 }
 
@@ -509,16 +543,17 @@ static void test_config_env_overrides_ini(void)
 	init_mock_env();
 	set_mock_env("TESTAPP_LEVEL_KEY", "envval");
 	fun_arch_set_envp(mock_env);
-	ConfigResult result = fun_config_load("testapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_env_overrides_ini", 0);
-		fun_config_destroy(&result.value);
+		fun_config_destroy(&cfg);
 		return;
 	}
-	StringResult sr = fun_config_get_string(&result.value, "level.key");
+	StringResult sr = fun_config_get_string(&cfg, "level.key");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "envval") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_env_overrides_ini", ok);
 }
 
@@ -528,16 +563,17 @@ static void test_config_ini_fallback(void)
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
 	const char *argv[] = { "prog" };
-	ConfigResult result = fun_config_load("testapp", 1, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 1, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_ini_fallback", 0);
 		return;
 	}
 	/* If no INI, key is not found - that's expected */
-	StringResult sr = fun_config_get_string(&result.value, "fallback.key");
+	StringResult sr = fun_config_get_string(&cfg, "fallback.key");
 	int ok = (sr.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND ||
 			  sr.error.code == ERROR_CODE_NO_ERROR);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_ini_fallback", ok);
 }
 
@@ -545,15 +581,15 @@ static void test_config_all_sources_missing(void)
 {
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
-	ConfigResult result = fun_config_load("testapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_all_sources_missing", 0);
 		return;
 	}
-	StringResult sr =
-		fun_config_get_string(&result.value, "nonexistent.key.abc123");
+	StringResult sr = fun_config_get_string(&cfg, "nonexistent.key.abc123");
 	int ok = (sr.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_all_sources_missing", ok);
 }
 
@@ -564,56 +600,60 @@ static void test_config_all_sources_missing(void)
 static void test_config_get_string_success(void)
 {
 	const char *argv[] = { "prog", "--config:my.key=hello" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_string_success", 0);
 		return;
 	}
-	StringResult sr = fun_config_get_string(&result.value, "my.key");
+	StringResult sr = fun_config_get_string(&cfg, "my.key");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "hello") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_string_success", ok);
 }
 
 static void test_config_get_string_missing(void)
 {
-	ConfigResult result = fun_config_load("testapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_string_missing", 0);
 		return;
 	}
-	StringResult sr = fun_config_get_string(&result.value, "missing.key.xyz");
+	StringResult sr = fun_config_get_string(&cfg, "missing.key.xyz");
 	int ok = (sr.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_string_missing", ok);
 }
 
 static void test_config_get_int_success(void)
 {
 	const char *argv[] = { "prog", "--config:server.port=5432" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_int_success", 0);
 		return;
 	}
-	int64_tResult ir = fun_config_get_int(&result.value, "server.port");
+	int64_tResult ir = fun_config_get_int(&cfg, "server.port");
 	int ok = (ir.error.code == ERROR_CODE_NO_ERROR && ir.value == 5432);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_int_success", ok);
 }
 
 static void test_config_get_int_invalid(void)
 {
 	const char *argv[] = { "prog", "--config:server.port=notanumber" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_int_invalid", 0);
 		return;
 	}
-	int64_tResult ir = fun_config_get_int(&result.value, "server.port");
+	int64_tResult ir = fun_config_get_int(&cfg, "server.port");
 	int ok = (ir.error.code == ERROR_CODE_CONFIG_PARSE_ERROR);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_int_invalid", ok);
 }
 
@@ -621,18 +661,19 @@ static void test_config_get_bool_true(void)
 {
 	const char *argv[] = { "prog", "--config:a=true", "--config:b=1",
 						   "--config:c=yes" };
-	ConfigResult result = fun_config_load("testapp", 4, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 4, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_bool_true", 0);
 		return;
 	}
-	boolResult r1 = fun_config_get_bool(&result.value, "a");
-	boolResult r2 = fun_config_get_bool(&result.value, "b");
-	boolResult r3 = fun_config_get_bool(&result.value, "c");
+	boolResult r1 = fun_config_get_bool(&cfg, "a");
+	boolResult r2 = fun_config_get_bool(&cfg, "b");
+	boolResult r3 = fun_config_get_bool(&cfg, "c");
 	int ok = (r1.error.code == ERROR_CODE_NO_ERROR && r1.value == true &&
 			  r2.error.code == ERROR_CODE_NO_ERROR && r2.value == true &&
 			  r3.error.code == ERROR_CODE_NO_ERROR && r3.value == true);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_bool_true", ok);
 }
 
@@ -640,32 +681,34 @@ static void test_config_get_bool_false(void)
 {
 	const char *argv[] = { "prog", "--config:a=false", "--config:b=0",
 						   "--config:c=no" };
-	ConfigResult result = fun_config_load("testapp", 4, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 4, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_bool_false", 0);
 		return;
 	}
-	boolResult r1 = fun_config_get_bool(&result.value, "a");
-	boolResult r2 = fun_config_get_bool(&result.value, "b");
-	boolResult r3 = fun_config_get_bool(&result.value, "c");
+	boolResult r1 = fun_config_get_bool(&cfg, "a");
+	boolResult r2 = fun_config_get_bool(&cfg, "b");
+	boolResult r3 = fun_config_get_bool(&cfg, "c");
 	int ok = (r1.error.code == ERROR_CODE_NO_ERROR && r1.value == false &&
 			  r2.error.code == ERROR_CODE_NO_ERROR && r2.value == false &&
 			  r3.error.code == ERROR_CODE_NO_ERROR && r3.value == false);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_bool_false", ok);
 }
 
 static void test_config_get_bool_invalid(void)
 {
 	const char *argv[] = { "prog", "--config:debug=maybe" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_bool_invalid", 0);
 		return;
 	}
-	boolResult r = fun_config_get_bool(&result.value, "debug");
+	boolResult r = fun_config_get_bool(&cfg, "debug");
 	int ok = (r.error.code == ERROR_CODE_CONFIG_PARSE_ERROR);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_bool_invalid", ok);
 }
 
@@ -675,60 +718,63 @@ static void test_config_get_bool_invalid(void)
 
 static void test_config_get_string_or_default_uses_default(void)
 {
-	ConfigResult result = fun_config_load("testapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_string_or_default_uses_default", 0);
 		return;
 	}
 	StringResult sr =
-		fun_config_get_string_or_default(&result.value, "missing.key", "dflt");
+		fun_config_get_string_or_default(&cfg, "missing.key", "dflt");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "dflt") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_string_or_default_uses_default", ok);
 }
 
 static void test_config_get_string_or_default_uses_value(void)
 {
 	const char *argv[] = { "prog", "--config:app.theme=dark" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_string_or_default_uses_value", 0);
 		return;
 	}
 	StringResult sr =
-		fun_config_get_string_or_default(&result.value, "app.theme", "light");
+		fun_config_get_string_or_default(&cfg, "app.theme", "light");
 	int ok = (sr.error.code == ERROR_CODE_NO_ERROR &&
 			  fun_string_compare(sr.value, "dark") == 0);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_string_or_default_uses_value", ok);
 }
 
 static void test_config_get_int_or_default_uses_default(void)
 {
-	ConfigResult result = fun_config_load("testapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_int_or_default_uses_default", 0);
 		return;
 	}
-	int64_tResult ir =
-		fun_config_get_int_or_default(&result.value, "server.port", 8080);
+	int64_tResult ir = fun_config_get_int_or_default(&cfg, "server.port", 8080);
 	int ok = (ir.error.code == ERROR_CODE_NO_ERROR && ir.value == 8080);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_int_or_default_uses_default", ok);
 }
 
 static void test_config_get_bool_or_default_uses_default(void)
 {
-	ConfigResult result = fun_config_load("testapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_get_bool_or_default_uses_default", 0);
 		return;
 	}
 	boolResult br =
-		fun_config_get_bool_or_default(&result.value, "debug.enabled", false);
+		fun_config_get_bool_or_default(&cfg, "debug.enabled", false);
 	int ok = (br.error.code == ERROR_CODE_NO_ERROR && br.value == false);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_get_bool_or_default_uses_default", ok);
 }
 
@@ -739,27 +785,29 @@ static void test_config_get_bool_or_default_uses_default(void)
 static void test_config_has_returns_true(void)
 {
 	const char *argv[] = { "prog", "--config:database.host=localhost" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_has_returns_true", 0);
 		return;
 	}
-	boolResult br = fun_config_has(&result.value, "database.host");
+	boolResult br = fun_config_has(&cfg, "database.host");
 	int ok = (br.error.code == ERROR_CODE_NO_ERROR && br.value == true);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_has_returns_true", ok);
 }
 
 static void test_config_has_returns_false(void)
 {
-	ConfigResult result = fun_config_load("testapp", 0, NULL);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 0, NULL);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_has_returns_false", 0);
 		return;
 	}
-	boolResult br = fun_config_has(&result.value, "nonexistent.key.abc999");
+	boolResult br = fun_config_has(&cfg, "nonexistent.key.abc999");
 	int ok = (br.error.code == ERROR_CODE_NO_ERROR && br.value == false);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_has_returns_false", ok);
 }
 
@@ -767,14 +815,15 @@ static void test_config_has_does_not_return_value(void)
 {
 	/* fun_config_has works for any type - test with an int-valued key */
 	const char *argv[] = { "prog", "--config:port=5432" };
-	ConfigResult result = fun_config_load("testapp", 2, argv);
-	if (result.error.code != ERROR_CODE_NO_ERROR) {
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "testapp", 2, argv);
+	if (result_error.code != ERROR_CODE_NO_ERROR) {
 		print_result("test_config_has_does_not_return_value", 0);
 		return;
 	}
-	boolResult br = fun_config_has(&result.value, "port");
+	boolResult br = fun_config_has(&cfg, "port");
 	int ok = (br.error.code == ERROR_CODE_NO_ERROR && br.value == true);
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_has_does_not_return_value", ok);
 }
 
@@ -934,8 +983,8 @@ static void init_ini_expectation(IniWalkExpectation *expect)
 	expect->pairs[1] = (ExpectedPair){ "version", "0.1.0", 0 };
 	expect->pairs[2] = (ExpectedPair){ "app.name", "My Application", 0 };
 	expect->pairs[3] = (ExpectedPair){ "no.spaces", "value-without-spaces", 0 };
-	/* Duplicate keys keep the last value and are visited once */
-	expect->pairs[4] = (ExpectedPair){ "duplicate", "last", 0 };
+	/* Duplicate keys keep the first value and are visited once */
+	expect->pairs[4] = (ExpectedPair){ "duplicate", "first", 0 };
 }
 
 static int expectation_ok(const IniWalkExpectation *expect, size_tResult walk,
@@ -958,20 +1007,21 @@ static void test_config_for_each_ini_matches_fixture(void)
 	fun_arch_set_envp(mock_env);
 
 	int fixture_ok = write_ini_fixture();
-	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, INI_FIXTURE_APP, 0, NULL);
 
 	IniWalkExpectation expect;
 	init_ini_expectation(&expect);
 
 	int ok = 0;
-	if (fixture_ok && fun_error_is_ok(result.error)) {
+	if (fixture_ok && fun_error_is_ok(result_error)) {
 		size_tResult walk =
-			fun_config_for_each_ini(&result.value, ini_expect_visitor, &expect);
+			fun_config_for_each_ini(&cfg, ini_expect_visitor, &expect);
 		ok = expectation_ok(&expect, walk, 5);
 	}
 
-	if (fun_error_is_ok(result.error))
-		fun_config_destroy(&result.value);
+	if (fun_error_is_ok(result_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture();
 	print_result("test_config_for_each_ini_matches_fixture", ok);
 }
@@ -984,27 +1034,27 @@ static void test_config_for_each_ini_excludes_cli_and_env(void)
 
 	const char *argv[] = { "prog", "--config:cli.only=from-cli" };
 	int fixture_ok = write_ini_fixture();
-	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 2, argv);
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, INI_FIXTURE_APP, 2, argv);
 
 	IniWalkExpectation expect;
 	init_ini_expectation(&expect);
 
 	int ok = 0;
-	if (fixture_ok && fun_error_is_ok(result.error)) {
+	if (fixture_ok && fun_error_is_ok(result_error)) {
 		/* Populate the lazy env cache so exclusion is actually observable */
-		StringResult env_value =
-			fun_config_get_string(&result.value, "env_only");
+		StringResult env_value = fun_config_get_string(&cfg, "env_only");
 
 		size_tResult walk =
-			fun_config_for_each_ini(&result.value, ini_expect_visitor, &expect);
+			fun_config_for_each_ini(&cfg, ini_expect_visitor, &expect);
 
 		ok = fun_error_is_ok(env_value.error) &&
 			 fun_string_compare(env_value.value, "from-env") == 0 &&
 			 expectation_ok(&expect, walk, 5);
 	}
 
-	if (fun_error_is_ok(result.error))
-		fun_config_destroy(&result.value);
+	if (fun_error_is_ok(result_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture();
 	print_result("test_config_for_each_ini_excludes_cli_and_env", ok);
 }
@@ -1017,16 +1067,17 @@ static void test_config_for_each_ini_keeps_ini_value_for_cli_override(void)
 	/* "name" exists in the fixture and is overridden on the command line */
 	const char *argv[] = { "prog", "--config:name=from-cli" };
 	int fixture_ok = write_ini_fixture();
-	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 2, argv);
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, INI_FIXTURE_APP, 2, argv);
 
 	IniWalkExpectation expect;
 	init_ini_expectation(&expect);
 
 	int ok = 0;
-	if (fixture_ok && fun_error_is_ok(result.error)) {
+	if (fixture_ok && fun_error_is_ok(result_error)) {
 		size_tResult walk =
-			fun_config_for_each_ini(&result.value, ini_expect_visitor, &expect);
-		StringResult effective = fun_config_get_string(&result.value, "name");
+			fun_config_for_each_ini(&cfg, ini_expect_visitor, &expect);
+		StringResult effective = fun_config_get_string(&cfg, "name");
 
 		/* Enumeration still visits the INI pair with its own value while
 		 * normal lookup returns the higher-priority CLI value. */
@@ -1035,8 +1086,8 @@ static void test_config_for_each_ini_keeps_ini_value_for_cli_override(void)
 			 fun_string_compare(effective.value, "from-cli") == 0;
 	}
 
-	if (fun_error_is_ok(result.error))
-		fun_config_destroy(&result.value);
+	if (fun_error_is_ok(result_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture();
 	print_result("test_config_for_each_ini_keeps_ini_value_for_cli_override",
 				 ok);
@@ -1048,23 +1099,24 @@ static void test_config_for_each_ini_early_stop(void)
 	fun_arch_set_envp(mock_env);
 
 	int fixture_ok = write_ini_fixture();
-	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, INI_FIXTURE_APP, 0, NULL);
 
 	IniWalkExpectation expect;
 	init_ini_expectation(&expect);
 	expect.max_visits = 1;
 
 	int ok = 0;
-	if (fixture_ok && fun_error_is_ok(result.error)) {
+	if (fixture_ok && fun_error_is_ok(result_error)) {
 		size_tResult walk =
-			fun_config_for_each_ini(&result.value, ini_expect_visitor, &expect);
+			fun_config_for_each_ini(&cfg, ini_expect_visitor, &expect);
 		/* Early stop is success and the count covers visited pairs only */
 		ok = fun_error_is_ok(walk.error) && walk.value == 1 &&
 			 expect.visited == 1;
 	}
 
-	if (fun_error_is_ok(result.error))
-		fun_config_destroy(&result.value);
+	if (fun_error_is_ok(result_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture();
 	print_result("test_config_for_each_ini_early_stop", ok);
 }
@@ -1074,8 +1126,10 @@ static void test_config_for_each_ini_null_arguments(void)
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
 
-	ConfigResult result = fun_config_load("nosuchinitestapp999", 0, NULL);
-	if (fun_error_is_error(result.error)) {
+	Config cfg = { 0 };
+	ErrorResult result_error =
+		test_config_init(&cfg, "nosuchinitestapp999", 0, NULL);
+	if (fun_error_is_error(result_error)) {
 		print_result("test_config_for_each_ini_null_arguments", 0);
 		return;
 	}
@@ -1085,14 +1139,13 @@ static void test_config_for_each_ini_null_arguments(void)
 
 	size_tResult null_config =
 		fun_config_for_each_ini(NULL, ini_expect_visitor, &expect);
-	size_tResult null_visitor =
-		fun_config_for_each_ini(&result.value, NULL, &expect);
+	size_tResult null_visitor = fun_config_for_each_ini(&cfg, NULL, &expect);
 
 	int ok = null_config.error.code == ERROR_CODE_NULL_POINTER &&
 			 null_visitor.error.code == ERROR_CODE_NULL_POINTER &&
 			 expect.visited == 0;
 
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_for_each_ini_null_arguments", ok);
 }
 
@@ -1113,19 +1166,20 @@ static void test_config_for_each_ini_null_context(void)
 	fun_arch_set_envp(mock_env);
 
 	int fixture_ok = write_ini_fixture();
-	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, INI_FIXTURE_APP, 0, NULL);
 
 	g_null_context_visits = 0;
 	int ok = 0;
-	if (fixture_ok && fun_error_is_ok(result.error)) {
-		size_tResult walk = fun_config_for_each_ini(
-			&result.value, count_null_context_ini, NULL);
+	if (fixture_ok && fun_error_is_ok(result_error)) {
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_null_context_ini, NULL);
 		ok = fun_error_is_ok(walk.error) && walk.value == 5 &&
 			 g_null_context_visits == 5;
 	}
 
-	if (fun_error_is_ok(result.error))
-		fun_config_destroy(&result.value);
+	if (fun_error_is_ok(result_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture();
 	print_result("test_config_for_each_ini_null_context", ok);
 }
@@ -1146,18 +1200,19 @@ static void test_config_for_each_ini_empty_ini_file(void)
 
 	int fixture_ok = write_ini_fixture_content_for(
 		INI_FIXTURE_APP, "; only comments\n# and blank lines\n\n");
-	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, INI_FIXTURE_APP, 0, NULL);
 
 	size_t visited = 0;
 	int ok = 0;
-	if (fixture_ok && fun_error_is_ok(result.error)) {
+	if (fixture_ok && fun_error_is_ok(result_error)) {
 		size_tResult walk =
-			fun_config_for_each_ini(&result.value, count_ini_visits, &visited);
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
 		ok = fun_error_is_ok(walk.error) && walk.value == 0 && visited == 0;
 	}
 
-	if (fun_error_is_ok(result.error))
-		fun_config_destroy(&result.value);
+	if (fun_error_is_ok(result_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture();
 	print_result("test_config_for_each_ini_empty_ini_file", ok);
 }
@@ -1167,18 +1222,20 @@ static void test_config_for_each_ini_without_ini_file(void)
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
 
-	ConfigResult result = fun_config_load("nosuchinitestapp999", 0, NULL);
-	if (fun_error_is_error(result.error)) {
+	Config cfg = { 0 };
+	ErrorResult result_error =
+		test_config_init(&cfg, "nosuchinitestapp999", 0, NULL);
+	if (fun_error_is_error(result_error)) {
 		print_result("test_config_for_each_ini_without_ini_file", 0);
 		return;
 	}
 
 	size_t visited = 0;
 	size_tResult walk =
-		fun_config_for_each_ini(&result.value, count_ini_visits, &visited);
+		fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
 	int ok = fun_error_is_ok(walk.error) && walk.value == 0 && visited == 0;
 
-	fun_config_destroy(&result.value);
+	fun_config_destroy(&cfg);
 	print_result("test_config_for_each_ini_without_ini_file", ok);
 }
 
@@ -1189,15 +1246,16 @@ static void test_config_for_each_ini_crlf_fixture(void)
 
 	int fixture_ok = write_ini_fixture_content_for(INI_FIXTURE_APP,
 												   "alpha = 1\r\nbeta = 2\r\n");
-	ConfigResult result = fun_config_load(INI_FIXTURE_APP, 0, NULL);
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, INI_FIXTURE_APP, 0, NULL);
 
 	size_t visited = 0;
 	int ok = 0;
-	if (fixture_ok && fun_error_is_ok(result.error)) {
+	if (fixture_ok && fun_error_is_ok(result_error)) {
 		size_tResult walk =
-			fun_config_for_each_ini(&result.value, count_ini_visits, &visited);
-		StringResult alpha = fun_config_get_string(&result.value, "alpha");
-		StringResult beta = fun_config_get_string(&result.value, "beta");
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		StringResult alpha = fun_config_get_string(&cfg, "alpha");
+		StringResult beta = fun_config_get_string(&cfg, "beta");
 		ok = fun_error_is_ok(walk.error) && walk.value == 2 && visited == 2 &&
 			 fun_error_is_ok(alpha.error) &&
 			 fun_string_compare(alpha.value, "1") == 0 &&
@@ -1205,20 +1263,21 @@ static void test_config_for_each_ini_crlf_fixture(void)
 			 fun_string_compare(beta.value, "2") == 0;
 	}
 
-	if (fun_error_is_ok(result.error))
-		fun_config_destroy(&result.value);
+	if (fun_error_is_ok(result_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture();
 	print_result("test_config_for_each_ini_crlf_fixture", ok);
 }
 
 static void test_config_load_failure_result_is_zeroed(void)
 {
-	ConfigResult result = fun_config_load(NULL, 0, NULL);
+	Config cfg = { 0 };
+	ErrorResult result_error = test_config_init(&cfg, "", 0, NULL);
 
 	size_t visited = 0;
 	size_tResult walk =
-		fun_config_for_each_ini(&result.value, count_ini_visits, &visited);
-	int ok = result.error.code == ERROR_CODE_NULL_POINTER &&
+		fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+	int ok = result_error.code == ERROR_CODE_CONFIG_INVALID_APP_NAME &&
 			 fun_error_is_ok(walk.error) && walk.value == 0 && visited == 0;
 	print_result("test_config_load_failure_result_is_zeroed", ok);
 }
@@ -1270,7 +1329,8 @@ static char g_write_before[CONFIG_INI_BUFFER_SIZE + 1];
 static char g_write_after[CONFIG_INI_BUFFER_SIZE + 1];
 
 /* Seed the fixture and load it. Returns fixture length or (size_t)-1. */
-static size_t write_fixture_prepare(const char *content, ConfigResult *cfg)
+static size_t write_fixture_prepare(const char *content, Config *cfg,
+									ErrorResult *cfg_error)
 {
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
@@ -1285,8 +1345,8 @@ static size_t write_fixture_prepare(const char *content, ConfigResult *cfg)
 	if (!write_ini_fixture_content_for(CFG_WRITE_FIXTURE_APP, content))
 		return (size_t)-1;
 
-	*cfg = fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
-	if (fun_error_is_error(cfg->error))
+	*cfg_error = test_config_init(cfg, CFG_WRITE_FIXTURE_APP, 0, NULL);
+	if (fun_error_is_error(*cfg_error))
 		return (size_t)-1;
 
 	return len;
@@ -1397,12 +1457,14 @@ static size_t write_fixture_size(void)
 
 static void test_config_set_ini_updates_last_duplicate(void)
 {
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(CFG_WRITE_FIXTURE, &cfg);
+	size_t before_len =
+		write_fixture_prepare(CFG_WRITE_FIXTURE, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "fundamental",
+		boolResult set = fun_config_set_ini(&cfg, "fundamental",
 											"github:owner/repo@v2#sha256=bb");
 		size_t after_len = write_fixture_read();
 
@@ -1417,8 +1479,8 @@ static void test_config_set_ini_updates_last_duplicate(void)
 							"fundamental = github:owner/repo@v2#sha256=bb\r\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_updates_last_duplicate", ok);
 }
@@ -1426,12 +1488,13 @@ static void test_config_set_ini_updates_last_duplicate(void)
 static void test_config_set_ini_appends_absent_key(void)
 {
 	const char *fixture = "; header\r\nname = demo\r\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "extra", "value");
+		boolResult set = fun_config_set_ini(&cfg, "extra", "value");
 		size_t after_len = write_fixture_read();
 		const char *expected = "; header\r\nname = demo\r\nextra = value\r\n";
 
@@ -1439,8 +1502,8 @@ static void test_config_set_ini_appends_absent_key(void)
 			 buffer_equals(g_write_after, after_len, expected);
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_appends_absent_key", ok);
 }
@@ -1448,12 +1511,13 @@ static void test_config_set_ini_appends_absent_key(void)
 static void test_config_set_ini_prefix_key_untouched(void)
 {
 	const char *fixture = "fundamental_extra = keep\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "fundamental", "v2");
+		boolResult set = fun_config_set_ini(&cfg, "fundamental", "v2");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && !set.value &&
@@ -1461,8 +1525,8 @@ static void test_config_set_ini_prefix_key_untouched(void)
 						   "fundamental_extra = keep\nfundamental = v2\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_prefix_key_untouched", ok);
 }
@@ -1470,20 +1534,21 @@ static void test_config_set_ini_prefix_key_untouched(void)
 static void test_config_set_ini_preserves_formatting(void)
 {
 	const char *fixture = "   port\t =  8080   \n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "port", "9090");
+		boolResult set = fun_config_set_ini(&cfg, "port", "9090");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && set.value &&
 			 buffer_equals(g_write_after, after_len, "   port\t =  9090   \n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_preserves_formatting", ok);
 }
@@ -1491,13 +1556,13 @@ static void test_config_set_ini_preserves_formatting(void)
 static void test_config_set_ini_value_with_equals(void)
 {
 	const char *fixture = "tail   =   CFLAGS = -DFOO=1  \r\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set =
-			fun_config_set_ini(&cfg.value, "tail", "CFLAGS = -DBAR=2");
+		boolResult set = fun_config_set_ini(&cfg, "tail", "CFLAGS = -DBAR=2");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && set.value &&
@@ -1505,8 +1570,8 @@ static void test_config_set_ini_value_with_equals(void)
 						   "tail   =   CFLAGS = -DBAR=2  \r\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_value_with_equals", ok);
 }
@@ -1514,13 +1579,13 @@ static void test_config_set_ini_value_with_equals(void)
 static void test_config_set_ini_value_roundtrip(void)
 {
 	const char *fixture = "app.name = old\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set =
-			fun_config_set_ini(&cfg.value, "app.name", "My Application");
+		boolResult set = fun_config_set_ini(&cfg, "app.name", "My Application");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) &&
@@ -1528,21 +1593,22 @@ static void test_config_set_ini_value_roundtrip(void)
 						   "app.name = My Application\n");
 
 		if (ok) {
-			ConfigResult reload =
-				fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
-			ok = fun_error_is_ok(reload.error);
+			Config reload_cfg = { 0 };
+			ErrorResult reload_error =
+				test_config_init(&reload_cfg, CFG_WRITE_FIXTURE_APP, 0, NULL);
+			ok = fun_error_is_ok(reload_error);
 			if (ok) {
 				StringResult value =
-					fun_config_get_string(&reload.value, "app.name");
+					fun_config_get_string(&reload_cfg, "app.name");
 				ok = fun_error_is_ok(value.error) &&
 					 fun_string_compare(value.value, "My Application") == 0;
-				fun_config_destroy(&reload.value);
+				fun_config_destroy(&reload_cfg);
 			}
 		}
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_value_roundtrip", ok);
 }
@@ -1550,31 +1616,33 @@ static void test_config_set_ini_value_roundtrip(void)
 static void test_config_set_ini_empty_value(void)
 {
 	const char *fixture = "k = old\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "k", "");
+		boolResult set = fun_config_set_ini(&cfg, "k", "");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && set.value &&
 			 buffer_equals(g_write_after, after_len, "k = \n");
 
 		if (ok) {
-			ConfigResult reload =
-				fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
-			ok = fun_error_is_ok(reload.error);
+			Config reload_cfg = { 0 };
+			ErrorResult reload_error =
+				test_config_init(&reload_cfg, CFG_WRITE_FIXTURE_APP, 0, NULL);
+			ok = fun_error_is_ok(reload_error);
 			if (ok) {
-				StringResult value = fun_config_get_string(&reload.value, "k");
+				StringResult value = fun_config_get_string(&reload_cfg, "k");
 				ok = fun_error_is_ok(value.error) && value.value[0] == '\0';
-				fun_config_destroy(&reload.value);
+				fun_config_destroy(&reload_cfg);
 			}
 		}
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_empty_value", ok);
 }
@@ -1582,32 +1650,34 @@ static void test_config_set_ini_empty_value(void)
 static void test_config_set_ini_quote_wrapped_value(void)
 {
 	const char *fixture = "q = old\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "q", "\"hi\"");
+		boolResult set = fun_config_set_ini(&cfg, "q", "\"hi\"");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && set.value &&
 			 buffer_equals(g_write_after, after_len, "q = \"\"hi\"\"\n");
 
 		if (ok) {
-			ConfigResult reload =
-				fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
-			ok = fun_error_is_ok(reload.error);
+			Config reload_cfg = { 0 };
+			ErrorResult reload_error =
+				test_config_init(&reload_cfg, CFG_WRITE_FIXTURE_APP, 0, NULL);
+			ok = fun_error_is_ok(reload_error);
 			if (ok) {
-				StringResult value = fun_config_get_string(&reload.value, "q");
+				StringResult value = fun_config_get_string(&reload_cfg, "q");
 				ok = fun_error_is_ok(value.error) &&
 					 fun_string_compare(value.value, "\"hi\"") == 0;
-				fun_config_destroy(&reload.value);
+				fun_config_destroy(&reload_cfg);
 			}
 		}
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_quote_wrapped_value", ok);
 }
@@ -1615,12 +1685,13 @@ static void test_config_set_ini_quote_wrapped_value(void)
 static void test_config_set_ini_same_value_is_noop(void)
 {
 	const char *fixture = "mode = fast\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "mode", "fast");
+		boolResult set = fun_config_set_ini(&cfg, "mode", "fast");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && set.value &&
@@ -1629,8 +1700,8 @@ static void test_config_set_ini_same_value_is_noop(void)
 							  after_len) == 0;
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_same_value_is_noop", ok);
 }
@@ -1638,20 +1709,21 @@ static void test_config_set_ini_same_value_is_noop(void)
 static void test_config_set_ini_quoted_value_is_noop(void)
 {
 	const char *fixture = "title = \"My App\"\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "title", "My App");
+		boolResult set = fun_config_set_ini(&cfg, "title", "My App");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && set.value &&
 			 buffer_equals(g_write_after, after_len, "title = \"My App\"\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_quoted_value_is_noop", ok);
 }
@@ -1659,20 +1731,21 @@ static void test_config_set_ini_quoted_value_is_noop(void)
 static void test_config_set_ini_inline_comment_replaced(void)
 {
 	const char *fixture = "mode = fast ; keep this note\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "mode", "slow");
+		boolResult set = fun_config_set_ini(&cfg, "mode", "slow");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && set.value &&
 			 buffer_equals(g_write_after, after_len, "mode = slow\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_inline_comment_replaced", ok);
 }
@@ -1680,12 +1753,13 @@ static void test_config_set_ini_inline_comment_replaced(void)
 static void test_config_set_ini_malformed_and_comment_ignored(void)
 {
 	const char *fixture = "fundamental\n   ; fundamental = old\nkeep = 1\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "fundamental", "v2");
+		boolResult set = fun_config_set_ini(&cfg, "fundamental", "v2");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && !set.value &&
@@ -1696,8 +1770,8 @@ static void test_config_set_ini_malformed_and_comment_ignored(void)
 							 "keep = 1\nfundamental = v2\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_malformed_and_comment_ignored", ok);
 }
@@ -1708,35 +1782,38 @@ static void test_config_set_ini_missing_file_not_created(void)
 	fun_arch_set_envp(mock_env);
 	remove_ini_fixture_for(CFG_MISSING_FIXTURE_APP);
 
-	ConfigResult cfg = fun_config_load(CFG_MISSING_FIXTURE_APP, 0, NULL);
-	boolResult set = fun_config_set_ini(&cfg.value, "k", "v");
+	Config cfg = { 0 };
+	ErrorResult cfg_error =
+		test_config_init(&cfg, CFG_MISSING_FIXTURE_APP, 0, NULL);
+	boolResult set = fun_config_set_ini(&cfg, "k", "v");
 
-	int ok = fun_error_is_ok(cfg.error) &&
+	int ok = fun_error_is_ok(cfg_error) &&
 			 set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
 			 !ini_fixture_exists_for(CFG_MISSING_FIXTURE_APP);
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_MISSING_FIXTURE_APP);
 	print_result("test_config_set_ini_missing_file_not_created", ok);
 }
 
 static void test_config_set_ini_deleted_after_load(void)
 {
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare("k = v1\n", &cfg);
+	size_t before_len = write_fixture_prepare("k = v1\n", &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
 		remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 
-		boolResult set = fun_config_set_ini(&cfg.value, "k", "v2");
+		boolResult set = fun_config_set_ini(&cfg, "k", "v2");
 		ok = set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
 			 !ini_fixture_exists_for(CFG_WRITE_FIXTURE_APP);
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_deleted_after_load", ok);
 }
@@ -1762,17 +1839,19 @@ static void test_config_set_ini_oversize_rejected(void)
 	int ok = 0;
 	if (fixture_ok) {
 		size_t size_before = write_fixture_size();
-		ConfigResult cfg = fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
-		boolResult set = fun_config_set_ini(&cfg.value, "k", "v");
+		Config cfg = { 0 };
+		ErrorResult cfg_error =
+			test_config_init(&cfg, CFG_WRITE_FIXTURE_APP, 0, NULL);
+		boolResult set = fun_config_set_ini(&cfg, "k", "v");
 		size_t size_after = write_fixture_size();
 
-		ok = fun_error_is_ok(cfg.error) &&
-			 set.error.code == ERROR_CODE_BUFFER_TOO_SMALL &&
+		ok = fun_error_is_ok(cfg_error) &&
+			 set.error.code == ERROR_CODE_CONFIG_INI_WRITE_TOO_LARGE &&
 			 size_before == size_after &&
 			 size_after == CONFIG_INI_BUFFER_SIZE + 4096 + 1;
 
-		if (fun_error_is_ok(cfg.error))
-			fun_config_destroy(&cfg.value);
+		if (fun_error_is_ok(cfg_error))
+			fun_config_destroy(&cfg);
 	}
 
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
@@ -1801,24 +1880,26 @@ static void test_config_set_ini_result_overflow_rejected(void)
 	if (fixture_ok) {
 		size_t before_len = read_ini_fixture_content_for(
 			CFG_WRITE_FIXTURE_APP, g_write_before, CONFIG_INI_BUFFER_SIZE);
-		ConfigResult cfg = fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
+		Config cfg = { 0 };
+		ErrorResult cfg_error =
+			test_config_init(&cfg, CFG_WRITE_FIXTURE_APP, 0, NULL);
 
 		char long_value[301];
 		for (size_t i = 0; i < 300; i++)
 			long_value[i] = 'v';
 		long_value[300] = '\0';
 
-		boolResult set = fun_config_set_ini(&cfg.value, "k", long_value);
+		boolResult set = fun_config_set_ini(&cfg, "k", long_value);
 		size_t after_len = read_ini_fixture_content_for(
 			CFG_WRITE_FIXTURE_APP, g_write_after, CONFIG_INI_BUFFER_SIZE);
 
 		ok =
-			before_len != (size_t)-1 && fun_error_is_ok(cfg.error) &&
-			set.error.code == ERROR_CODE_BUFFER_TOO_SMALL &&
+			before_len != (size_t)-1 && fun_error_is_ok(cfg_error) &&
+			set.error.code == ERROR_CODE_CONFIG_INI_WRITE_TOO_LARGE &&
 			buffers_equal(g_write_before, before_len, g_write_after, after_len);
 
-		if (fun_error_is_ok(cfg.error))
-			fun_config_destroy(&cfg.value);
+		if (fun_error_is_ok(cfg_error))
+			fun_config_destroy(&cfg);
 	}
 
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
@@ -1832,26 +1913,28 @@ static void test_config_set_ini_without_ini_path(void)
 		app[i] = 'a';
 	app[519] = '\0';
 
-	ConfigResult cfg = fun_config_load(app, 0, NULL);
-	boolResult set = fun_config_set_ini(&cfg.value, "k", "v");
+	Config cfg = { 0 };
+	ErrorResult cfg_error = test_config_init(&cfg, app, 0, NULL);
+	boolResult set = fun_config_set_ini(&cfg, "k", "v");
 
-	int ok = fun_error_is_ok(cfg.error) &&
+	int ok = fun_error_is_ok(cfg_error) &&
 			 set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND;
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	print_result("test_config_set_ini_without_ini_path", ok);
 }
 
 static void test_config_set_ini_same_text_other_key(void)
 {
 	const char *fixture = "other = fast\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "mode", "fast");
+		boolResult set = fun_config_set_ini(&cfg, "mode", "fast");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && !set.value &&
@@ -1859,8 +1942,8 @@ static void test_config_set_ini_same_text_other_key(void)
 						   "other = fast\nmode = fast\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_same_text_other_key", ok);
 }
@@ -1868,26 +1951,31 @@ static void test_config_set_ini_same_text_other_key(void)
 static void test_config_set_ini_rejects_path_app_name(void)
 {
 	/* A separator would let a write target escape the executable directory */
-	ConfigResult slash = fun_config_load("sub/victim", 0, NULL);
-	ConfigResult back = fun_config_load("sub\\victim", 0, NULL);
-	ConfigResult colon = fun_config_load("C:victim", 0, NULL);
+	Config slash_cfg = { 0 };
+	ErrorResult slash_error =
+		test_config_init(&slash_cfg, "sub/victim", 0, NULL);
+	Config back_cfg = { 0 };
+	ErrorResult back_error =
+		test_config_init(&back_cfg, "sub\\victim", 0, NULL);
+	Config colon_cfg = { 0 };
+	ErrorResult colon_error = test_config_init(&colon_cfg, "C:victim", 0, NULL);
 
-	boolResult slash_set = fun_config_set_ini(&slash.value, "k", "v");
-	boolResult back_set = fun_config_set_ini(&back.value, "k", "v");
-	boolResult colon_set = fun_config_set_ini(&colon.value, "k", "v");
+	boolResult slash_set = fun_config_set_ini(&slash_cfg, "k", "v");
+	boolResult back_set = fun_config_set_ini(&back_cfg, "k", "v");
+	boolResult colon_set = fun_config_set_ini(&colon_cfg, "k", "v");
 
-	int ok = fun_error_is_ok(slash.error) && fun_error_is_ok(back.error) &&
-			 fun_error_is_ok(colon.error) &&
+	int ok = fun_error_is_ok(slash_error) && fun_error_is_ok(back_error) &&
+			 fun_error_is_ok(colon_error) &&
 			 slash_set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
 			 back_set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
 			 colon_set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND;
 
-	if (fun_error_is_ok(slash.error))
-		fun_config_destroy(&slash.value);
-	if (fun_error_is_ok(back.error))
-		fun_config_destroy(&back.value);
-	if (fun_error_is_ok(colon.error))
-		fun_config_destroy(&colon.value);
+	if (fun_error_is_ok(slash_error))
+		fun_config_destroy(&slash_cfg);
+	if (fun_error_is_ok(back_error))
+		fun_config_destroy(&back_cfg);
+	if (fun_error_is_ok(colon_error))
+		fun_config_destroy(&colon_cfg);
 	print_result("test_config_set_ini_rejects_path_app_name", ok);
 }
 
@@ -1917,15 +2005,15 @@ static void test_config_set_ini_key_validation(void)
 	const char *fixture = "k = v1\n";
 	const char *bad_keys[] = { "",	 " k", "k ",  "  ",	 "a=b",
 							   ";k", "#k", "\tk", "k\r", "k\n" };
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
 		ok = 1;
 		for (size_t i = 0; i < sizeof(bad_keys) / sizeof(bad_keys[0]); i++) {
-			boolResult set =
-				fun_config_set_ini(&cfg.value, bad_keys[i], "value");
+			boolResult set = fun_config_set_ini(&cfg, bad_keys[i], "value");
 			if (set.error.code != ERROR_CODE_CONFIG_PARSE_ERROR) {
 				ok = 0;
 				break;
@@ -1935,8 +2023,8 @@ static void test_config_set_ini_key_validation(void)
 		ok = ok && buffer_equals(g_write_after, after_len, fixture);
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_key_validation", ok);
 }
@@ -1945,15 +2033,16 @@ static void test_config_set_ini_value_validation(void)
 {
 	const char *fixture = "k = v1\n";
 	const char *bad_values[] = { " v", "v ", "\tv", "v\t", "a\rb", "a\nb" };
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
 		ok = 1;
 		for (size_t i = 0; i < sizeof(bad_values) / sizeof(bad_values[0]);
 			 i++) {
-			boolResult set = fun_config_set_ini(&cfg.value, "k", bad_values[i]);
+			boolResult set = fun_config_set_ini(&cfg, "k", bad_values[i]);
 			if (set.error.code != ERROR_CODE_CONFIG_PARSE_ERROR) {
 				ok = 0;
 				break;
@@ -1963,22 +2052,23 @@ static void test_config_set_ini_value_validation(void)
 		ok = ok && buffer_equals(g_write_after, after_len, fixture);
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_value_validation", ok);
 }
 
 static void test_config_set_ini_null_arguments(void)
 {
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare("k = v1\n", &cfg);
+	size_t before_len = write_fixture_prepare("k = v1\n", &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
 		boolResult null_cfg = fun_config_set_ini(NULL, "k", "v");
-		boolResult null_key = fun_config_set_ini(&cfg.value, NULL, "v");
-		boolResult null_value = fun_config_set_ini(&cfg.value, "k", NULL);
+		boolResult null_key = fun_config_set_ini(&cfg, NULL, "v");
+		boolResult null_value = fun_config_set_ini(&cfg, "k", NULL);
 		size_t after_len = write_fixture_read();
 
 		ok = null_cfg.error.code == ERROR_CODE_NULL_POINTER &&
@@ -1987,22 +2077,23 @@ static void test_config_set_ini_null_arguments(void)
 			 buffer_equals(g_write_after, after_len, "k = v1\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_null_arguments", ok);
 }
 
 static void test_config_set_ini_stale_snapshot(void)
 {
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare("k = v1\n", &cfg);
+	size_t before_len = write_fixture_prepare("k = v1\n", &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		StringResult loaded = fun_config_get_string(&cfg.value, "k");
-		boolResult set = fun_config_set_ini(&cfg.value, "k", "v2");
-		StringResult stale = fun_config_get_string(&cfg.value, "k");
+		StringResult loaded = fun_config_get_string(&cfg, "k");
+		boolResult set = fun_config_set_ini(&cfg, "k", "v2");
+		StringResult stale = fun_config_get_string(&cfg, "k");
 
 		ok = fun_error_is_ok(loaded.error) && fun_error_is_ok(set.error) &&
 			 fun_error_is_ok(stale.error) &&
@@ -2010,17 +2101,19 @@ static void test_config_set_ini_stale_snapshot(void)
 			 fun_string_compare(stale.value, "v1") == 0;
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 
 	if (ok) {
-		ConfigResult reload = fun_config_load(CFG_WRITE_FIXTURE_APP, 0, NULL);
-		ok = fun_error_is_ok(reload.error);
+		Config reload_cfg = { 0 };
+		ErrorResult reload_error =
+			test_config_init(&reload_cfg, CFG_WRITE_FIXTURE_APP, 0, NULL);
+		ok = fun_error_is_ok(reload_error);
 		if (ok) {
-			StringResult fresh = fun_config_get_string(&reload.value, "k");
+			StringResult fresh = fun_config_get_string(&reload_cfg, "k");
 			ok = fun_error_is_ok(fresh.error) &&
 				 fun_string_compare(fresh.value, "v2") == 0;
-			fun_config_destroy(&reload.value);
+			fun_config_destroy(&reload_cfg);
 		}
 	}
 
@@ -2031,12 +2124,13 @@ static void test_config_set_ini_stale_snapshot(void)
 static void test_config_set_ini_case_sensitive(void)
 {
 	const char *fixture = "Host = localhost\n";
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "host", "remote");
+		boolResult set = fun_config_set_ini(&cfg, "host", "remote");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && !set.value &&
@@ -2044,48 +2138,50 @@ static void test_config_set_ini_case_sensitive(void)
 						   "Host = localhost\nhost = remote\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_case_sensitive", ok);
 }
 
 static void test_config_set_ini_empty_file(void)
 {
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare("", &cfg);
+	size_t before_len = write_fixture_prepare("", &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "k", "v");
+		boolResult set = fun_config_set_ini(&cfg, "k", "v");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && !set.value &&
 			 buffer_equals(g_write_after, after_len, "k = v\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_empty_file", ok);
 }
 
 static void test_config_set_ini_unterminated_last_line(void)
 {
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare("a = 1", &cfg);
+	size_t before_len = write_fixture_prepare("a = 1", &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
-		boolResult set = fun_config_set_ini(&cfg.value, "b", "2");
+		boolResult set = fun_config_set_ini(&cfg, "b", "2");
 		size_t after_len = write_fixture_read();
 
 		ok = fun_error_is_ok(set.error) && !set.value &&
 			 buffer_equals(g_write_after, after_len, "a = 1\nb = 2\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_unterminated_last_line", ok);
 }
@@ -2094,28 +2190,29 @@ static void test_config_set_ini_cascade_unaffected(void)
 {
 	const char *fixture = "name = demo\n";
 	const char *argv[] = { "prog", "--config:casc.key=from-cli" };
-	ConfigResult cfg = { 0 };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
 	int ok = 0;
-	size_t before_len = write_fixture_prepare(fixture, &cfg);
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
 
 	if (before_len != (size_t)-1) {
 		/* Reload with CLI args so the cascade has a higher-priority source */
-		fun_config_destroy(&cfg.value);
-		cfg = fun_config_load(CFG_WRITE_FIXTURE_APP, 2, argv);
+		fun_config_destroy(&cfg);
+		cfg_error = test_config_init(&cfg, CFG_WRITE_FIXTURE_APP, 2, argv);
 
-		boolResult set = fun_config_set_ini(&cfg.value, "casc.key", "from-ini");
-		StringResult effective = fun_config_get_string(&cfg.value, "casc.key");
+		boolResult set = fun_config_set_ini(&cfg, "casc.key", "from-ini");
+		StringResult effective = fun_config_get_string(&cfg, "casc.key");
 		size_t after_len = write_fixture_read();
 
-		ok = fun_error_is_ok(cfg.error) && fun_error_is_ok(set.error) &&
+		ok = fun_error_is_ok(cfg_error) && fun_error_is_ok(set.error) &&
 			 !set.value && fun_error_is_ok(effective.error) &&
 			 fun_string_compare(effective.value, "from-cli") == 0 &&
 			 buffer_equals(g_write_after, after_len,
 						   "name = demo\ncasc.key = from-ini\n");
 	}
 
-	if (fun_error_is_ok(cfg.error))
-		fun_config_destroy(&cfg.value);
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
 	print_result("test_config_set_ini_cascade_unaffected", ok);
 }
@@ -2205,6 +2302,441 @@ static void test_config_ini_set_line_unit(void)
 }
 
 /* ------------------------------------------------------------------
+ * Identity resolution, entry bounds, first-wins and lexer parity
+ * ------------------------------------------------------------------ */
+
+static void test_config_identity_from_env_wins(void)
+{
+	init_mock_env();
+	set_mock_env("FUNDAMENTAL_APP_NAME", "myapp");
+	set_mock_env("MYAPP_DATABASE_HOST", "env-identity");
+	set_mock_env("OTHER_APP_DATABASE_HOST", "wrong-identity");
+	fun_arch_set_envp(mock_env);
+
+	const char *argv[] = { "/x/other-app.exe" };
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, NULL, 1, argv);
+	int ok = fun_error_is_ok(err);
+	if (ok) {
+		StringResult sr = fun_config_get_string(&cfg, "database.host");
+		ok = fun_error_is_ok(sr.error) &&
+			 fun_string_compare(sr.value, "env-identity") == 0;
+		fun_config_destroy(&cfg);
+	}
+	print_result("test_config_identity_from_env_wins", ok);
+}
+
+static void test_config_identity_from_argv_basename(void)
+{
+	init_mock_env();
+	set_mock_env("FUNDAMENTAL_CLI_DATABASE_HOST", "argv-identity");
+	fun_arch_set_envp(mock_env);
+
+	const char *argv[] = { "/x/fundamental-cli.exe" };
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, NULL, 1, argv);
+	int ok = fun_error_is_ok(err);
+	if (ok) {
+		StringResult sr = fun_config_get_string(&cfg, "database.host");
+		ok = fun_error_is_ok(sr.error) &&
+			 fun_string_compare(sr.value, "argv-identity") == 0;
+		fun_config_destroy(&cfg);
+	}
+	print_result("test_config_identity_from_argv_basename", ok);
+}
+
+static void test_config_no_identity_variants(void)
+{
+	init_mock_env();
+	set_mock_env("_DATABASE_HOST", "must-not-use");
+	fun_arch_set_envp(mock_env);
+
+	const char *argv_null0[] = { NULL };
+	const char *argv_empty0[] = { "" };
+	int ok = 1;
+	int argcs[4] = { 0, 1, 1, 1 };
+	const char **argvs[4] = { NULL, NULL, argv_null0, argv_empty0 };
+	for (size_t i = 0; i < 4 && ok; i++) {
+		Config cfg = { 0 };
+		ErrorResult err = test_config_init(&cfg, NULL, argcs[i], argvs[i]);
+		StringResult sr = fun_config_get_string(&cfg, "database.host");
+		ok = fun_error_is_ok(err) &&
+			 sr.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+		fun_config_destroy(&cfg);
+	}
+
+	/* With no identity, --config: values are still read. */
+	if (ok) {
+		const char *cli_argv[] = { NULL, "--config:database.host=cli-only" };
+		Config cfg = { 0 };
+		ErrorResult err = test_config_init(&cfg, NULL, 2, cli_argv);
+		StringResult sr = fun_config_get_string(&cfg, "database.host");
+		ok = fun_error_is_ok(err) && fun_error_is_ok(sr.error) &&
+			 fun_string_compare(sr.value, "cli-only") == 0;
+		fun_config_destroy(&cfg);
+	}
+	print_result("test_config_no_identity_variants", ok);
+}
+
+static void test_config_env_prefix_sanitised(void)
+{
+	init_mock_env();
+	set_mock_env("FUNDAMENTAL_CLI_DATABASE_HOST", "sanitised");
+	fun_arch_set_envp(mock_env);
+
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, "fundamental-cli", 0, NULL);
+	int ok = fun_error_is_ok(err);
+	if (ok) {
+		StringResult sr = fun_config_get_string(&cfg, "database.host");
+		ok = fun_error_is_ok(sr.error) &&
+			 fun_string_compare(sr.value, "sanitised") == 0;
+		fun_config_destroy(&cfg);
+	}
+	print_result("test_config_env_prefix_sanitised", ok);
+}
+
+static void test_config_identity_traversal_ini_not_loaded(void)
+{
+	init_mock_env();
+	set_mock_env("FUNDAMENTAL_APP_NAME", "../cfgtraversalfixture");
+	fun_arch_set_envp(mock_env);
+
+	int fixture_ok = write_ini_fixture_content_for("../cfgtraversalfixture",
+												   "traversal.only = leaked\n");
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, NULL, 0, NULL);
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(err)) {
+		StringResult sr = fun_config_get_string(&cfg, "traversal.only");
+		ok = sr.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+	}
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for("../cfgtraversalfixture");
+	print_result("test_config_identity_traversal_ini_not_loaded", ok);
+}
+
+static void test_config_ini_duplicate_first_wins(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	int fixture_ok = write_ini_fixture_content_for(
+		INI_FIXTURE_APP, "dup = first\ndup = second\n");
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, INI_FIXTURE_APP, 0, NULL);
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(err)) {
+		StringResult sr = fun_config_get_string(&cfg, "dup");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		ok = fun_error_is_ok(sr.error) &&
+			 fun_string_compare(sr.value, "first") == 0 &&
+			 fun_error_is_ok(walk.error) && walk.value == 1 && visited == 1;
+	}
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(INI_FIXTURE_APP);
+	print_result("test_config_ini_duplicate_first_wins", ok);
+}
+
+static void test_config_ini_entry_bounds(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	char content[8192];
+	size_t pos = 0;
+
+	/* Overlong key (KEY_MAX + 1): whole line ignored. */
+	for (size_t i = 0; i < CONFIG_INI_KEY_MAX + 1; i++)
+		content[pos++] = 'k';
+	content[pos++] = '=';
+	content[pos++] = 'x';
+	content[pos++] = '\n';
+
+	/* Overlong value (VALUE_MAX + 1): whole line ignored. */
+	const char *vkey = "vlong=";
+	for (size_t i = 0; vkey[i]; i++)
+		content[pos++] = vkey[i];
+	for (size_t i = 0; i < CONFIG_INI_VALUE_MAX + 1; i++)
+		content[pos++] = 'v';
+	content[pos++] = '\n';
+
+	/* A line longer than the carry buffer is ignored and resyncs. */
+	for (size_t i = 0; i < CONFIG_INI_LINE_MAX + 100; i++)
+		content[pos++] = 'z';
+	content[pos++] = '\n';
+	const char *after = "after = ok\n";
+	for (size_t i = 0; after[i]; i++)
+		content[pos++] = after[i];
+
+	/* Within-bounds key (KEY_MAX) and value (VALUE_MAX) load. */
+	char key[CONFIG_INI_KEY_MAX + 1];
+	for (size_t i = 0; i < CONFIG_INI_KEY_MAX; i++)
+		key[i] = 'b';
+	key[CONFIG_INI_KEY_MAX] = '\0';
+	for (size_t i = 0; i < CONFIG_INI_KEY_MAX; i++)
+		content[pos++] = key[i];
+	const char *sep = " = ";
+	for (size_t i = 0; sep[i]; i++)
+		content[pos++] = sep[i];
+	char value[CONFIG_INI_VALUE_MAX + 1];
+	for (size_t i = 0; i < CONFIG_INI_VALUE_MAX; i++)
+		value[i] = 'w';
+	value[CONFIG_INI_VALUE_MAX] = '\0';
+	for (size_t i = 0; i < CONFIG_INI_VALUE_MAX; i++)
+		content[pos++] = value[i];
+	content[pos] = '\0';
+
+	int fixture_ok = write_ini_fixture_content_for(INI_FIXTURE_APP, content);
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, INI_FIXTURE_APP, 0, NULL);
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(err)) {
+		StringResult after_v = fun_config_get_string(&cfg, "after");
+		StringResult bounded = fun_config_get_string(&cfg, key);
+		char long_key[CONFIG_INI_KEY_MAX + 2];
+		for (size_t i = 0; i < CONFIG_INI_KEY_MAX + 1; i++)
+			long_key[i] = 'k';
+		long_key[CONFIG_INI_KEY_MAX + 1] = '\0';
+		StringResult overlong = fun_config_get_string(&cfg, long_key);
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		ok = fun_error_is_ok(after_v.error) &&
+			 fun_string_compare(after_v.value, "ok") == 0 &&
+			 fun_error_is_ok(bounded.error) &&
+			 fun_string_compare(bounded.value, value) == 0 &&
+			 overlong.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND &&
+			 fun_error_is_ok(walk.error) && walk.value == 2 && visited == 2;
+	}
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(INI_FIXTURE_APP);
+	print_result("test_config_ini_entry_bounds", ok);
+}
+
+static void test_config_ini_lexer_leading_blanks(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	char content[CONFIG_INI_LINE_MAX + 1024];
+	size_t pos = 0;
+
+	/* More leading blanks than the carry buffer: trimming must discard them
+	 * before the line bound applies. Mix spaces and tabs. */
+	for (size_t i = 0; i < (size_t)CONFIG_INI_LINE_MAX + 200; i++)
+		content[pos++] = (i % 3 == 0) ? '\t' : ' ';
+	const char *pair1 = "padkey = padval\n";
+	for (size_t i = 0; pair1[i]; i++)
+		content[pos++] = pair1[i];
+
+	/* A padded comment line stays a comment. */
+	for (size_t i = 0; i < 100; i++)
+		content[pos++] = ' ';
+	const char *comment = "; padkey = commented\n";
+	for (size_t i = 0; comment[i]; i++)
+		content[pos++] = comment[i];
+
+	/* A modestly padded line also loads. */
+	for (size_t i = 0; i < 200; i++)
+		content[pos++] = ' ';
+	const char *pair2 = "smallpad = ok\n";
+	for (size_t i = 0; pair2[i]; i++)
+		content[pos++] = pair2[i];
+	content[pos] = '\0';
+
+	int fixture_ok = write_ini_fixture_content_for(INI_FIXTURE_APP, content);
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, INI_FIXTURE_APP, 0, NULL);
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(err)) {
+		StringResult sr1 = fun_config_get_string(&cfg, "padkey");
+		StringResult sr2 = fun_config_get_string(&cfg, "smallpad");
+		ok = fun_error_is_ok(sr1.error) &&
+			 fun_string_compare(sr1.value, "padval") == 0 &&
+			 fun_error_is_ok(sr2.error) &&
+			 fun_string_compare(sr2.value, "ok") == 0;
+	}
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(INI_FIXTURE_APP);
+	print_result("test_config_ini_lexer_leading_blanks", ok);
+}
+
+static void test_config_ini_large_file_loaded(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	char path[INI_FIXTURE_MAX_PATH];
+	int fixture_ok = 0;
+	if (ini_fixture_path_for(INI_FIXTURE_APP, path, sizeof(path))) {
+		(void)remove(path);
+		FILE *file = fopen(path, "wb");
+		if (file) {
+			int ok_write = 1;
+			for (int i = 0; i < 3500; i++) {
+				char line[64];
+				int n = snprintf(line, sizeof(line), "entry%05d = value%05d\n",
+								 i, i);
+				if (n <= 0 || fwrite(line, 1, (size_t)n, file) != (size_t)n) {
+					ok_write = 0;
+					break;
+				}
+			}
+			if (ok_write && fputs("large.end = loaded\n", file) == EOF)
+				ok_write = 0;
+			fclose(file);
+			fixture_ok = ok_write;
+		}
+	}
+
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, INI_FIXTURE_APP, 0, NULL);
+	int ok = 0;
+	if (fixture_ok && fun_error_is_ok(err)) {
+		StringResult tail = fun_config_get_string(&cfg, "large.end");
+		StringResult first = fun_config_get_string(&cfg, "entry00000");
+		StringResult last = fun_config_get_string(&cfg, "entry03499");
+		ok = fun_error_is_ok(tail.error) &&
+			 fun_string_compare(tail.value, "loaded") == 0 &&
+			 fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "value00000") == 0 &&
+			 fun_error_is_ok(last.error) &&
+			 fun_string_compare(last.value, "value03499") == 0;
+	}
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(INI_FIXTURE_APP);
+	print_result("test_config_ini_large_file_loaded", ok);
+}
+
+typedef struct {
+	char key[64];
+	char value[64];
+} LexPair;
+
+static size_t lexer_collect_split(const char *input, size_t len, size_t split,
+								  LexPair *out, size_t max_out)
+{
+	IniLexer lexer;
+	fun_ini_lexer_init(&lexer);
+	size_t count = 0;
+	const char *key = NULL;
+	const char *value = NULL;
+
+	fun_ini_lexer_begin_chunk(&lexer, input, split);
+	while (ini_lexer_next(&lexer, &key, &value)) {
+		if (count < max_out) {
+			size_t k = 0;
+			while (key[k] && k + 1 < sizeof(out[count].key)) {
+				out[count].key[k] = key[k];
+				k++;
+			}
+			out[count].key[k] = '\0';
+			size_t v = 0;
+			while (value[v] && v + 1 < sizeof(out[count].value)) {
+				out[count].value[v] = value[v];
+				v++;
+			}
+			out[count].value[v] = '\0';
+		}
+		count++;
+	}
+	fun_ini_lexer_begin_chunk(&lexer, input + split, len - split);
+	while (ini_lexer_next(&lexer, &key, &value)) {
+		if (count < max_out) {
+			size_t k = 0;
+			while (key[k] && k + 1 < sizeof(out[count].key)) {
+				out[count].key[k] = key[k];
+				k++;
+			}
+			out[count].key[k] = '\0';
+			size_t v = 0;
+			while (value[v] && v + 1 < sizeof(out[count].value)) {
+				out[count].value[v] = value[v];
+				v++;
+			}
+			out[count].value[v] = '\0';
+		}
+		count++;
+	}
+	fun_ini_lexer_finish(&lexer);
+	while (ini_lexer_next(&lexer, &key, &value)) {
+		if (count < max_out) {
+			size_t k = 0;
+			while (key[k] && k + 1 < sizeof(out[count].key)) {
+				out[count].key[k] = key[k];
+				k++;
+			}
+			out[count].key[k] = '\0';
+			size_t v = 0;
+			while (value[v] && v + 1 < sizeof(out[count].value)) {
+				out[count].value[v] = value[v];
+				v++;
+			}
+			out[count].value[v] = '\0';
+		}
+		count++;
+	}
+	return count;
+}
+
+static void test_config_ini_lexer_split_boundaries(void)
+{
+	const char *input = "a = 1\r\n"
+						"b = 2\r\n"
+						"; comment\r\n"
+						"c = \"quoted\"\r\n"
+						"dup = first\r\n"
+						"dup = second\n"
+						"last = tail";
+	size_t len = fun_string_length(input);
+	LexPair expected[6];
+	size_t expected_count = lexer_collect_split(input, len, len, expected, 6);
+	int ok = expected_count == 6 &&
+			 fun_string_compare(expected[0].key, "a") == 0 &&
+			 fun_string_compare(expected[0].value, "1") == 0 &&
+			 fun_string_compare(expected[1].key, "b") == 0 &&
+			 fun_string_compare(expected[2].key, "c") == 0 &&
+			 fun_string_compare(expected[2].value, "quoted") == 0 &&
+			 fun_string_compare(expected[3].key, "dup") == 0 &&
+			 fun_string_compare(expected[3].value, "first") == 0 &&
+			 fun_string_compare(expected[4].key, "dup") == 0 &&
+			 fun_string_compare(expected[4].value, "second") == 0 &&
+			 fun_string_compare(expected[5].key, "last") == 0 &&
+			 fun_string_compare(expected[5].value, "tail") == 0;
+
+	for (size_t split = 0; ok && split <= len; split++) {
+		LexPair got[6];
+		size_t got_count = lexer_collect_split(input, len, split, got, 6);
+		if (got_count != expected_count) {
+			ok = 0;
+			break;
+		}
+		for (size_t i = 0; i < expected_count; i++) {
+			if (fun_string_compare(got[i].key, expected[i].key) != 0 ||
+				fun_string_compare(got[i].value, expected[i].value) != 0) {
+				ok = 0;
+				break;
+			}
+		}
+	}
+	print_result("test_config_ini_lexer_split_boundaries", ok);
+}
+
+static void test_config_global_null_before_init(void)
+{
+	print_result("test_config_global_null_before_init",
+				 fun_config_get_global() == NULL);
+}
+
+/* ------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------ */
 int main(int argc, char **argv)
@@ -2222,9 +2754,23 @@ int main(int argc, char **argv)
 
 	/* Load / init */
 	test_config_load_success();
-	test_config_load_null_app_name();
+	test_config_init_null_app_name_resolves_identity();
 	test_config_load_empty_app_name();
 	test_config_destroy_valid();
+
+	/* Init failure / identity / bounds */
+	test_config_init_null_config();
+	test_config_identity_from_env_wins();
+	test_config_identity_from_argv_basename();
+	test_config_identity_traversal_ini_not_loaded();
+	test_config_no_identity_variants();
+	test_config_env_prefix_sanitised();
+	test_config_ini_duplicate_first_wins();
+	test_config_ini_entry_bounds();
+	test_config_ini_lexer_leading_blanks();
+	test_config_ini_large_file_loaded();
+	test_config_ini_lexer_split_boundaries();
+	test_config_global_null_before_init();
 
 	/* INI */
 	test_config_load_from_ini();

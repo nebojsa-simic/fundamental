@@ -337,7 +337,11 @@ User: "Handle Ctrl+C gracefully and save state"
 Agent workflow:
 1. Load fundamental-shutdown.md for cleanup handler pattern
 2. Load fundamental-file-io.md for state file writing
-3. Register cleanup BEFORE fun_startup_run()
+3. Register cleanup in cli_main(): startup runs implicitly before it (arch
+   entry point calls fun_startup_run(argc, argv); hosted __main() calls
+   fun_startup_run(0, NULL)), so registration is after signal-handler install
+   but before the real work (safe for interactive programs); Ctrl+C does not
+   invoke handlers registered after startup
 4. Use FILE_DURABILITY_SYNC in cleanup for data safety
 ```
 

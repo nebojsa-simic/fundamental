@@ -12,6 +12,11 @@ gcc --std=c17 -Os -nostdlib -ffreestanding ^
     ../../src/filesystem/path.c ^
     ../../src/filesystem/file_exists.c ^
     ../../src/config/config.c ^
+    ../../src/stream/streamFromFile.c ^
+    ../../src/stream/streamRead.c ^
+    ../../arch/file/windows-amd64/fileRead.c ^
+    ../../arch/file/windows-amd64/fileReadMmap.c ^
+    ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../src/config/iniParser.c ^
     ../../src/config/cliParser.c ^
     ../../src/hashmap/hashmap.c ^

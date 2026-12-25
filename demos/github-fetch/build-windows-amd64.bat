@@ -15,6 +15,15 @@ gcc ^
     ../../src/async/async.c ^
     ../../arch/async/windows-amd64/async.c ^
     ../../src/config/config.c ^
+    ../../src/stream/streamFromFile.c ^
+    ../../src/stream/streamRead.c ^
+    ../../arch/file/windows-amd64/fileRead.c ^
+    ../../arch/file/windows-amd64/fileReadMmap.c ^
+    ../../arch/file/windows-amd64/fileReadRing.c ^
+    ../../arch/file/windows-amd64/fileWrite.c ^
+    ../../arch/file/windows-amd64/fileWriteMmap.c ^
+    ../../arch/file/windows-amd64/fileWriteRing.c ^
+    ../../arch/file/windows-amd64/fileHandle.c ^
     ../../src/config/iniParser.c ^
     ../../src/config/cliParser.c ^
     ../../arch/config/windows-amd64/env.c ^

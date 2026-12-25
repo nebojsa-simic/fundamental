@@ -87,7 +87,7 @@ fundamental/
 | **Stream** | `fun_stream_from_file()`, `fun_stream_from_memory()`, `fun_stream_read()` | Complete |
 | **Filesystem** | `fun_filesystem_create_directory()`, path utils | Complete |
 | **Collections** | Arrays, HashMaps (incl. `fun_hashmap_for_each()`), RB-Trees, Sets | Complete |
-| **Config** | `fun_config_load()`, cascading config, `fun_config_for_each_ini()` | Complete |
+| **Config** | `fun_config_init()`, `fun_config_destroy()`, cascading config, `fun_config_for_each_ini()` | Complete |
 | **Network** | `fun_network_tcp_connect/send/receive_exact`, `fun_network_tls_connect/upgrade` | Complete |
 | **HTTP** | `fun_http_get()` — GET over HTTP/HTTPS, redirects, chunked | Complete |
 | **DNS** | `fun_dns_resolve()`, `fun_dns_resolve_a()` — A-record (IPv4) | Complete |
@@ -207,14 +207,19 @@ fun_array_int_destroy(array);
 ### 6. Config Cascade (CLI → Env → INI)
 
 ```c
-// Load config with app name (pass argc/argv to also parse --config:)
-ConfigResult config_result = fun_config_load("myapp", argc, argv);
-Config *config = &config_result.value;
+// Initialise config with app name (pass argc/argv to also parse --config:)
+Config config = { 0 };
+ErrorResult init_error = fun_async_await_result(
+    fun_config_init(&config, "myapp", argc, argv), -1);
+if (fun_error_is_error(init_error)) {
+    fun_console_error_line("Failed to load configuration");
+    return 1;
+}
 
 // Priority: --config: > MYAPP_ > myapp.ini
-StringResult host = fun_config_get_string(config, "database.host");
-int64_t port = fun_config_get_int_or_default(config, "database.port", 5432);
-bool debug = fun_config_get_bool_or_default(config, "debug.enabled", false);
+StringResult host = fun_config_get_string(&config, "database.host");
+int64_t port = fun_config_get_int_or_default(&config, "database.port", 5432);
+bool debug = fun_config_get_bool_or_default(&config, "debug.enabled", false);
 
 // Enumerate only the pairs loaded from the INI (CLI/env excluded)
 static bool visit(String key, String value, void *context) {
@@ -222,9 +227,9 @@ static bool visit(String key, String value, void *context) {
     fun_console_write_line(key);
     return true;  // false stops early; still a successful walk
 }
-size_tResult walk = fun_config_for_each_ini(config, visit, NULL);
+size_tResult walk = fun_config_for_each_ini(&config, visit, NULL);
 
-fun_config_destroy(config);
+fun_config_destroy(&config);
 ```
 
 **Usage:**
@@ -247,7 +252,7 @@ export MYAPP_DATABASE_HOST=production.db
 | Task | Module | Example |
 |------|--------|---------|
 | Print to console | `console` | `fun_console_write_line("Hello")` |
-| Parse command-line | `config` | `fun_config_load("myapp", argc, argv)` |
+| Parse command-line | `config` | `fun_config_init(&config, "myapp", argc, argv)` |
 | List INI keys | `config` | `fun_config_for_each_ini(config, visit, NULL)` |
 | Read/write files | `file` or `stream` | `fun_read_file_in_memory()` |
 | Buffer I/O | `stream` | `fun_stream_read(&stream, buf, cap, &got)` |
@@ -330,41 +335,47 @@ fun_read_file_in_memory(params);  // ✅
 
 int cli_main(int argc, const char **argv)
 {
-    // Load config (cascades: CLI → env → INI)
-    ConfigResult config_result = fun_config_load("myapp", argc, argv);
-    Config *config = &config_result.value;
-    
-    // Required config - explicit error
-    StringResult host_result = fun_config_get_string(config, "database.host");
-    if (fun_error_is_error(host_result.error)) {
-        fun_console_error_line("database.host is required");
+    // Initialise config (cascades: CLI → env → INI)
+    Config config = { 0 };
+    ErrorResult init_error = fun_async_await_result(
+        fun_config_init(&config, "myapp", argc, argv), -1);
+    if (fun_error_is_error(init_error)) {
+        fun_console_error_line("Failed to load configuration");
         return 1;
     }
-    
+
+    // Required config - explicit error
+    StringResult host_result = fun_config_get_string(&config, "database.host");
+    if (fun_error_is_error(host_result.error)) {
+        fun_console_error_line("database.host is required");
+        fun_config_destroy(&config);
+        return 1;
+    }
+
     // Optional config - defaults
     int64_t port = fun_config_get_int_or_default(
-        config, "database.port", 5432);
+        &config, "database.port", 5432);
     bool debug = fun_config_get_bool_or_default(
-        config, "debug.enabled", false);
-    
+        &config, "debug.enabled", false);
+
     // Build connection string
     char connection[256];
     StringTemplateParam params[] = {
         { "host", { .stringValue = host_result.value } },
         { "port", { .intValue = port } }
     };
-    
+
     fun_string_template(
         "postgresql://${host}:#{port}/main",
         params, 2, connection);
-    
+
     if (debug) {
         fun_console_write_line("Connecting: ");
         fun_console_write_line(connection);
     }
-    
+
     // Cleanup
-    fun_config_destroy(config);
+    fun_config_destroy(&config);
     return 0;
 }
 ```
@@ -571,11 +582,13 @@ fun_console_flush();
 
 ### Config
 ```c
-ConfigResult r = fun_config_load("appname", argc, argv);
-StringResult r = fun_config_get_string(config, "key");
-int64_t val = fun_config_get_int_or_default(config, "key", 42);
-size_tResult walk = fun_config_for_each_ini(config, visit, NULL);  // INI only
-fun_config_destroy(config);
+Config config = { 0 };
+ErrorResult init = fun_async_await_result(
+    fun_config_init(&config, "appname", argc, argv), -1);
+StringResult r = fun_config_get_string(&config, "key");
+int64_t val = fun_config_get_int_or_default(&config, "key", 42);
+size_tResult walk = fun_config_for_each_ini(&config, visit, NULL);  // INI only
+fun_config_destroy(&config);
 ```
 
 ### Async

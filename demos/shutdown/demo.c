@@ -41,10 +41,11 @@ int cli_main(int argc, const char **argv)
 	(void)argc;
 	(void)argv;
 
-	/* Register cleanup BEFORE startup */
+	/* Startup runs implicitly before cli_main through the weak entry-point
+	 * reference, so signal handlers are already installed. Registering the
+	 * cleanup here still works for normal shutdown, but not for Ctrl+C in
+	 * this demo (the handler was installed before this registration). */
 	shutdown_register_cleanup(SHUTDOWN_PHASE_APP, app_cleanup);
-
-	fun_startup_run();
 
 	fun_console_write_line("=== Shutdown Framework Demo ===");
 	fun_console_write_line("Press Ctrl+C during countdown...");
