@@ -72,6 +72,20 @@ static void test_config_caller_owned_init(void)
 	print_test_result("test_config_caller_owned_init", ok);
 }
 
+static void test_startup_runs_once(void)
+{
+	/* A re-entrant startup call (hosted builds may reach __main() more than
+	 * once, and the entry point also calls fun_startup_run) must be a no-op
+	 * rather than re-running phase 4, which would re-create the global
+	 * config's maps and leak the earlier buckets. */
+	Config *global = fun_config_get_global();
+	HashMapEntry **buckets_before = global->ini_map.buckets;
+	fun_startup_run(0, NULL);
+	print_test_result("test_startup_runs_once",
+					  fun_config_get_global()->ini_map.buckets ==
+						  buckets_before);
+}
+
 static void test_network_init_succeeds(void)
 {
 	int result = fun_network_init();
@@ -91,6 +105,7 @@ int cli_main(int argc, const char **argv)
 	test_filesystem_init_succeeds();
 	test_config_init_succeeds();
 	test_config_caller_owned_init();
+	test_startup_runs_once();
 	test_network_init_succeeds();
 
 	if (tests_failed == 0) {

@@ -44,7 +44,7 @@ The logging system SHALL auto-initialize at program startup via the `__main()` d
 The logging system SHALL NOT be used by the config module during configuration loading.
 
 #### Scenario: Config loads without logging
-- **WHEN** `fun_config_load()` is called
+- **WHEN** `fun_config_init()` is called
 - **THEN** it SHALL NOT call any logging functions
 
 #### Scenario: Circular dependency avoided

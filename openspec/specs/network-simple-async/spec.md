@@ -56,7 +56,7 @@ The system SHALL provide `fun_network_tcp_close(conn)` that closes the socket, f
 - **THEN** the function SHALL return without error and without any effect
 
 ### Requirement: Overflow buffer initial size is configurable via fun.ini
-The system SHALL read `[network] rx_buf_size` from the configuration loaded by `fun_config_load()` at internal reactor init time. If the key is absent, a compile-time default (4096 bytes) SHALL be used.
+The system SHALL read `[network] rx_buf_size` from the configuration initialised by `fun_config_init()` (via `fun_config_get_global()`) at internal reactor init time. If the key is absent, a compile-time default (4096 bytes) SHALL be used.
 
 #### Scenario: Default overflow buffer used when no config present
 - **WHEN** no `fun.ini` is present or `[network]` does not contain `rx_buf_size`
