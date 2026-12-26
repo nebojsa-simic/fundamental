@@ -384,6 +384,39 @@ static void test_notification_overlong_path(void)
 					 result.error.code == ERROR_CODE_PATH_TOO_LONG &&
 					 result.state == NULL,
 				 "notification_overlong_path_is_path_too_long_without_state");
+
+	/* 511 bytes is the largest accepted path; the missing parent reports
+	 * FILE_NOT_FOUND rather than PATH_TOO_LONG. Components stay <=255 so
+	 * the OS rejects the missing parent rather than a component length. */
+	char boundary[513];
+	size_t pos = 0;
+	boundary[pos++] = '.';
+	boundary[pos++] = separator;
+	memset(boundary + pos, 'a', 250);
+	pos += 250;
+	boundary[pos++] = separator;
+	memset(boundary + pos, 'b', 250);
+	pos += 250;
+	boundary[pos++] = separator;
+	memset(boundary + pos, 'c', 7);
+	pos += 7;
+	boundary[pos] = '\0';
+	result = fun_register_file_change_notification(boundary,
+												   test_notification_callback);
+	error_expect(result.status == ASYNC_ERROR &&
+					 result.error.code == ERROR_CODE_FILE_NOT_FOUND &&
+					 result.state == NULL,
+				 "notification_511_byte_path_is_file_not_found");
+
+	/* The exact 512-byte boundary is rejected before touching the OS. */
+	boundary[511] = 'c';
+	boundary[512] = '\0';
+	result = fun_register_file_change_notification(boundary,
+												   test_notification_callback);
+	error_expect(result.status == ASYNC_ERROR &&
+					 result.error.code == ERROR_CODE_PATH_TOO_LONG &&
+					 result.state == NULL,
+				 "notification_512_byte_path_is_path_too_long");
 }
 
 static void test_memory_error_codes(void)
