@@ -28,8 +28,14 @@ fi
 echo "[INFO] Checking source file references..."
 if [ -f build-linux-amd64.sh ]; then
     while IFS= read -r line; do
+        # Skip comments and prose so a .c mention in a comment or an
+        # echo/printf message is not mistaken for a source file.
+        line="${line%%#*}"
+        if [[ "$line" =~ ^[[:space:]]*(echo|printf)([[:space:]]|$) ]]; then
+            continue
+        fi
         for word in $line; do
-            if [[ "$word" == *.c ]] && [[ ! "$word" =~ ^# ]]; then
+            if [[ "$word" == *.c ]]; then
                 if [ ! -f "$word" ]; then
                     echo "[ERROR] Source file not found: $word"
                     ERROR_COUNT=$((ERROR_COUNT + 1))

@@ -26,16 +26,21 @@ IF NOT EXIST build-windows-amd64.bat (
 REM Extract source files from build script and verify they exist.
 REM Use delayed expansion: build scripts continue lines with ^, and expanding
 REM %%L directly inside a FOR set lets that caret escape the closing paren.
+REM Skip comment and echo/printf lines so a .c word in prose (for example in
+REM a comment or an error message) is not treated as a source file.
 echo [INFO] Checking source file references...
 IF EXIST build-windows-amd64.bat (
     FOR /F "usebackq tokens=*" %%L IN (`findstr /R "\.c" build-windows-amd64.bat`) DO (
         SET "LINE=%%L"
         SET "LINE=!LINE:^=!"
-        FOR %%S IN (!LINE!) DO (
-            IF /I "%%~xS"==".c" (
-                IF NOT EXIST "%%S" (
-                    echo [ERROR] Source file not found: %%S
-                    SET /A ERROR_COUNT+=1
+        FOR /F "tokens=1" %%A IN ("!LINE!") DO SET "FIRST=%%A"
+        IF /I NOT "!FIRST!"=="REM" IF /I NOT "!FIRST!"=="::" IF /I NOT "!FIRST!"=="echo" IF /I NOT "!FIRST!"=="printf" (
+            FOR %%S IN (!LINE!) DO (
+                IF /I "%%~xS"==".c" (
+                    IF NOT EXIST "%%S" (
+                        echo [ERROR] Source file not found: %%S
+                        SET /A ERROR_COUNT+=1
+                    )
                 )
             )
         )
@@ -70,11 +75,17 @@ IF NOT ERRORLEVEL 1 (
 
 :skip_pattern_checks
 
-REM Check headers referenced in the entry point exist
+REM Check headers referenced in the entry point exist. Extract the
+REM "fundamental/..." path from a quoted or angle-bracket include and verify it
+REM resolves, so quoted includes are checked the same way the .sh does.
 IF DEFINED SRC (
-    FOR /F "tokens=2 delims=<>" %%H IN ('findstr /R "#include.*fundamental" %SRC% 2^>nul') DO (
-        IF NOT EXIST "..\..\include\%%H" (
-            echo [ERROR] Header not found: ..\..\include\%%H
+    FOR /F "delims=" %%L IN ('findstr /R "#include.*fundamental" %SRC% 2^>nul') DO (
+        SET "LINE=%%L"
+        SET "HDR=!LINE:*fundamental/=fundamental/!"
+        SET HDR=!HDR:"=!
+        SET "HDR=!HDR:>=!"
+        IF NOT EXIST "..\..\include\!HDR!" (
+            echo [ERROR] Header not found: ..\..\include\!HDR!
             SET /A ERROR_COUNT+=1
         )
     )
