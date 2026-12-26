@@ -15,6 +15,9 @@ gcc ^
     ../../arch/file/windows-amd64/fileWriteRing.c ^
     ../../arch/file/windows-amd64/fileAppend.c ^
     ../../arch/file/windows-amd64/fileLock.c ^
+    ../../arch/file/windows-amd64/fileNotification.c ^
+    ../../src/filesystem/path.c ^
+    ../../arch/filesystem/windows-amd64/path.c ^
     ../../src/stream/streamFromFile.c ^
     ../../src/stream/streamFromMemory.c ^
     ../../src/stream/streamRead.c ^

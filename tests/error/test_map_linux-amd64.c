@@ -13,6 +13,7 @@
 #include "fundamental/memory/memory.h"
 
 #include "../../arch/file/linux-amd64/file_error.h"
+#include "../../arch/memory/linux-amd64/memory_error.h"
 
 #define FIFO_PATH "/tmp/fundamental_error_taxonomy.fifo"
 
@@ -55,6 +56,34 @@ void run_error_map_tests(void)
 	error_expect(file_io_error_from_errno(ARCH_ERRNO_EROFS, "m").code ==
 					 ERROR_CODE_PERMISSION_DENIED,
 				 "map_io_erofs_is_permission_denied");
+
+	error_expect(ARCH_MEM_ERRNO_ENOMEM == 12 && ARCH_MEM_ERRNO_EINVAL == 22 &&
+					 ARCH_MEM_ERRNO_EOVERFLOW == 75,
+				 "map_memory_errno_constants_match_linux_x86_64");
+
+	ErrorResult mem_enomem =
+		memory_error_from_errno(ARCH_MEM_ERRNO_ENOMEM, "m");
+	error_expect(mem_enomem.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+					 mem_enomem.message != NULL &&
+					 strcmp(mem_enomem.message, "m") == 0,
+				 "map_enomem_is_memory_allocation_failed");
+	ErrorResult mem_einval =
+		memory_error_from_errno(ARCH_MEM_ERRNO_EINVAL, "m");
+	error_expect(mem_einval.code == ERROR_CODE_INVALID_ARGUMENT &&
+					 mem_einval.message != NULL &&
+					 strcmp(mem_einval.message, "m") == 0,
+				 "map_einval_is_invalid_argument");
+	ErrorResult mem_eoverflow =
+		memory_error_from_errno(ARCH_MEM_ERRNO_EOVERFLOW, "m");
+	error_expect(mem_eoverflow.code == ERROR_CODE_INTEGER_OVERFLOW &&
+					 mem_eoverflow.message != NULL &&
+					 strcmp(mem_eoverflow.message, "m") == 0,
+				 "map_memory_eoverflow_is_integer_overflow");
+	ErrorResult mem_other = memory_error_from_errno(1, "m");
+	error_expect(mem_other.code == ERROR_CODE_MEMORY_OPERATION_FAILED &&
+					 mem_other.message != NULL &&
+					 strcmp(mem_other.message, "m") == 0,
+				 "map_memory_unknown_is_memory_operation_failed");
 
 	/* A real over-long path reaches the OS and maps to PATH_TOO_LONG. */
 	char long_path[400];

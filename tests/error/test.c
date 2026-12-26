@@ -11,6 +11,7 @@
 #include "fundamental/console/console.h"
 #include "fundamental/error/error.h"
 #include "fundamental/file/file.h"
+#include "fundamental/filesystem/filesystem.h"
 #include "fundamental/memory/memory.h"
 #include "fundamental/stream/stream.h"
 
@@ -89,6 +90,22 @@ static void test_error_result_width(void)
 			ERROR_RESULT_FILE_NOT_OPEN.code == ERROR_CODE_FILE_NOT_OPEN &&
 			ERROR_RESULT_FILE_NOT_OPEN.message != NULL,
 		"file_error_result_statics_match_codes");
+
+	error_expect(ERROR_CODE_MEMORY_ALLOCATION_FAILED == 260 &&
+					 ERROR_CODE_MEMORY_OPERATION_FAILED == 261 &&
+					 ERROR_CODE_INVALID_ARGUMENT == 262,
+				 "memory_error_codes_match_documented_values");
+
+	error_expect(ERROR_RESULT_MEMORY_ALLOCATION_FAILED.code ==
+						 ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+					 ERROR_RESULT_MEMORY_ALLOCATION_FAILED.message != NULL &&
+					 ERROR_RESULT_MEMORY_OPERATION_FAILED.code ==
+						 ERROR_CODE_MEMORY_OPERATION_FAILED &&
+					 ERROR_RESULT_MEMORY_OPERATION_FAILED.message != NULL &&
+					 ERROR_RESULT_INVALID_ARGUMENT.code ==
+						 ERROR_CODE_INVALID_ARGUMENT &&
+					 ERROR_RESULT_INVALID_ARGUMENT.message != NULL,
+				 "memory_error_result_statics_match_codes");
 }
 
 static void test_read_missing_file(void)
@@ -333,11 +350,105 @@ static void test_stream_errors(void)
 				 "stream_read_unopened_is_file_not_open");
 }
 
+static void test_notification_callback(String filePath)
+{
+	(void)filePath;
+}
+
+static void test_notification_missing_parent(void)
+{
+	char missing_parent[256];
+	char separator = fun_path_separator();
+	(void)snprintf(missing_parent, sizeof(missing_parent),
+				   ".%cerror_taxonomy_missing_notify_dir%cout.tmp", separator,
+				   separator);
+	AsyncResult result = fun_register_file_change_notification(
+		missing_parent, test_notification_callback);
+	error_expect(result.status == ASYNC_ERROR &&
+					 result.error.code == ERROR_CODE_FILE_NOT_FOUND &&
+					 result.error.message != NULL,
+				 "notification_missing_parent_is_file_not_found");
+}
+
+static void test_notification_overlong_path(void)
+{
+	char overlong[601];
+	char separator = fun_path_separator();
+	overlong[0] = '.';
+	overlong[1] = separator;
+	memset(overlong + 2, 'a', 598);
+	overlong[600] = '\0';
+	AsyncResult result = fun_register_file_change_notification(
+		overlong, test_notification_callback);
+	error_expect(result.status == ASYNC_ERROR &&
+					 result.error.code == ERROR_CODE_PATH_TOO_LONG &&
+					 result.state == NULL,
+				 "notification_overlong_path_is_path_too_long_without_state");
+}
+
+static void test_memory_error_codes(void)
+{
+	MemoryResult huge = fun_memory_allocate((size_t)-1);
+	error_expect(huge.value == NULL &&
+					 huge.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED,
+				 "allocate_oversized_is_memory_allocation_failed");
+
+	MemoryResult boundary =
+		fun_memory_allocate((size_t)-1 - sizeof(size_t) - 4096);
+	error_expect(boundary.value == NULL &&
+					 boundary.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED,
+				 "allocate_precheck_boundary_is_memory_allocation_failed");
+
+	Memory original = allocate_buffer(64);
+	if (!original) {
+		error_expect(0, "reallocate_oversized (setup)");
+	} else {
+		MemoryResult grown = fun_memory_reallocate(original, (size_t)-1);
+		error_expect(grown.value == NULL &&
+						 grown.error.code ==
+							 ERROR_CODE_MEMORY_ALLOCATION_FAILED,
+					 "reallocate_oversized_is_memory_allocation_failed");
+		size_tResult originalSize = fun_memory_size(original);
+		error_expect(fun_error_is_ok(originalSize.error) &&
+						 originalSize.value == 64,
+					 "reallocate_oversized_keeps_original_block");
+		error_expect(fun_error_is_ok(fun_memory_free(&original).error),
+					 "reallocate_oversized_original_is_freeable");
+	}
+
+	error_expect(fun_memory_fill(NULL, 8, 0).error.code ==
+					 ERROR_CODE_NULL_POINTER,
+				 "fill_null_is_null_pointer");
+
+	char source[8] = { 0 };
+	char destination[8] = { 0 };
+	error_expect(fun_memory_copy(NULL, destination, 8).error.code ==
+					 ERROR_CODE_NULL_POINTER,
+				 "copy_null_source_is_null_pointer");
+	error_expect(fun_memory_copy(source, NULL, 8).error.code ==
+					 ERROR_CODE_NULL_POINTER,
+				 "copy_null_destination_is_null_pointer");
+
+	size_tResult nullSize = fun_memory_size(NULL);
+	error_expect(nullSize.value == 0 &&
+					 nullSize.error.code == ERROR_CODE_NULL_POINTER,
+				 "size_null_is_null_pointer_with_zero_value");
+
+	MemoryResult nullRealloc = fun_memory_reallocate(NULL, 64);
+	error_expect(nullRealloc.value == NULL &&
+					 nullRealloc.error.code == ERROR_CODE_NO_ERROR &&
+					 nullRealloc.error.message == NULL,
+				 "reallocate_null_is_null_with_no_error");
+}
+
 int main(void)
 {
 	fun_console_write_line("Running error taxonomy tests:");
 
 	test_error_result_width();
+	test_memory_error_codes();
+	test_notification_missing_parent();
+	test_notification_overlong_path();
 	test_read_missing_file();
 	test_read_past_end();
 	test_read_directory();

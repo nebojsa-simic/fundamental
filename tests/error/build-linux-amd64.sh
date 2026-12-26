@@ -13,6 +13,9 @@ gcc \
     ../../arch/file/linux-amd64/fileWriteRing.c \
     ../../arch/file/linux-amd64/fileAppend.c \
     ../../arch/file/linux-amd64/fileLock.c \
+    ../../arch/file/linux-amd64/fileNotification.c \
+    ../../src/filesystem/path.c \
+    ../../arch/filesystem/linux-amd64/path.c \
     ../../src/stream/streamFromFile.c \
     ../../src/stream/streamFromMemory.c \
     ../../src/stream/streamRead.c \
