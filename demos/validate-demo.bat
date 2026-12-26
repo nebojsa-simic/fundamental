@@ -8,10 +8,13 @@ set ERROR_COUNT=0
 echo [INFO] Validating demo directory: %CD%
 echo.
 
-REM Check demo.c exists
-IF NOT EXIST demo.c (
-    echo [ERROR] demo.c not found in current directory
-    SET /A ERROR_COUNT+=1
+REM Check demo entry point exists (demo.c or main.c)
+set SRC=demo.c
+if not exist demo.c if exist main.c set SRC=main.c
+if not exist demo.c if not exist main.c (
+    echo [ERROR] No demo entry point ^(demo.c or main.c^) found in current directory
+    set SRC=
+    set /A ERROR_COUNT+=1
 )
 
 REM Check build script exists
@@ -39,33 +42,37 @@ IF EXIST build-windows-amd64.bat (
     )
 )
 
-REM Check for common wrong patterns in demo.c. These checks deliberately run
-REM outside a parenthesized IF block: the literal "(" in the findstr pattern
+REM Check for common wrong patterns in the entry point. These checks deliberately
+REM run outside a parenthesized IF block: the literal "(" in the findstr pattern
 REM would otherwise be treated as a block delimiter and break cmd's parser.
-findstr /C:"fun_file_read(" demo.c >nul 2>&1
+if not defined SRC goto skip_pattern_checks
+
+findstr /C:"fun_file_read(" %SRC% >nul 2>&1
 IF NOT ERRORLEVEL 1 (
     echo [ERROR] Wrong API: fun_file_read^(^) - use fun_read_file_in_memory^(Read^)
     echo [HINT] See include/fundamental/file/file.h
     SET /A ERROR_COUNT+=1
 )
 
-findstr /C:"src/file/file.c" demo.c >nul 2>&1
+findstr /C:"src/file/file.c" %SRC% >nul 2>&1
 IF NOT ERRORLEVEL 1 (
     echo [ERROR] Wrong path: src/file/file.c does not exist
     echo [HINT] File I/O is in arch/file/^<platform^>/
     SET /A ERROR_COUNT+=1
 )
 
-findstr /C:"arch/filesystem/windows-amd64/file.c" demo.c >nul 2>&1
+findstr /C:"arch/filesystem/windows-amd64/file.c" %SRC% >nul 2>&1
 IF NOT ERRORLEVEL 1 (
     echo [ERROR] Wrong path: arch/filesystem/windows-amd64/file.c does not exist
     echo [HINT] Use arch/file/windows-amd64/fileRead.c
     SET /A ERROR_COUNT+=1
 )
 
-REM Check headers referenced in demo.c exist
-IF EXIST demo.c (
-    FOR /F "tokens=2 delims=<>" %%H IN ('findstr /R "#include.*fundamental" demo.c 2^>nul') DO (
+:skip_pattern_checks
+
+REM Check headers referenced in the entry point exist
+IF DEFINED SRC (
+    FOR /F "tokens=2 delims=<>" %%H IN ('findstr /R "#include.*fundamental" %SRC% 2^>nul') DO (
         IF NOT EXIST "..\..\include\%%H" (
             echo [ERROR] Header not found: ..\..\include\%%H
             SET /A ERROR_COUNT+=1

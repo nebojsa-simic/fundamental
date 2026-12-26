@@ -7,9 +7,14 @@ ERROR_COUNT=0
 echo "[INFO] Validating demo directory: $(pwd)"
 echo ""
 
-# Check demo.c exists
-if [ ! -f demo.c ]; then
-    echo "[ERROR] demo.c not found in current directory"
+# Check demo entry point exists (demo.c or main.c)
+if [ -f demo.c ]; then
+    src=demo.c
+elif [ -f main.c ]; then
+    src=main.c
+else
+    echo "[ERROR] No demo entry point (demo.c or main.c) found in current directory"
+    src=""
     ERROR_COUNT=$((ERROR_COUNT + 1))
 fi
 
@@ -34,36 +39,36 @@ if [ -f build-linux-amd64.sh ]; then
     done < build-linux-amd64.sh
 fi
 
-# Check for common wrong patterns in demo.c
-if [ -f demo.c ]; then
-    if grep -q "fun_file_read(" demo.c; then
+# Check for common wrong patterns in the entry point
+if [ -n "$src" ]; then
+    if grep -q "fun_file_read(" "$src"; then
         echo "[ERROR] Wrong API: fun_file_read() - use fun_read_file_in_memory(Read)"
         echo "[HINT] See include/fundamental/file/file.h"
         ERROR_COUNT=$((ERROR_COUNT + 1))
     fi
     
-    if grep -q "src/file/file.c" demo.c; then
+    if grep -q "src/file/file.c" "$src"; then
         echo "[ERROR] Wrong path: src/file/file.c does not exist"
         echo "[HINT] File I/O is in arch/file/<platform>/"
         ERROR_COUNT=$((ERROR_COUNT + 1))
     fi
     
-    if grep -q "arch/filesystem.*/file.c" demo.c; then
+    if grep -q "arch/filesystem.*/file.c" "$src"; then
         echo "[ERROR] Wrong path: arch/filesystem/.../file.c does not exist"
         echo "[HINT] Use arch/file/<platform>/fileRead.c"
         ERROR_COUNT=$((ERROR_COUNT + 1))
     fi
 fi
 
-# Check headers referenced in demo.c exist.
+# Check headers referenced in the entry point exist.
 # Use process substitution (not a pipe) so ERROR_COUNT updates in this shell.
-if [ -f demo.c ]; then
+if [ -n "$src" ]; then
     while IFS= read -r header; do
         if [ ! -f "../../include/$header" ]; then
             echo "[ERROR] Header not found: ../../include/$header"
             ERROR_COUNT=$((ERROR_COUNT + 1))
         fi
-    done < <(grep -oE 'fundamental/[^">]+' demo.c 2>/dev/null)
+    done < <(grep -oE 'fundamental/[^">]+' "$src" 2>/dev/null)
 fi
 
 # Summary
