@@ -22,6 +22,8 @@ gcc --std=c17 -Os -nostdlib -ffreestanding -I ../../include demo.c \
     ../../arch/file/linux-amd64/fileReadMmap.c \
     ../../arch/file/linux-amd64/fileReadRing.c \
     ../../src/config/iniParser.c \
+    ../../src/config/iniWriter.c \
+    ../../arch/config/linux-amd64/iniReplace.c \
     ../../src/config/cliParser.c \
     ../../src/hashmap/hashmap.c \
     ../../arch/file/linux-amd64/fileWrite.c \

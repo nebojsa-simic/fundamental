@@ -32,4 +32,10 @@ set SOURCES=^
 echo Building glTF parser demo...
 %CC% %CFLAGS% %SOURCES% -lkernel32 -o %SCRIPT_DIR%demo.exe
 
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
+
 echo Build complete: demo.exe
+exit /b 0

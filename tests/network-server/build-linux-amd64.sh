@@ -23,6 +23,8 @@ gcc \
     $PROJECT_ROOT/arch/file/linux-amd64/fileWriteRing.c \
     $PROJECT_ROOT/arch/file/linux-amd64/fileHandle.c \
     $PROJECT_ROOT/src/config/iniParser.c \
+    $PROJECT_ROOT/src/config/iniWriter.c \
+    $PROJECT_ROOT/arch/config/linux-amd64/iniReplace.c \
     $PROJECT_ROOT/src/config/cliParser.c \
     $PROJECT_ROOT/arch/config/linux-amd64/env.c \
     $PROJECT_ROOT/src/filesystem/path.c \
@@ -34,6 +36,7 @@ gcc \
     $PROJECT_ROOT/src/hashmap/hashmap.c \
     $PROJECT_ROOT/arch/memory/linux-amd64/memory.c \
     $PROJECT_ROOT/src/string/stringOperations.c \
+    $PROJECT_ROOT/src/string/stringConversion.c \
     $PROJECT_ROOT/src/string/stringValidation.c \
     ../../src/console/console.c \
     ../../arch/console/linux-amd64/console.c \

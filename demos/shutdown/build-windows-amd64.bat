@@ -18,6 +18,8 @@ gcc --std=c17 -Os -nostdlib -ffreestanding ^
     ../../arch/file/windows-amd64/fileReadMmap.c ^
     ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../src/config/iniParser.c ^
+    ../../src/config/iniWriter.c ^
+    ../../arch/config/windows-amd64/iniReplace.c ^
     ../../src/config/cliParser.c ^
     ../../src/hashmap/hashmap.c ^
     ../../src/async/async.c ^
@@ -40,6 +42,12 @@ gcc --std=c17 -Os -nostdlib -ffreestanding ^
     ../../arch/filesystem/windows-amd64/directory.c ^
     ../../arch/config/windows-amd64/env.c ^
     -lkernel32 ^
+    -ladvapi32 ^
     -o demo.exe
+
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
 
 strip --strip-unneeded demo.exe

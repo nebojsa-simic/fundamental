@@ -25,6 +25,8 @@ gcc ^
     ../../arch/file/windows-amd64/fileWriteRing.c ^
     ../../arch/file/windows-amd64/fileHandle.c ^
     ../../src/config/iniParser.c ^
+    ../../src/config/iniWriter.c ^
+    ../../arch/config/windows-amd64/iniReplace.c ^
     ../../src/config/cliParser.c ^
     ../../arch/config/windows-amd64/env.c ^
     ../../src/filesystem/path.c ^
@@ -60,7 +62,7 @@ gcc ^
     ../../src/bignumber/bignumber.c ^
     ../../src/random/random.c ^
     ../../arch/timing/windows-amd64/timing.c ^
-    -lws2_32 -lmswsock ^
+    -lws2_32 -lmswsock -ladvapi32 ^
     -o github-fetch.exe
 
 if %ERRORLEVEL% neq 0 (

@@ -19,14 +19,18 @@ PROJECT_ROOT="$SCRIPT_DIR/../.."
 
 # Compiler flags
 CC=gcc
-CFLAGS="-I$PROJECT_ROOT/include -Wall -Wextra -g -O0 $CFLAGS_EXTRA"
+CFLAGS="-I$PROJECT_ROOT/include -DFUN_INI_TEST_SEAMS -Wall -Wextra -g -O0 $CFLAGS_EXTRA"
 LDFLAGS="$LDFLAGS_EXTRA"
 
 # Source files
 SOURCES=(
     "$SCRIPT_DIR/test_config.c"
     "$SCRIPT_DIR/test_env_fallback_linux-amd64.c"
+    "$SCRIPT_DIR/ini_write_fixture_linux-amd64.c"
+    "$SCRIPT_DIR/test_ini_write_linux-amd64.c"
     "$PROJECT_ROOT/src/config/config.c"
+    "$PROJECT_ROOT/src/config/iniWriter.c"
+    "$PROJECT_ROOT/arch/config/linux-amd64/iniReplace.c"
     "$PROJECT_ROOT/src/stream/streamFromFile.c"
     "$PROJECT_ROOT/src/stream/streamRead.c"
     "$PROJECT_ROOT/src/async/async.c"

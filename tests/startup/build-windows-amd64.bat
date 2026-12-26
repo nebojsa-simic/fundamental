@@ -39,6 +39,8 @@ set SOURCES=^
     %PROJECT_ROOT%\arch\file\windows-amd64\fileWriteRing.c ^
     %PROJECT_ROOT%\arch\file\windows-amd64\fileHandle.c ^
     %PROJECT_ROOT%\src\config\iniParser.c ^
+    %PROJECT_ROOT%\src\config\iniWriter.c ^
+    %PROJECT_ROOT%\arch\config\windows-amd64\iniReplace.c ^
     %PROJECT_ROOT%\src\config\cliParser.c ^
     %PROJECT_ROOT%\arch\config\windows-amd64\env.c ^
     %PROJECT_ROOT%\src\network\network.c ^
@@ -53,7 +55,7 @@ set SOURCES=^
 
 REM Build
 echo Building startup tests...
-gcc %CFLAGS% %SOURCES% -lws2_32 -lkernel32 -o %SCRIPT_DIR%test.exe
+gcc %CFLAGS% %SOURCES% -lws2_32 -lkernel32 -ladvapi32 -o %SCRIPT_DIR%test.exe
 
 if %ERRORLEVEL% neq 0 (
     echo Build failed!

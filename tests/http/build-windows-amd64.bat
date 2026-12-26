@@ -24,6 +24,8 @@ gcc ^
     %PROJECT_ROOT%/arch/file/windows-amd64/fileWriteRing.c ^
     %PROJECT_ROOT%/arch/file/windows-amd64/fileHandle.c ^
     %PROJECT_ROOT%/src/config/iniParser.c ^
+    %PROJECT_ROOT%/src/config/iniWriter.c ^
+    %PROJECT_ROOT%/arch/config/windows-amd64/iniReplace.c ^
     %PROJECT_ROOT%/src/config/cliParser.c ^
     %PROJECT_ROOT%/arch/config/windows-amd64/env.c ^
     %PROJECT_ROOT%/src/filesystem/path.c ^
@@ -58,7 +60,7 @@ gcc ^
     %PROJECT_ROOT%/arch/timing/windows-amd64/timing.c ^
     %PROJECT_ROOT%/src/console/console.c ^
     %PROJECT_ROOT%/arch/console/windows-amd64/console.c ^
-    -lws2_32 ^
+    -lws2_32 -ladvapi32 ^
     -o test.exe
 
 if %ERRORLEVEL% neq 0 (

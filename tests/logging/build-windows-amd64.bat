@@ -38,6 +38,8 @@ gcc ^
     ../../arch/file/windows-amd64/fileWriteRing.c ^
     ../../arch/file/windows-amd64/fileHandle.c ^
     ../../src/config/iniParser.c ^
+    ../../src/config/iniWriter.c ^
+    ../../arch/config/windows-amd64/iniReplace.c ^
     ../../src/config/cliParser.c ^
     ../../arch/config/windows-amd64/env.c ^
     ../../src/string/stringOperations.c ^
@@ -50,6 +52,7 @@ gcc ^
     ../../arch/memory/windows-amd64/memory.c ^
     -lws2_32 ^
     -lkernel32 ^
+    -ladvapi32 ^
     -o test.exe
 
 REM Strip unnecessary symbols

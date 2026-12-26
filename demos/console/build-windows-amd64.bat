@@ -11,4 +11,16 @@ gcc --std=c17 -Os -nostdlib -ffreestanding ^
     ../../arch/memory/windows-amd64/memory.c ^
     -lkernel32 ^
     -o demo.exe
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
+
 strip --strip-unneeded demo.exe
+
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
+
+exit /b 0

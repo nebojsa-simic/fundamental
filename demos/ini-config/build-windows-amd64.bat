@@ -19,6 +19,8 @@ gcc --std=c17 -Os -nostdlib -ffreestanding ^
     ../../arch/file/windows-amd64/fileWriteRing.c ^
     ../../arch/file/windows-amd64/fileHandle.c ^
     ../../src/config/iniParser.c ^
+    ../../src/config/iniWriter.c ^
+    ../../arch/config/windows-amd64/iniReplace.c ^
     ../../src/config/cliParser.c ^
     ../../arch/config/windows-amd64/env.c ^
     ../../src/hashmap/hashmap.c ^
@@ -35,5 +37,11 @@ gcc --std=c17 -Os -nostdlib -ffreestanding ^
     ../../src/string/stringTemplate.c ^
     ../../arch/memory/windows-amd64/memory.c ^
     -lkernel32 ^
+    -ladvapi32 ^
     -o demo.exe
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
+
 strip --strip-unneeded demo.exe

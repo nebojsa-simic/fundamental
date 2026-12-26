@@ -24,6 +24,8 @@ gcc \
     ../../arch/file/linux-amd64/fileWriteRing.c \
     ../../arch/file/linux-amd64/fileHandle.c \
     ../../src/config/iniParser.c \
+    ../../src/config/iniWriter.c \
+    ../../arch/config/linux-amd64/iniReplace.c \
     ../../src/config/cliParser.c \
     ../../arch/config/linux-amd64/env.c \
     ../../src/filesystem/path.c \

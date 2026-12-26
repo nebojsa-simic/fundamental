@@ -11,13 +11,17 @@ REM Compiler (use gcc from mingw which has its own toolchain)
 set CC=gcc
 
 REM Compiler flags
-set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -O0
+set CFLAGS=-I%PROJECT_ROOT%\include -DFUN_INI_TEST_SEAMS -Wall -Wextra -g -O0
 
 REM Source files
 set SOURCES=^
     %SCRIPT_DIR%test_config.c ^
     %SCRIPT_DIR%test_env_fallback_windows-amd64.c ^
+    %SCRIPT_DIR%ini_write_fixture_windows-amd64.c ^
+    %SCRIPT_DIR%test_ini_write_windows-amd64.c ^
     %PROJECT_ROOT%\src\config\config.c ^
+    %PROJECT_ROOT%\src\config\iniWriter.c ^
+    %PROJECT_ROOT%\arch\config\windows-amd64\iniReplace.c ^
     %PROJECT_ROOT%\src\stream\streamFromFile.c ^
     %PROJECT_ROOT%\src\stream\streamRead.c ^
     %PROJECT_ROOT%\src\async\async.c ^
@@ -48,7 +52,7 @@ set SOURCES=^
 
 REM Build
 echo Building config tests...
-%CC% %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe
+%CC% %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe -ladvapi32
 
 if %ERRORLEVEL% neq 0 (
     echo Build failed!

@@ -40,4 +40,10 @@ gcc --std=c17 -Os -fno-math-errno -nostdlib -ffreestanding ^
     ../../arch/async/windows-amd64/async.c ^
     -lkernel32 ^
     -o demo.exe
-if %ERRORLEVEL% EQU 0 echo Build complete: demo.exe
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
+
+echo Build complete: demo.exe
+exit /b 0

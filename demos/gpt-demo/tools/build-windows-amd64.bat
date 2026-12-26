@@ -16,4 +16,10 @@ gcc --std=c17 -Os -nostdlib -ffreestanding ^
     ../../../src/string/stringOperations.c ^
     -lkernel32 ^
     -o inspect_gguf.exe
-if %ERRORLEVEL% EQU 0 echo Build complete: inspect_gguf.exe
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
+
+echo Build complete: inspect_gguf.exe
+exit /b 0

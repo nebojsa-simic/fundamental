@@ -27,6 +27,8 @@ gcc ^
     %PROJECT_ROOT%/arch/file/windows-amd64/fileWriteRing.c ^
     %PROJECT_ROOT%/arch/file/windows-amd64/fileHandle.c ^
     %PROJECT_ROOT%/src/config/iniParser.c ^
+    %PROJECT_ROOT%/src/config/iniWriter.c ^
+    %PROJECT_ROOT%/arch/config/windows-amd64/iniReplace.c ^
     %PROJECT_ROOT%/src/config/cliParser.c ^
     %PROJECT_ROOT%/arch/config/windows-amd64/env.c ^
     %PROJECT_ROOT%/src/filesystem/path.c ^
@@ -40,7 +42,12 @@ gcc ^
     %PROJECT_ROOT%/src/string/stringConversion.c ^
     %PROJECT_ROOT%/src/string/stringOperations.c ^
     %PROJECT_ROOT%/src/string/stringValidation.c ^
-    -lkernel32 -lws2_32 ^
+    -lkernel32 -lws2_32 -ladvapi32 ^
     -o demo.exe
+
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
 
 strip --strip-unneeded demo.exe

@@ -26,6 +26,8 @@ gcc \
     $PROJECT_ROOT/arch/file/linux-amd64/fileWriteRing.c \
     $PROJECT_ROOT/arch/file/linux-amd64/fileHandle.c \
     $PROJECT_ROOT/src/config/iniParser.c \
+    $PROJECT_ROOT/src/config/iniWriter.c \
+    $PROJECT_ROOT/arch/config/linux-amd64/iniReplace.c \
     $PROJECT_ROOT/src/config/cliParser.c \
     $PROJECT_ROOT/arch/config/linux-amd64/env.c \
     $PROJECT_ROOT/src/filesystem/path.c \
