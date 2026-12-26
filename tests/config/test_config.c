@@ -9,6 +9,9 @@
 #include <string.h>
 
 #include "fundamental/config/config.h"
+#include "../../src/config/cliParser.h"
+#include "../../src/config/configEnvLookup.h"
+#include "../../src/config/configInternal.h"
 #include "../../src/config/iniParser.h"
 #include "fundamental/console/console.h"
 #include "fundamental/error/error.h"
@@ -16,54 +19,56 @@
 
 #include "platform_tests.h"
 
-/* Mock environment for tests - simulates env vars set at startup */
-static const char *mock_env[256];
+/* Mock environment for tests - simulates env vars set at startup.
+ * Storage is assembled manually (not via fun_string_template/copy, which cap
+ * values at 256 bytes) into large per-slot buffers. */
+#define MOCK_ENV_SLOTS 320
+#define MOCK_ENV_SLOT_SIZE 8192
+
+static const char *mock_env[MOCK_ENV_SLOTS];
 static int mock_env_count = 0;
+static char mock_env_storage[MOCK_ENV_SLOTS][MOCK_ENV_SLOT_SIZE];
+static int mock_env_storage_idx = 0;
 
 static void init_mock_env(void)
 {
 	mock_env_count = 0;
 	mock_env[0] = NULL;
+	mock_env_storage_idx = 0;
 }
 
 static void set_mock_env(const char *key, const char *value)
 {
-	static char env_storage[256][256];
-	static int storage_idx = 0;
-
-	if (mock_env_count >= 255)
+	if (!key || !value)
 		return;
+	size_t key_len = strlen(key);
+	size_t value_len = strlen(value);
+	if (key_len + 1 + value_len + 1 > MOCK_ENV_SLOT_SIZE)
+		return;
+	if (mock_env_count >= MOCK_ENV_SLOTS - 1)
+		return;
+	if (mock_env_storage_idx >= MOCK_ENV_SLOTS)
+		mock_env_storage_idx = 0;
+
+	char *slot = mock_env_storage[mock_env_storage_idx];
+	memcpy(slot, key, key_len);
+	slot[key_len] = '=';
+	memcpy(slot + key_len + 1, value, value_len);
+	slot[key_len + 1 + value_len] = '\0';
+	mock_env_storage_idx = (mock_env_storage_idx + 1) % MOCK_ENV_SLOTS;
 
 	/* Check if key already exists */
 	for (int i = 0; i < mock_env_count; i++) {
 		const char *e = mock_env[i];
-		size_t key_len = 0;
-		while (key[key_len])
-			key_len++;
-		size_t j;
-		for (j = 0; j < key_len; j++) {
-			if (e[j] != key[j])
-				break;
-		}
-		if (j == key_len && e[j] == '=') {
-			/* Replace existing */
-			StringTemplateParam p[] = { { "k", { .stringValue = key } },
-										{ "v", { .stringValue = value } } };
-			fun_string_template("${k}=${v}", p, 2, env_storage[storage_idx],
-								256);
-			mock_env[i] = env_storage[storage_idx];
-			storage_idx = (storage_idx + 1) % 256;
+		if (strncmp(e, key, key_len) == 0 && e[key_len] == '=') {
+			mock_env[i] = slot;
 			return;
 		}
 	}
 
 	/* Add new */
-	StringTemplateParam p[] = { { "k", { .stringValue = key } },
-								{ "v", { .stringValue = value } } };
-	fun_string_template("${k}=${v}", p, 2, env_storage[storage_idx], 256);
-	mock_env[mock_env_count++] = env_storage[storage_idx];
+	mock_env[mock_env_count++] = slot;
 	mock_env[mock_env_count] = NULL;
-	storage_idx = (storage_idx + 1) % 256;
 }
 
 extern void fun_arch_set_envp(const char **envp);
@@ -1906,20 +1911,30 @@ static void test_config_set_ini_result_overflow_rejected(void)
 	print_result("test_config_set_ini_result_overflow_rejected", ok);
 }
 
+static bool test_fixed_exe_dir(char *out_dir, size_t buf_size, void *context);
+
 static void test_config_set_ini_without_ini_path(void)
 {
-	static char app[520];
-	for (size_t i = 0; i < 519; i++)
-		app[i] = 'a';
-	app[519] = '\0';
+	const char *app = "cfgnopathfixture";
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	remove_ini_fixture_for(app);
 
+	/* Injected empty executable directory makes initialization skip INI
+	 * path capture, so the Config has no INI path at all. */
+	FunConfigInitOps ops = { 0 };
+	ops.get_exe_dir = test_fixed_exe_dir;
+	ops.exe_dir_context = (void *)"";
 	Config cfg = { 0 };
-	ErrorResult cfg_error = test_config_init(&cfg, app, 0, NULL);
-	boolResult set = fun_config_set_ini(&cfg, "k", "v");
-
-	int ok = fun_error_is_ok(cfg_error) &&
-			 set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND;
-
+	ErrorResult cfg_error = fun_async_await_result(
+		fun_config_init_with_ops(&cfg, app, 0, NULL, ops), -1);
+	int ok = fun_error_is_ok(cfg_error) && !cfg.ini_path_valid &&
+			 cfg.ini_path_buf[0] == '\0';
+	if (ok) {
+		boolResult set = fun_config_set_ini(&cfg, "k", "v");
+		ok = set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+			 !ini_fixture_exists_for(app);
+	}
 	if (fun_error_is_ok(cfg_error))
 		fun_config_destroy(&cfg);
 	print_result("test_config_set_ini_without_ini_path", ok);
@@ -2737,6 +2752,1420 @@ static void test_config_global_null_before_init(void)
 }
 
 /* ------------------------------------------------------------------
+ * Ownership, cascade, identity, path limits and seam tests
+ * ------------------------------------------------------------------ */
+
+static void test_fill_repeat(char *dst, size_t len, char ch)
+{
+	for (size_t i = 0; i < len; i++)
+		dst[i] = ch;
+	dst[len] = '\0';
+}
+
+/* Independent oracle mirroring the production environment-name transform. */
+static void test_build_env_name(const char *app_name, const char *key,
+								char *out)
+{
+	size_t i = 0;
+	for (size_t j = 0; app_name[j]; j++) {
+		char c = app_name[j];
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			  (c >= '0' && c <= '9'))) {
+			c = '_';
+		} else if (c >= 'a' && c <= 'z') {
+			c = (char)(c - 32);
+		}
+		out[i++] = c;
+	}
+	out[i++] = '_';
+	for (size_t j = 0; key[j]; j++) {
+		char c = key[j];
+		if (c >= 'a' && c <= 'z')
+			c = (char)(c - 32);
+		if (c == '.')
+			c = '_';
+		out[i++] = c;
+	}
+	out[i] = '\0';
+}
+
+static int test_config_is_zeroed(const Config *cfg)
+{
+	if (cfg->app_name_buf[0] != '\0' || cfg->ini_path_buf[0] != '\0')
+		return 0;
+	for (size_t i = 0; i < sizeof(cfg->app_name_buf); i++) {
+		if (cfg->app_name_buf[i] != '\0')
+			return 0;
+	}
+	for (size_t i = 0; i < sizeof(cfg->ini_path_buf); i++) {
+		if (cfg->ini_path_buf[i] != '\0')
+			return 0;
+	}
+	return !cfg->cli_map_valid && !cfg->ini_map_valid && !cfg->env_map_valid &&
+		   !cfg->ini_path_valid && cfg->cli_map.buckets == NULL &&
+		   cfg->ini_map.buckets == NULL && cfg->env_map.buckets == NULL;
+}
+
+static void test_config_env_pool_pressure_uses_env_not_ini(void)
+{
+	const char *app = "cfgenvpressure";
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	char fill_val[901];
+	test_fill_repeat(fill_val, 900, 'e');
+	for (int i = 0; i < 12; i++) {
+		char key[32];
+		char env_key[64];
+		snprintf(key, sizeof(key), "fill%d", i);
+		snprintf(env_key, sizeof(env_key), "CFGENVPRESSURE_FILL%d", i);
+		set_mock_env(env_key, fill_val);
+	}
+	set_mock_env("CFGENVPRESSURE_TARGET", "env_value");
+	int fixture_ok = write_ini_fixture_content_for(app, "target = ini_value\n");
+
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, app, 0, NULL);
+	int ok = fixture_ok && fun_error_is_ok(err);
+	if (ok) {
+		for (int i = 0; i < 12; i++) {
+			char key[32];
+			snprintf(key, sizeof(key), "fill%d", i);
+			StringResult sr = fun_config_get_string(&cfg, key);
+			if (!fun_error_is_ok(sr.error) || !sr.value ||
+				fun_string_compare(sr.value, fill_val) != 0) {
+				ok = 0;
+				break;
+			}
+		}
+		if (ok) {
+			StringResult sr = fun_config_get_string(&cfg, "target");
+			ok = fun_error_is_ok(sr.error) && sr.value &&
+				 fun_string_compare(sr.value, "env_value") == 0;
+		}
+	}
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_env_pool_pressure_uses_env_not_ini", ok);
+}
+
+static void test_config_cli_pool_pressure_keeps_target(void)
+{
+	const char *app = "cfgclipressure";
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	char fill_val[901];
+	test_fill_repeat(fill_val, 900, 'c');
+	char args[12][1024];
+	const char *argv[14];
+	argv[0] = "prog";
+	for (int i = 0; i < 12; i++) {
+		char key[32];
+		snprintf(key, sizeof(key), "fill%d", i);
+		snprintf(args[i], sizeof(args[i]), "--config:%s=%s", key, fill_val);
+		argv[i + 1] = args[i];
+	}
+	char target_arg[128];
+	snprintf(target_arg, sizeof(target_arg), "--config:target=cli_value");
+	argv[13] = target_arg;
+
+	int fixture_ok = write_ini_fixture_content_for(app, "target = ini_value\n");
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, app, 14, argv);
+	int ok = fixture_ok && fun_error_is_ok(err);
+	if (ok) {
+		StringResult sr = fun_config_get_string(&cfg, "target");
+		ok = fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_compare(sr.value, "cli_value") == 0;
+	}
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_cli_pool_pressure_keeps_target", ok);
+}
+
+static void test_config_long_env_value_not_truncated(void)
+{
+	const char *app = "cfglongenv";
+	char expected[2001];
+	test_fill_repeat(expected, 2000, 'v');
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	set_mock_env("CFGLONGENV_LONG_KEY", expected);
+
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, app, 0, NULL);
+	int ok = fun_error_is_ok(err);
+	if (ok) {
+		StringResult sr = fun_config_get_string(&cfg, "long.key");
+		ok = fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_length(sr.value) == 2000 &&
+			 fun_string_compare(sr.value, expected) == 0;
+	}
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	print_result("test_config_long_env_value_not_truncated", ok);
+}
+
+static void test_config_long_cli_value_not_truncated(void)
+{
+	const char *app = "cfglongcli";
+	char val2000[2001];
+	char val9000[9001];
+	test_fill_repeat(val2000, 2000, 'a');
+	test_fill_repeat(val9000, 9000, 'b');
+
+	static char arg1[2048];
+	static char arg2[9200];
+	snprintf(arg1, sizeof(arg1), "--config:v2000=%s", val2000);
+	snprintf(arg2, sizeof(arg2), "--config:v9000=%s", val9000);
+	const char *argv[] = { "prog", arg1, arg2 };
+
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, app, 3, argv);
+	int ok = fun_error_is_ok(err);
+	if (ok) {
+		StringResult r1 = fun_config_get_string(&cfg, "v2000");
+		StringResult r2 = fun_config_get_string(&cfg, "v9000");
+		ok = fun_error_is_ok(r1.error) && r1.value &&
+			 fun_string_length(r1.value) == 2000 &&
+			 fun_string_compare(r1.value, val2000) == 0 &&
+			 fun_error_is_ok(r2.error) && r2.value &&
+			 fun_string_length(r2.value) == 9000 &&
+			 fun_string_compare(r2.value, val9000) == 0;
+	}
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	print_result("test_config_long_cli_value_not_truncated", ok);
+}
+
+static void test_config_cli_duplicate_override_ownership(void)
+{
+	const char *argv[] = { "prog", "--config:key=first",
+						   "--config:key=second" };
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, "cfgclidup", 3, argv);
+	int ok = fun_error_is_ok(err);
+	if (ok) {
+		StringResult sr = fun_config_get_string(&cfg, "key");
+		ok = fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_compare(sr.value, "second") == 0;
+		voidResult dr = fun_config_destroy(&cfg);
+		ok = ok && fun_error_is_ok(dr.error);
+	}
+	print_result("test_config_cli_duplicate_override_ownership", ok);
+}
+
+static void test_config_destroy_releases_cli_and_env_storage(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	set_mock_env("CFGDESTROY_ENV_KEY", "envval");
+	const char *argv[] = { "prog", "--config:clikey=clival" };
+
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, "cfgdestroy", 2, argv);
+	int ok = fun_error_is_ok(err);
+	if (ok) {
+		StringResult cli = fun_config_get_string(&cfg, "clikey");
+		StringResult env = fun_config_get_string(&cfg, "env.key");
+		ok = fun_error_is_ok(cli.error) &&
+			 fun_string_compare(cli.value, "clival") == 0 &&
+			 fun_error_is_ok(env.error) &&
+			 fun_string_compare(env.value, "envval") == 0;
+		voidResult dr = fun_config_destroy(&cfg);
+		ok = ok && fun_error_is_ok(dr.error);
+	}
+	print_result("test_config_destroy_releases_cli_and_env_storage", ok);
+}
+
+static void test_config_cli_parse_args_unusable_map_frees_copies(void)
+{
+	HashMap map = { 0 };
+	const char *argv[] = { "prog", "--config:key=value" };
+	ErrorResult err = fun_cli_parse_args(2, argv, &map);
+	int ok = err.code == ERROR_CODE_HASHMAP_DESTROYED;
+	print_result("test_config_cli_parse_args_unusable_map_frees_copies", ok);
+}
+
+static void test_config_app_name_bounds(void)
+{
+	char name255[256];
+	char name256[257];
+	test_fill_repeat(name255, 255, 'a');
+	test_fill_repeat(name256, 256, 'a');
+
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	char env_name[1024];
+	test_build_env_name(name255, "probe", env_name);
+	set_mock_env(env_name, "full-255");
+
+	Config cfg = { 0 };
+	ErrorResult err255 = test_config_init(&cfg, name255, 0, NULL);
+	int ok = fun_error_is_ok(err255);
+	if (ok) {
+		StringResult sr = fun_config_get_string(&cfg, "probe");
+		ok = fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_compare(sr.value, "full-255") == 0;
+		fun_config_destroy(&cfg);
+	}
+
+	Config cfg256 = { 0 };
+	ErrorResult err256 = test_config_init(&cfg256, name256, 0, NULL);
+	ok = ok && err256.code == ERROR_CODE_CONFIG_INVALID_APP_NAME;
+
+	Config cfge = { 0 };
+	ErrorResult erre = test_config_init(&cfge, "", 0, NULL);
+	ok = ok && erre.code == ERROR_CODE_CONFIG_INVALID_APP_NAME;
+
+	print_result("test_config_app_name_bounds", ok);
+}
+
+static void test_config_identity_env_bounds(void)
+{
+	char name255[256];
+	char name256[257];
+	char name2000[2001];
+	test_fill_repeat(name255, 255, 'a');
+	test_fill_repeat(name256, 256, 'a');
+	test_fill_repeat(name2000, 2000, 'b');
+	const char *argv[] = { "/x/otherapp.exe" };
+
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	set_mock_env("FUNDAMENTAL_APP_NAME", name255);
+	char env_name[1024];
+	test_build_env_name(name255, "probe", env_name);
+	set_mock_env(env_name, "env-255");
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, NULL, 1, argv);
+	int ok = fun_error_is_ok(err);
+	if (ok) {
+		StringResult sr = fun_config_get_string(&cfg, "probe");
+		ok = fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_compare(sr.value, "env-255") == 0;
+		fun_config_destroy(&cfg);
+	}
+
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	set_mock_env("FUNDAMENTAL_APP_NAME", name256);
+	Config cfg2 = { 0 };
+	ErrorResult err2 = test_config_init(&cfg2, NULL, 1, argv);
+	ok = ok && err2.code == ERROR_CODE_CONFIG_INVALID_APP_NAME;
+
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	set_mock_env("FUNDAMENTAL_APP_NAME", name2000);
+	Config cfg3 = { 0 };
+	ErrorResult err3 = test_config_init(&cfg3, NULL, 1, argv);
+	ok = ok && err3.code == ERROR_CODE_CONFIG_INVALID_APP_NAME;
+
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	set_mock_env("FUNDAMENTAL_APP_NAME", "");
+	set_mock_env("IDENTITYAPP_PROBE", "from-argv");
+	const char *argv2[] = { "/x/identityapp.exe" };
+	Config cfg4 = { 0 };
+	ErrorResult err4 = test_config_init(&cfg4, NULL, 1, argv2);
+	if (ok && fun_error_is_ok(err4)) {
+		StringResult sr = fun_config_get_string(&cfg4, "probe");
+		ok = fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_compare(sr.value, "from-argv") == 0;
+		fun_config_destroy(&cfg4);
+	} else {
+		ok = 0;
+	}
+	print_result("test_config_identity_env_bounds", ok);
+}
+
+static void test_config_identity_argv_bounds(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	char base255[256];
+	test_fill_repeat(base255, 255, 'b');
+	char arg255[300];
+	snprintf(arg255, sizeof(arg255), "/x/%s.exe", base255);
+	int ok = strlen(arg255 + 3) == 259;
+
+	char env_name[1024];
+	test_build_env_name(base255, "probe", env_name);
+	set_mock_env(env_name, "argv-255");
+	const char *argv255[] = { arg255 };
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, NULL, 1, argv255);
+	ok = ok && fun_error_is_ok(err);
+	if (ok) {
+		StringResult sr = fun_config_get_string(&cfg, "probe");
+		ok = fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_compare(sr.value, "argv-255") == 0;
+		fun_config_destroy(&cfg);
+	}
+
+	char base256[257];
+	test_fill_repeat(base256, 256, 'c');
+	char arg256[300];
+	snprintf(arg256, sizeof(arg256), "/x/%s.exe", base256);
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	const char *argv256[] = { arg256 };
+	Config cfg2 = { 0 };
+	ErrorResult err2 = test_config_init(&cfg2, NULL, 1, argv256);
+	ok = ok && err2.code == ERROR_CODE_CONFIG_INVALID_APP_NAME;
+
+	char arg_noexe[300];
+	snprintf(arg_noexe, sizeof(arg_noexe), "/x/%s", base256);
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	const char *argv_noexe[] = { arg_noexe };
+	Config cfg3 = { 0 };
+	ErrorResult err3 = test_config_init(&cfg3, NULL, 1, argv_noexe);
+	ok = ok && err3.code == ERROR_CODE_CONFIG_INVALID_APP_NAME;
+
+	print_result("test_config_identity_argv_bounds", ok);
+}
+
+static bool test_fixed_exe_dir(char *out_dir, size_t buf_size, void *context)
+{
+	const char *dir = (const char *)context;
+	if (!dir)
+		return false;
+	size_t len = strlen(dir);
+	if (len + 1 > buf_size)
+		return false;
+	memcpy(out_dir, dir, len + 1);
+	return true;
+}
+
+/* Run an init_with_ops case with an injected exe dir. When expect_valid is
+ * true the INI path must be captured; otherwise it must be skipped and
+ * fun_config_set_ini() must report INI_NOT_FOUND. */
+static int test_run_exe_dir_case(const char *app, const char *dir,
+								 bool expect_valid, const char *expected_env)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	if (expected_env) {
+		char env_name[1024];
+		test_build_env_name(app, "probe", env_name);
+		set_mock_env(env_name, expected_env);
+	}
+	FunConfigInitOps ops = { 0 };
+	ops.get_exe_dir = test_fixed_exe_dir;
+	ops.exe_dir_context = (void *)dir;
+	Config cfg = { 0 };
+	ErrorResult err = fun_async_await_result(
+		fun_config_init_with_ops(&cfg, app, 0, NULL, ops), -1);
+	int ok = fun_error_is_ok(err);
+	if (ok) {
+		if (expected_env) {
+			StringResult sr = fun_config_get_string(&cfg, "probe");
+			ok = fun_error_is_ok(sr.error) && sr.value &&
+				 fun_string_compare(sr.value, expected_env) == 0;
+		}
+		if (expect_valid) {
+			ok = ok && cfg.ini_path_valid && cfg.ini_path_buf[0] != '\0';
+		} else {
+			boolResult set = fun_config_set_ini(&cfg, "k", "v");
+			ok = ok && !cfg.ini_path_valid && cfg.ini_path_buf[0] == '\0' &&
+				 set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND;
+		}
+	}
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	return ok;
+}
+
+static void test_config_app_name_filename_bound(void)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+
+	const char *short_app = "cfgshortfixture";
+	int fixture_ok =
+		write_ini_fixture_content_for(short_app, "key = from-ini\n");
+	Config short_cfg = { 0 };
+	ErrorResult short_err = test_config_init(&short_cfg, short_app, 0, NULL);
+	int ok = fixture_ok && fun_error_is_ok(short_err);
+	if (ok) {
+		StringResult sr = fun_config_get_string(&short_cfg, "key");
+		ok = fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_compare(sr.value, "from-ini") == 0 &&
+			 short_cfg.ini_path_valid;
+	}
+	if (fun_error_is_ok(short_err))
+		fun_config_destroy(&short_cfg);
+	remove_ini_fixture_for(short_app);
+
+	char app252[253];
+	char app255[256];
+	test_fill_repeat(app252, 252, 'n');
+	test_fill_repeat(app255, 255, 'n');
+	for (int i = 0; i < 2 && ok; i++) {
+		const char *app = i == 0 ? app252 : app255;
+		const char *expected = i == 0 ? "env-252" : "env-255";
+		char env_name[1024];
+		test_build_env_name(app, "probe", env_name);
+		init_mock_env();
+		fun_arch_set_envp(mock_env);
+		set_mock_env(env_name, expected);
+		Config cfg = { 0 };
+		ErrorResult err = test_config_init(&cfg, app, 0, NULL);
+		if (!fun_error_is_ok(err)) {
+			ok = 0;
+			break;
+		}
+		StringResult sr = fun_config_get_string(&cfg, "probe");
+		boolResult set = fun_config_set_ini(&cfg, "k", "v");
+		ok = fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_compare(sr.value, expected) == 0 &&
+			 !cfg.ini_path_valid && cfg.ini_path_buf[0] == '\0' &&
+			 set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND;
+		fun_config_destroy(&cfg);
+	}
+
+	/* Synthetic deep directory: short app name "cfgdeepapp" (len 10,
+	 * filename "cfgdeepapp.ini" len 14). Raw length 246 + 1 + 14 = 261. */
+	char dir261[247];
+	test_fill_repeat(dir261, 246, 'p');
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	set_mock_env("CFGDEEPAPP_PROBE", "deep-260");
+	FunConfigInitOps ops = { 0 };
+	ops.get_exe_dir = test_fixed_exe_dir;
+	ops.exe_dir_context = (void *)dir261;
+	Config deep_cfg = { 0 };
+	ErrorResult deep_err = fun_async_await_result(
+		fun_config_init_with_ops(&deep_cfg, "cfgdeepapp", 0, NULL, ops), -1);
+	ok = ok && fun_error_is_ok(deep_err);
+	if (ok) {
+		StringResult sr = fun_config_get_string(&deep_cfg, "probe");
+		boolResult set = fun_config_set_ini(&deep_cfg, "k", "v");
+		ok = fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_compare(sr.value, "deep-260") == 0 &&
+			 !deep_cfg.ini_path_valid && deep_cfg.ini_path_buf[0] == '\0' &&
+			 set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND;
+		fun_config_destroy(&deep_cfg);
+	}
+
+	/* Raw length 244 + 1 + 14 = 259 captures the path. */
+	char dir259[245];
+	test_fill_repeat(dir259, 244, 'p');
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	FunConfigInitOps ops259 = { 0 };
+	ops259.get_exe_dir = test_fixed_exe_dir;
+	ops259.exe_dir_context = (void *)dir259;
+	Config near_cfg = { 0 };
+	ErrorResult near_err = fun_async_await_result(
+		fun_config_init_with_ops(&near_cfg, "cfgdeepapp", 0, NULL, ops259), -1);
+	ok = ok && fun_error_is_ok(near_err) && near_cfg.ini_path_valid;
+	if (fun_error_is_ok(near_err))
+		fun_config_destroy(&near_cfg);
+
+	print_result("test_config_app_name_filename_bound", ok);
+}
+
+static void test_config_ini_path_separator_and_boundaries(void)
+{
+	const char *app = "cfgdeepapp"; /* len 10, filename len 14 */
+	char dir244[245];
+	char dir245[246];
+	char dir244_slash[246];
+	char dir245_slash[247];
+	char dir244_bs[246];
+	char dir245_bs[247];
+	test_fill_repeat(dir244, 244, 'p');
+	test_fill_repeat(dir245, 245, 'p');
+	test_fill_repeat(dir244_slash, 244, 'p');
+	dir244_slash[244] = '/';
+	dir244_slash[245] = '\0';
+	test_fill_repeat(dir245_slash, 245, 'p');
+	dir245_slash[245] = '/';
+	dir245_slash[246] = '\0';
+	test_fill_repeat(dir244_bs, 244, 'p');
+	dir244_bs[244] = '\\';
+	dir244_bs[245] = '\0';
+	test_fill_repeat(dir245_bs, 245, 'p');
+	dir245_bs[245] = '\\';
+	dir245_bs[246] = '\0';
+
+	int ok = 1;
+	ok = ok && test_run_exe_dir_case(app, dir244, true, "env259");
+	ok = ok && test_run_exe_dir_case(app, dir245, false, "env260");
+	ok = ok && test_run_exe_dir_case(app, dir244_slash, true, "slash259");
+	ok = ok && test_run_exe_dir_case(app, dir245_slash, false, "slash260");
+	ok = ok && test_run_exe_dir_case(app, dir244_bs, true, "back259");
+	ok = ok && test_run_exe_dir_case(app, dir245_bs, false, "back260");
+	ok = ok && test_run_exe_dir_case(app, "", false, "empty");
+
+	/* filename_len == 255 (251-byte app name) is allowed when the raw full
+	 * path length fits below CONFIG_INI_PATH_MAX (3 + 1 + 255 = 259). */
+	char app251[252];
+	test_fill_repeat(app251, 251, 'n');
+	ok = ok && test_run_exe_dir_case(app251, "abc", true, "name255");
+
+	/* filename_len == 256 (252-byte app name) must be rejected by the
+	 * filename-component limit even when the raw path is below 260:
+	 * exe_dir "a" -> raw 1 + 1 + 256 = 258. */
+	char app252[253];
+	test_fill_repeat(app252, 252, 'm');
+	ok = ok && test_run_exe_dir_case(app252, "a", false, "name256");
+
+	print_result("test_config_ini_path_separator_and_boundaries", ok);
+}
+
+static void test_config_long_transformed_env_name(void)
+{
+	char app[256];
+	char key[301];
+	test_fill_repeat(app, 255, 'a');
+	test_fill_repeat(key, 300, 'k');
+	char env_name[1024];
+	test_build_env_name(app, key, env_name);
+	int ok = strlen(env_name) > 512;
+
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	set_mock_env(env_name, "long-match");
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, app, 0, NULL);
+	if (!fun_error_is_ok(err)) {
+		ok = 0;
+	} else {
+		StringResult sr = fun_config_get_string(&cfg, key);
+		ok = ok && fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_compare(sr.value, "long-match") == 0;
+		fun_config_destroy(&cfg);
+	}
+
+	char truncated[512];
+	memcpy(truncated, env_name, 511);
+	truncated[511] = '\0';
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	set_mock_env(truncated, "truncated");
+	Config cfg2 = { 0 };
+	ErrorResult err2 = test_config_init(&cfg2, app, 0, NULL);
+	if (!fun_error_is_ok(err2)) {
+		ok = 0;
+	} else {
+		StringResult sr = fun_config_get_string(&cfg2, key);
+		ok = ok && sr.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+		fun_config_destroy(&cfg2);
+	}
+
+	print_result("test_config_long_transformed_env_name", ok);
+}
+
+static ErrorResult test_put_owned_pair(HashMap *map, const char *key,
+									   const char *value)
+{
+	size_t key_len = strlen(key);
+	size_t value_len = strlen(value);
+	MemoryResult key_alloc = fun_memory_allocate(key_len + 1);
+	if (fun_error_is_error(key_alloc.error))
+		return key_alloc.error;
+	char *key_copy = (char *)key_alloc.value;
+	memcpy(key_copy, key, key_len + 1);
+
+	MemoryResult val_alloc = fun_memory_allocate(value_len + 1);
+	if (fun_error_is_error(val_alloc.error)) {
+		Memory key_mem = key_copy;
+		(void)fun_memory_free(&key_mem);
+		return val_alloc.error;
+	}
+	char *val_copy = (char *)val_alloc.value;
+	memcpy(val_copy, value, value_len + 1);
+
+	ErrorResult err = fun_hashmap_put(map, &key_copy, &val_copy);
+	if (fun_error_is_error(err)) {
+		Memory key_mem = key_copy;
+		Memory val_mem = val_copy;
+		(void)fun_memory_free(&key_mem);
+		(void)fun_memory_free(&val_mem);
+	}
+	return err;
+}
+
+static int test_build_forged_config_maps(Config *cfg)
+{
+	*cfg = (Config){ 0 };
+	HashMapResult cli = fun_hashmap_create(sizeof(char *), sizeof(char *), 16,
+										   config_map_hash_string,
+										   config_map_equals_string);
+	if (fun_error_is_error(cli.error))
+		return 0;
+	cfg->cli_map = cli.value;
+	cfg->cli_map_valid = true;
+
+	HashMapResult ini = fun_hashmap_create(sizeof(char *), sizeof(char *), 16,
+										   config_map_hash_string,
+										   config_map_equals_string);
+	if (fun_error_is_error(ini.error)) {
+		fun_hashmap_destroy(&cfg->cli_map);
+		cfg->cli_map_valid = false;
+		return 0;
+	}
+	cfg->ini_map = ini.value;
+	cfg->ini_map_valid = true;
+
+	memcpy(cfg->app_name_buf, "app", 4);
+	/* env_map_valid with a zeroed env_map -> lookup returns 205 */
+	cfg->env_map_valid = true;
+	return 1;
+}
+
+static void test_config_cascade_error_propagation_uses_lookup_error(void)
+{
+	Config cfg = { 0 };
+	int ok = test_build_forged_config_maps(&cfg);
+	if (ok)
+		ok = fun_error_is_ok(
+			test_put_owned_pair(&cfg.ini_map, "probe", "ini_value"));
+	if (ok) {
+		StringResult sr = fun_config_get_string(&cfg, "probe");
+		int64_tResult ir = fun_config_get_int(&cfg, "probe");
+		boolResult br = fun_config_get_bool(&cfg, "probe");
+		boolResult hr = fun_config_has(&cfg, "probe");
+		StringResult srd =
+			fun_config_get_string_or_default(&cfg, "probe", "default");
+		int64_tResult ird = fun_config_get_int_or_default(&cfg, "probe", 7);
+		boolResult brd = fun_config_get_bool_or_default(&cfg, "probe", true);
+
+		ok = sr.error.code == ERROR_CODE_HASHMAP_DESTROYED &&
+			 sr.value == NULL &&
+			 ir.error.code == ERROR_CODE_HASHMAP_DESTROYED && ir.value == 0 &&
+			 br.error.code == ERROR_CODE_HASHMAP_DESTROYED &&
+			 br.value == false &&
+			 hr.error.code == ERROR_CODE_HASHMAP_DESTROYED &&
+			 hr.value == false &&
+			 srd.error.code == ERROR_CODE_HASHMAP_DESTROYED &&
+			 srd.value == NULL &&
+			 ird.error.code == ERROR_CODE_HASHMAP_DESTROYED && ird.value == 0 &&
+			 brd.error.code == ERROR_CODE_HASHMAP_DESTROYED &&
+			 brd.value == false;
+	}
+	fun_config_destroy(&cfg);
+	print_result("test_config_cascade_error_propagation_uses_lookup_error", ok);
+}
+
+static void test_config_cascade_cli_short_circuits_env_error(void)
+{
+	Config cfg = { 0 };
+	int ok = test_build_forged_config_maps(&cfg);
+	if (ok)
+		ok = fun_error_is_ok(test_put_owned_pair(&cfg.cli_map, "probe", "42"));
+	if (ok) {
+		StringResult sr = fun_config_get_string(&cfg, "probe");
+		int64_tResult ir = fun_config_get_int(&cfg, "probe");
+		boolResult hr = fun_config_has(&cfg, "probe");
+		ok = fun_error_is_ok(sr.error) && sr.value &&
+			 fun_string_compare(sr.value, "42") == 0 &&
+			 fun_error_is_ok(ir.error) && ir.value == 42 &&
+			 fun_error_is_ok(hr.error) && hr.value == true;
+	}
+	fun_config_destroy(&cfg);
+	print_result("test_config_cascade_cli_short_circuits_env_error", ok);
+}
+
+static void test_config_or_default_keeps_parse_error(void)
+{
+	const char *argv[] = { "prog", "--config:bad.int=abc",
+						   "--config:bad.bool=maybe" };
+	Config cfg = { 0 };
+	ErrorResult err = test_config_init(&cfg, "testapp", 3, argv);
+	int ok = fun_error_is_ok(err);
+	if (ok) {
+		int64_tResult ir = fun_config_get_int_or_default(&cfg, "bad.int", 123);
+		boolResult br = fun_config_get_bool_or_default(&cfg, "bad.bool", true);
+		ok = ir.error.code == ERROR_CODE_CONFIG_PARSE_ERROR && ir.value == 0 &&
+			 br.error.code == ERROR_CODE_CONFIG_PARSE_ERROR &&
+			 br.value == false;
+	}
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	print_result("test_config_or_default_keeps_parse_error", ok);
+}
+
+/* ---- Seam and fault tests (task 2.8) ---- */
+
+typedef enum {
+	TEST_ENV_SECOND_NOT_FOUND = 0,
+	TEST_ENV_SECOND_ERROR,
+	TEST_ENV_SECOND_UNKNOWN,
+	TEST_ENV_SECOND_MALFORMED_FOUND,
+	TEST_ENV_SECOND_INVALID_TOO_SMALL
+} TestEnvSecondOutcome;
+
+typedef struct {
+	int attempts;
+	size_t sizes[8];
+	size_t required;
+	int second_outcome;
+} TestEnvLookupContext;
+
+static ErrorResult test_noop_cli_parse(int argc, const char **argv,
+									   HashMap *out_pairs, void *context)
+{
+	(void)argc;
+	(void)argv;
+	(void)out_pairs;
+	(void)context;
+	return ERROR_RESULT_NO_ERROR;
+}
+
+static FunPlatformEnvStatus
+test_env_retry_then_found(const char *name, char *out_buf, size_t buf_size,
+						  size_t *out_len, void *context)
+{
+	(void)name;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	if (ctx->attempts < 8)
+		ctx->sizes[ctx->attempts] = buf_size;
+	int attempt = ctx->attempts++;
+	if (attempt == 0) {
+		*out_len = 2048;
+		return FUN_PLATFORM_ENV_TOO_SMALL;
+	}
+	const char *value = "0123456789";
+	for (size_t i = 0; i < 10; i++)
+		out_buf[i] = value[i];
+	out_buf[10] = '\0';
+	*out_len = 10;
+	return FUN_PLATFORM_ENV_FOUND;
+}
+
+static FunPlatformEnvStatus
+test_env_always_too_small(const char *name, char *out_buf, size_t buf_size,
+						  size_t *out_len, void *context)
+{
+	(void)name;
+	(void)out_buf;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	if (ctx->attempts < 8)
+		ctx->sizes[ctx->attempts] = buf_size;
+	ctx->attempts++;
+	*out_len = buf_size + 1;
+	return FUN_PLATFORM_ENV_TOO_SMALL;
+}
+
+static FunPlatformEnvStatus
+test_env_error_status(const char *name, char *out_buf, size_t buf_size,
+					  size_t *out_len, void *context)
+{
+	(void)name;
+	(void)out_buf;
+	(void)buf_size;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	ctx->attempts++;
+	*out_len = 0;
+	return FUN_PLATFORM_ENV_ERROR;
+}
+
+static FunPlatformEnvStatus
+test_env_too_small_fixed(const char *name, char *out_buf, size_t buf_size,
+						 size_t *out_len, void *context)
+{
+	(void)name;
+	(void)out_buf;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	if (ctx->attempts < 8)
+		ctx->sizes[ctx->attempts] = buf_size;
+	ctx->attempts++;
+	*out_len = ctx->required;
+	return FUN_PLATFORM_ENV_TOO_SMALL;
+}
+
+static FunPlatformEnvStatus test_env_not_found(const char *name, char *out_buf,
+											   size_t buf_size, size_t *out_len,
+											   void *context)
+{
+	(void)name;
+	(void)out_buf;
+	(void)buf_size;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	ctx->attempts++;
+	*out_len = 0;
+	return FUN_PLATFORM_ENV_NOT_FOUND;
+}
+
+static FunPlatformEnvStatus
+test_env_second_alloc_fail(const char *name, char *out_buf, size_t buf_size,
+						   size_t *out_len, void *context)
+{
+	(void)name;
+	(void)out_buf;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	if (ctx->attempts < 8)
+		ctx->sizes[ctx->attempts] = buf_size;
+	int attempt = ctx->attempts++;
+	if (attempt == 0) {
+		*out_len = 2048;
+		return FUN_PLATFORM_ENV_TOO_SMALL;
+	}
+	*out_len = SIZE_MAX - 1;
+	return FUN_PLATFORM_ENV_TOO_SMALL;
+}
+
+static FunPlatformEnvStatus
+test_env_growing_too_small_final_huge(const char *name, char *out_buf,
+									  size_t buf_size, size_t *out_len,
+									  void *context)
+{
+	(void)name;
+	(void)out_buf;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	if (ctx->attempts < 8)
+		ctx->sizes[ctx->attempts] = buf_size;
+	int attempt = ctx->attempts++;
+	if (attempt == 0)
+		*out_len = 2048;
+	else if (attempt == 1)
+		*out_len = 4096;
+	else if (attempt == 2)
+		*out_len = 8192;
+	else
+		*out_len = SIZE_MAX - 1;
+	return FUN_PLATFORM_ENV_TOO_SMALL;
+}
+
+static FunPlatformEnvStatus
+test_env_resize_then_second(const char *name, char *out_buf, size_t buf_size,
+							size_t *out_len, void *context)
+{
+	(void)name;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	if (ctx->attempts < 8)
+		ctx->sizes[ctx->attempts] = buf_size;
+	int attempt = ctx->attempts++;
+	if (attempt == 0) {
+		*out_len = 2048;
+		return FUN_PLATFORM_ENV_TOO_SMALL;
+	}
+	switch (ctx->second_outcome) {
+	case TEST_ENV_SECOND_NOT_FOUND:
+		*out_len = 0;
+		return FUN_PLATFORM_ENV_NOT_FOUND;
+	case TEST_ENV_SECOND_ERROR:
+		*out_len = 0;
+		return FUN_PLATFORM_ENV_ERROR;
+	case TEST_ENV_SECOND_UNKNOWN:
+		*out_len = 0;
+		return (FunPlatformEnvStatus)77;
+	case TEST_ENV_SECOND_MALFORMED_FOUND:
+		if (buf_size > 0)
+			out_buf[0] = 'x';
+		*out_len = buf_size;
+		return FUN_PLATFORM_ENV_FOUND;
+	case TEST_ENV_SECOND_INVALID_TOO_SMALL:
+	default:
+		*out_len = buf_size / 2;
+		return FUN_PLATFORM_ENV_TOO_SMALL;
+	}
+}
+
+static FunPlatformEnvStatus
+test_env_malformed_found_len(const char *name, char *out_buf, size_t buf_size,
+							 size_t *out_len, void *context)
+{
+	(void)name;
+	(void)out_buf;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	ctx->attempts++;
+	*out_len = buf_size;
+	return FUN_PLATFORM_ENV_FOUND;
+}
+
+static FunPlatformEnvStatus
+test_env_malformed_found_tail(const char *name, char *out_buf, size_t buf_size,
+							  size_t *out_len, void *context)
+{
+	(void)name;
+	(void)buf_size;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	ctx->attempts++;
+	out_buf[0] = 'a';
+	out_buf[1] = 'b';
+	*out_len = 1;
+	return FUN_PLATFORM_ENV_FOUND;
+}
+
+static FunPlatformEnvStatus
+test_env_unknown_status(const char *name, char *out_buf, size_t buf_size,
+						size_t *out_len, void *context)
+{
+	(void)name;
+	(void)out_buf;
+	(void)buf_size;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	ctx->attempts++;
+	*out_len = 0;
+	return (FunPlatformEnvStatus)77;
+}
+
+static FunPlatformEnvStatus test_env_found_small(const char *name,
+												 char *out_buf, size_t buf_size,
+												 size_t *out_len, void *context)
+{
+	(void)name;
+	(void)buf_size;
+	TestEnvLookupContext *ctx = (TestEnvLookupContext *)context;
+	ctx->attempts++;
+	out_buf[0] = 'o';
+	out_buf[1] = 'k';
+	out_buf[2] = '\0';
+	*out_len = 2;
+	return FUN_PLATFORM_ENV_FOUND;
+}
+
+static MemoryResult test_allocator_failure(size_t size, void *context)
+{
+	(void)size;
+	(void)context;
+	MemoryResult result;
+	result.value = NULL;
+	result.error = ERROR_RESULT_MEMORY_ALLOCATION_FAILED;
+	return result;
+}
+
+typedef struct {
+	int calls;
+	size_t sizes[8];
+} TestAllocCount;
+
+static MemoryResult test_allocator_count(size_t size, void *context)
+{
+	TestAllocCount *state = (TestAllocCount *)context;
+	if (state->calls < 8)
+		state->sizes[state->calls] = size;
+	state->calls++;
+	return fun_memory_allocate(size);
+}
+
+typedef struct {
+	int calls;
+	int fail_on_call;
+} TestAllocFailOnCall;
+
+static MemoryResult test_allocator_fail_on_call(size_t size, void *context)
+{
+	TestAllocFailOnCall *state = (TestAllocFailOnCall *)context;
+	int call = state->calls++;
+	if (call == state->fail_on_call) {
+		MemoryResult result;
+		result.value = NULL;
+		result.error = ERROR_RESULT_MEMORY_ALLOCATION_FAILED;
+		return result;
+	}
+	return fun_memory_allocate(size);
+}
+
+static ErrorResult test_cli_parse_insert_then_fail(int argc, const char **argv,
+												   HashMap *out_pairs,
+												   void *context)
+{
+	(void)argc;
+	(void)argv;
+	(void)context;
+	MemoryResult key_alloc = fun_memory_allocate(2);
+	if (fun_error_is_error(key_alloc.error))
+		return key_alloc.error;
+	char *key = (char *)key_alloc.value;
+	key[0] = 'k';
+	key[1] = '\0';
+
+	MemoryResult val_alloc = fun_memory_allocate(2);
+	if (fun_error_is_error(val_alloc.error)) {
+		Memory key_mem = key;
+		(void)fun_memory_free(&key_mem);
+		return val_alloc.error;
+	}
+	char *val = (char *)val_alloc.value;
+	val[0] = 'v';
+	val[1] = '\0';
+
+	ErrorResult put = fun_hashmap_put(out_pairs, &key, &val);
+	if (fun_error_is_error(put)) {
+		Memory key_mem = key;
+		Memory val_mem = val;
+		(void)fun_memory_free(&key_mem);
+		(void)fun_memory_free(&val_mem);
+		return put;
+	}
+	return fun_error_result(ERROR_CODE_HASHMAP_FULL,
+							"injected cli parse failure");
+}
+
+static void test_config_env_lookup_value_retries_too_small_then_found(void)
+{
+	TestEnvLookupContext ctx = { 0 };
+	FunConfigEnvLookup lookup = { test_env_retry_then_found, &ctx };
+	char *value = NULL;
+	bool found = false;
+	ErrorResult err =
+		fun_config_env_lookup_value(lookup, "TEST_ENV", &value, &found);
+	int ok = fun_error_is_ok(err) && found && value != NULL &&
+			 ctx.attempts == 2 && ctx.sizes[0] == 1024 &&
+			 ctx.sizes[1] == 2048 &&
+			 fun_string_compare(value, "0123456789") == 0;
+	if (value) {
+		Memory mem = value;
+		(void)fun_memory_free(&mem);
+	}
+	print_result("test_config_env_lookup_value_retries_too_small_then_found",
+				 ok);
+}
+
+static void test_config_env_lookup_value_retry_bound_exhausted(void)
+{
+	TestEnvLookupContext ctx = { 0 };
+	FunConfigEnvLookup lookup = { test_env_always_too_small, &ctx };
+	char *value = NULL;
+	bool found = false;
+	ErrorResult err =
+		fun_config_env_lookup_value(lookup, "TEST_ENV", &value, &found);
+	int ok = err.code == ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED && !found &&
+			 value == NULL && ctx.attempts == 4;
+	print_result("test_config_env_lookup_value_retry_bound_exhausted", ok);
+}
+
+static void test_config_env_lookup_value_platform_error_maps_226(void)
+{
+	TestEnvLookupContext ctx = { 0 };
+	FunConfigEnvLookup lookup = { test_env_error_status, &ctx };
+	char *value = NULL;
+	bool found = false;
+	ErrorResult err =
+		fun_config_env_lookup_value(lookup, "TEST_ENV", &value, &found);
+	int ok = err.code == ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED && !found &&
+			 value == NULL && ctx.attempts == 1;
+	print_result("test_config_env_lookup_value_platform_error_maps_226", ok);
+}
+
+static void test_config_env_lookup_value_invalid_required_sizes(void)
+{
+	size_t bad_sizes[] = { 0, 1024, 512, SIZE_MAX };
+	int ok = 1;
+	for (size_t i = 0; i < sizeof(bad_sizes) / sizeof(bad_sizes[0]); i++) {
+		TestEnvLookupContext ctx = { 0 };
+		ctx.required = bad_sizes[i];
+		FunConfigEnvLookup lookup = { test_env_too_small_fixed, &ctx };
+		char *value = NULL;
+		bool found = true;
+		ErrorResult err =
+			fun_config_env_lookup_value(lookup, "TEST_ENV", &value, &found);
+		if (err.code != ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED || found ||
+			value != NULL || ctx.attempts != 1) {
+			ok = 0;
+			break;
+		}
+	}
+	print_result("test_config_env_lookup_value_invalid_required_sizes", ok);
+}
+
+static void test_config_env_lookup_value_not_found(void)
+{
+	TestEnvLookupContext ctx = { 0 };
+	FunConfigEnvLookup lookup = { test_env_not_found, &ctx };
+	char *value = (char *)1;
+	bool found = true;
+	ErrorResult err =
+		fun_config_env_lookup_value(lookup, "TEST_ENV", &value, &found);
+	int ok = fun_error_is_ok(err) && !found && value == NULL &&
+			 ctx.attempts == 1;
+	print_result("test_config_env_lookup_value_not_found", ok);
+}
+
+static void test_config_env_lookup_value_allocation_failure_propagates(void)
+{
+	TestEnvLookupContext ctx = { 0 };
+	ctx.required = SIZE_MAX - 1;
+	FunConfigEnvLookup lookup = { test_env_too_small_fixed, &ctx };
+	char *value = NULL;
+	bool found = true;
+	ErrorResult err =
+		fun_config_env_lookup_value(lookup, "TEST_ENV", &value, &found);
+	int ok = fun_error_is_error(err) &&
+			 err.code != ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED && !found &&
+			 value == NULL && ctx.attempts == 1;
+	print_result("test_config_env_lookup_value_allocation_failure_propagates",
+				 ok);
+}
+
+static void
+test_config_env_lookup_value_second_allocation_failure_frees_buffer(void)
+{
+	TestEnvLookupContext ctx = { 0 };
+	FunConfigEnvLookup lookup = { test_env_second_alloc_fail, &ctx };
+	char *value = NULL;
+	bool found = true;
+	ErrorResult err =
+		fun_config_env_lookup_value(lookup, "TEST_ENV", &value, &found);
+	int ok = fun_error_is_error(err) &&
+			 err.code != ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED && !found &&
+			 value == NULL && ctx.attempts == 2;
+	print_result(
+		"test_config_env_lookup_value_second_allocation_failure_frees_buffer",
+		ok);
+}
+
+static void test_config_env_lookup_value_final_attempt_skips_resize(void)
+{
+	TestEnvLookupContext ctx = { 0 };
+	FunConfigEnvLookup lookup = { test_env_growing_too_small_final_huge, &ctx };
+	TestAllocCount alloc = { 0 };
+	char *value = (char *)1;
+	bool found = true;
+	ErrorResult err = fun_config_env_lookup_value_with_alloc(
+		lookup, "TEST_ENV", &value, &found, test_allocator_count, &alloc);
+	int ok = err.code == ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED && !found &&
+			 value == NULL && ctx.attempts == 4 && ctx.sizes[0] == 1024 &&
+			 ctx.sizes[1] == 2048 && ctx.sizes[2] == 4096 &&
+			 ctx.sizes[3] == 8192 && alloc.calls == 3 &&
+			 alloc.sizes[0] == 2048 && alloc.sizes[1] == 4096 &&
+			 alloc.sizes[2] == 8192;
+	print_result("test_config_env_lookup_value_final_attempt_skips_resize", ok);
+}
+
+static void test_config_env_lookup_value_invalid_arguments_clear_outputs(void)
+{
+	TestEnvLookupContext ctx = { 0 };
+	FunConfigEnvLookup lookup = { test_env_not_found, &ctx };
+
+	char *value = (char *)1;
+	bool found = true;
+	ErrorResult err =
+		fun_config_env_lookup_value(lookup, "TEST_ENV", NULL, &found);
+	int ok = err.code == ERROR_CODE_NULL_POINTER && !found && ctx.attempts == 0;
+
+	value = (char *)1;
+	err = fun_config_env_lookup_value(lookup, "TEST_ENV", &value, NULL);
+	ok = ok && err.code == ERROR_CODE_NULL_POINTER && value == NULL &&
+		 ctx.attempts == 0;
+
+	value = (char *)1;
+	found = true;
+	FunConfigEnvLookup no_fn = { NULL, &ctx };
+	err = fun_config_env_lookup_value(no_fn, "TEST_ENV", &value, &found);
+	ok = ok && err.code == ERROR_CODE_NULL_POINTER && value == NULL && !found &&
+		 ctx.attempts == 0;
+
+	value = (char *)1;
+	found = true;
+	err = fun_config_env_lookup_value(lookup, NULL, &value, &found);
+	ok = ok && err.code == ERROR_CODE_NULL_POINTER && value == NULL && !found &&
+		 ctx.attempts == 0;
+
+	value = (char *)1;
+	found = true;
+	err = fun_config_env_lookup_value_with_alloc(lookup, "TEST_ENV", &value,
+												 &found, NULL, NULL);
+	ok = ok && err.code == ERROR_CODE_NULL_POINTER && value == NULL && !found &&
+		 ctx.attempts == 0;
+
+	print_result("test_config_env_lookup_value_invalid_arguments_clear_outputs",
+				 ok);
+}
+
+static void test_config_env_lookup_value_malformed_and_unknown_status(void)
+{
+	TestEnvLookupContext ctx_len = { 0 };
+	FunConfigEnvLookup lookup_len = { test_env_malformed_found_len, &ctx_len };
+	char *value = (char *)1;
+	bool found = true;
+	ErrorResult err =
+		fun_config_env_lookup_value(lookup_len, "TEST_ENV", &value, &found);
+	int ok = err.code == ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED && !found &&
+			 value == NULL && ctx_len.attempts == 1;
+
+	TestEnvLookupContext ctx_tail = { 0 };
+	FunConfigEnvLookup lookup_tail = { test_env_malformed_found_tail,
+									   &ctx_tail };
+	value = (char *)1;
+	found = true;
+	err = fun_config_env_lookup_value(lookup_tail, "TEST_ENV", &value, &found);
+	ok = ok && err.code == ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED && !found &&
+		 value == NULL && ctx_tail.attempts == 1;
+
+	TestEnvLookupContext ctx_unknown = { 0 };
+	FunConfigEnvLookup lookup_unknown = { test_env_unknown_status,
+										  &ctx_unknown };
+	value = (char *)1;
+	found = true;
+	err =
+		fun_config_env_lookup_value(lookup_unknown, "TEST_ENV", &value, &found);
+	ok = ok && err.code == ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED && !found &&
+		 value == NULL && ctx_unknown.attempts == 1;
+
+	print_result("test_config_env_lookup_value_malformed_and_unknown_status",
+				 ok);
+}
+
+static void test_config_env_lookup_value_retry_cleanup_paths(void)
+{
+	int outcomes[] = { TEST_ENV_SECOND_NOT_FOUND, TEST_ENV_SECOND_ERROR,
+					   TEST_ENV_SECOND_UNKNOWN, TEST_ENV_SECOND_MALFORMED_FOUND,
+					   TEST_ENV_SECOND_INVALID_TOO_SMALL };
+	int ok = 1;
+	for (size_t i = 0; i < sizeof(outcomes) / sizeof(outcomes[0]); i++) {
+		TestEnvLookupContext ctx = { 0 };
+		ctx.second_outcome = outcomes[i];
+		FunConfigEnvLookup lookup = { test_env_resize_then_second, &ctx };
+		char *value = (char *)1;
+		bool found = true;
+		ErrorResult err =
+			fun_config_env_lookup_value(lookup, "TEST_ENV", &value, &found);
+		int expected_ok = outcomes[i] == TEST_ENV_SECOND_NOT_FOUND;
+		if (expected_ok) {
+			ok = ok && fun_error_is_ok(err) && !found && value == NULL;
+		} else {
+			ok = ok && err.code == ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED &&
+				 !found && value == NULL;
+		}
+		ok = ok && ctx.attempts == 2 && ctx.sizes[0] == 1024 &&
+			 ctx.sizes[1] == 2048;
+		if (!ok)
+			break;
+	}
+	print_result("test_config_env_lookup_value_retry_cleanup_paths", ok);
+}
+
+static void test_config_env_lookup_value_found_copy_allocation_failure(void)
+{
+	TestEnvLookupContext ctx = { 0 };
+	FunConfigEnvLookup lookup = { test_env_found_small, &ctx };
+	char *value = (char *)1;
+	bool found = true;
+	ErrorResult err = fun_config_env_lookup_value_with_alloc(
+		lookup, "TEST_ENV", &value, &found, test_allocator_failure, NULL);
+	int ok = err.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED && !found &&
+			 value == NULL && ctx.attempts == 1;
+	print_result("test_config_env_lookup_value_found_copy_allocation_failure",
+				 ok);
+}
+
+static void
+test_config_env_lookup_value_found_copy_allocation_failure_after_retry(void)
+{
+	TestEnvLookupContext ctx = { 0 };
+	FunConfigEnvLookup lookup = { test_env_retry_then_found, &ctx };
+	TestAllocFailOnCall alloc = { 0, 1 };
+	char *value = (char *)1;
+	bool found = true;
+	ErrorResult err = fun_config_env_lookup_value_with_alloc(
+		lookup, "TEST_ENV", &value, &found, test_allocator_fail_on_call,
+		&alloc);
+	int ok = err.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED && !found &&
+			 value == NULL && ctx.attempts == 2 && alloc.calls == 2;
+	print_result(
+		"test_config_env_lookup_value_found_copy_allocation_failure_after_retry",
+		ok);
+}
+
+static void test_config_init_with_ops_cli_parse_missing(void)
+{
+	const char *argv[] = { "prog" };
+	FunConfigInitOps ops = { 0 };
+	Config cfg = { 0 };
+	ErrorResult err = fun_async_await_result(
+		fun_config_init_with_ops(&cfg, "testapp", 1, argv, ops), -1);
+	int ok = err.code == ERROR_CODE_NULL_POINTER && test_config_is_zeroed(&cfg);
+	print_result("test_config_init_with_ops_cli_parse_missing", ok);
+}
+
+static void test_config_build_env_name_allocation_failure(void)
+{
+	char *name = (char *)1;
+	ErrorResult err = fun_config_build_env_name(
+		"app", "key", test_allocator_failure, NULL, &name);
+	int ok = err.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED && name == NULL;
+	print_result("test_config_build_env_name_allocation_failure", ok);
+}
+
+static void test_config_init_with_ops_env_lookup_error(void)
+{
+	const char *argv[] = { "prog" };
+
+	TestEnvLookupContext ctx = { 0 };
+	FunConfigInitOps ops = { 0 };
+	ops.env_lookup.lookup = test_env_error_status;
+	ops.env_lookup.context = &ctx;
+	ops.cli_parse = test_noop_cli_parse;
+	Config cfg = { 0 };
+	ErrorResult err = fun_async_await_result(
+		fun_config_init_with_ops(&cfg, NULL, 1, argv, ops), -1);
+	int ok = err.code == ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED &&
+			 test_config_is_zeroed(&cfg) && ctx.attempts == 1;
+
+	TestEnvLookupContext ctx2 = { 0 };
+	FunConfigInitOps ops2 = { 0 };
+	ops2.env_lookup.lookup = test_env_always_too_small;
+	ops2.env_lookup.context = &ctx2;
+	ops2.cli_parse = test_noop_cli_parse;
+	Config cfg2 = { 0 };
+	ErrorResult err2 = fun_async_await_result(
+		fun_config_init_with_ops(&cfg2, NULL, 1, argv, ops2), -1);
+	ok = ok && err2.code == ERROR_CODE_CONFIG_ENV_LOOKUP_FAILED &&
+		 test_config_is_zeroed(&cfg2) && ctx2.attempts == 4;
+	print_result("test_config_init_with_ops_env_lookup_error", ok);
+}
+
+static void test_config_init_with_ops_identity_allocation_failure(void)
+{
+	const char *argv[] = { "prog" };
+	TestEnvLookupContext ctx = { 0 };
+	ctx.required = SIZE_MAX - 1;
+	FunConfigInitOps ops = { 0 };
+	ops.env_lookup.lookup = test_env_too_small_fixed;
+	ops.env_lookup.context = &ctx;
+	ops.cli_parse = test_noop_cli_parse;
+	Config cfg = { 0 };
+	ErrorResult err = fun_async_await_result(
+		fun_config_init_with_ops(&cfg, NULL, 1, argv, ops), -1);
+	int ok = err.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 test_config_is_zeroed(&cfg);
+	print_result("test_config_init_with_ops_identity_allocation_failure", ok);
+}
+
+static void test_config_init_with_ops_cli_parser_error(void)
+{
+	const char *argv[] = { "prog" };
+	FunConfigInitOps ops = { 0 };
+	ops.cli_parse = test_cli_parse_insert_then_fail;
+	Config cfg = { 0 };
+	ErrorResult err = fun_async_await_result(
+		fun_config_init_with_ops(&cfg, "testapp", 1, argv, ops), -1);
+	int ok = err.code == ERROR_CODE_HASHMAP_FULL && test_config_is_zeroed(&cfg);
+	print_result("test_config_init_with_ops_cli_parser_error", ok);
+}
+
+static void test_config_init_with_ops_env_not_found_falls_back_to_argv(void)
+{
+	const char *argv[] = { "/x/cfgseamapp.exe" };
+	TestEnvLookupContext ctx = { 0 };
+	FunConfigInitOps ops = { 0 };
+	ops.env_lookup.lookup = test_env_not_found;
+	ops.env_lookup.context = &ctx;
+	ops.cli_parse = test_noop_cli_parse;
+	Config cfg = { 0 };
+	ErrorResult err = fun_async_await_result(
+		fun_config_init_with_ops(&cfg, NULL, 1, argv, ops), -1);
+	int ok = fun_error_is_ok(err) &&
+			 fun_string_compare(cfg.app_name_buf, "cfgseamapp") == 0 &&
+			 ctx.attempts == 1;
+	if (fun_error_is_ok(err))
+		fun_config_destroy(&cfg);
+	print_result("test_config_init_with_ops_env_not_found_falls_back_to_argv",
+				 ok);
+}
+
+/* ------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------ */
 int main(int argc, char **argv)
@@ -2768,6 +4197,43 @@ int main(int argc, char **argv)
 	test_config_ini_large_file_loaded();
 	test_config_ini_lexer_split_boundaries();
 	test_config_global_null_before_init();
+
+	/* Ownership, cascade, identity, path limits and seams */
+	test_config_env_pool_pressure_uses_env_not_ini();
+	test_config_cli_pool_pressure_keeps_target();
+	test_config_long_env_value_not_truncated();
+	test_config_long_cli_value_not_truncated();
+	test_config_cli_duplicate_override_ownership();
+	test_config_destroy_releases_cli_and_env_storage();
+	test_config_cli_parse_args_unusable_map_frees_copies();
+	test_config_app_name_bounds();
+	test_config_identity_env_bounds();
+	test_config_identity_argv_bounds();
+	test_config_app_name_filename_bound();
+	test_config_ini_path_separator_and_boundaries();
+	test_config_long_transformed_env_name();
+	test_config_cascade_error_propagation_uses_lookup_error();
+	test_config_cascade_cli_short_circuits_env_error();
+	test_config_or_default_keeps_parse_error();
+	test_config_env_lookup_value_retries_too_small_then_found();
+	test_config_env_lookup_value_retry_bound_exhausted();
+	test_config_env_lookup_value_platform_error_maps_226();
+	test_config_env_lookup_value_invalid_required_sizes();
+	test_config_env_lookup_value_not_found();
+	test_config_env_lookup_value_allocation_failure_propagates();
+	test_config_env_lookup_value_second_allocation_failure_frees_buffer();
+	test_config_env_lookup_value_final_attempt_skips_resize();
+	test_config_env_lookup_value_invalid_arguments_clear_outputs();
+	test_config_env_lookup_value_malformed_and_unknown_status();
+	test_config_env_lookup_value_retry_cleanup_paths();
+	test_config_env_lookup_value_found_copy_allocation_failure();
+	test_config_env_lookup_value_found_copy_allocation_failure_after_retry();
+	test_config_build_env_name_allocation_failure();
+	test_config_init_with_ops_env_lookup_error();
+	test_config_init_with_ops_identity_allocation_failure();
+	test_config_init_with_ops_cli_parser_error();
+	test_config_init_with_ops_cli_parse_missing();
+	test_config_init_with_ops_env_not_found_falls_back_to_argv();
 
 	/* INI */
 	test_config_load_from_ini();
