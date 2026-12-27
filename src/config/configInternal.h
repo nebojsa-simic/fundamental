@@ -56,6 +56,10 @@ void fun_config_test_fail_entry_alloc(int fail_count, ErrorResult error);
 void fun_config_test_fail_retired_alloc(int fail_count, ErrorResult error);
 void fun_config_test_fail_retired_pairs_alloc(int fail_count,
 											  ErrorResult error);
+void fun_config_test_fail_snapshot_alloc(int fail_count, ErrorResult error);
+/* Each call forces the next fun_config_for_each_ini() snapshot capacity above
+ * the size_t allocation-overflow bound. */
+void fun_config_test_force_snapshot_overflow(int fail_count);
 void fun_config_test_fail_replacement_map(int fail_count, ErrorResult error);
 /* mode: 0 normal, 1 fail leaving FileHandle.is_open true,
  * 2 fail after resetting the handle (FileHandle.is_open false). */

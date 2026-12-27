@@ -620,6 +620,9 @@ static int g_ini_seam_retired_fail = 0;
 static ErrorResult g_ini_seam_retired_error = { 0 };
 static int g_ini_seam_retired_pairs_fail = 0;
 static ErrorResult g_ini_seam_retired_pairs_error = { 0 };
+static int g_ini_seam_snapshot_alloc_fail = 0;
+static ErrorResult g_ini_seam_snapshot_alloc_error = { 0 };
+static int g_ini_seam_snapshot_overflow = 0;
 static int g_ini_seam_replacement_fail = 0;
 static ErrorResult g_ini_seam_replacement_error = { 0 };
 static int g_ini_seam_close_fail = 0;
@@ -686,6 +689,9 @@ void fun_config_test_reset_ini_seams(void)
 	g_ini_seam_retired_error = ERROR_RESULT_NO_ERROR;
 	g_ini_seam_retired_pairs_fail = 0;
 	g_ini_seam_retired_pairs_error = ERROR_RESULT_NO_ERROR;
+	g_ini_seam_snapshot_alloc_fail = 0;
+	g_ini_seam_snapshot_alloc_error = ERROR_RESULT_NO_ERROR;
+	g_ini_seam_snapshot_overflow = 0;
 	g_ini_seam_replacement_fail = 0;
 	g_ini_seam_replacement_error = ERROR_RESULT_NO_ERROR;
 	g_ini_seam_close_fail = 0;
@@ -733,6 +739,17 @@ void fun_config_test_fail_retired_pairs_alloc(int fail_count, ErrorResult error)
 {
 	g_ini_seam_retired_pairs_fail = fail_count > 0 ? fail_count : 0;
 	g_ini_seam_retired_pairs_error = error;
+}
+
+void fun_config_test_fail_snapshot_alloc(int fail_count, ErrorResult error)
+{
+	g_ini_seam_snapshot_alloc_fail = fail_count > 0 ? fail_count : 0;
+	g_ini_seam_snapshot_alloc_error = error;
+}
+
+void fun_config_test_force_snapshot_overflow(int fail_count)
+{
+	g_ini_seam_snapshot_overflow = fail_count > 0 ? fail_count : 0;
 }
 
 void fun_config_test_fail_replacement_map(int fail_count, ErrorResult error)
@@ -1858,11 +1875,24 @@ size_tResult fun_config_for_each_ini(Config *config, FunConfigIniEachFn each,
 
 	ConfigIniSnapshot snapshot = { 0 };
 	snapshot.capacity = fun_hashmap_size(&config->ini_map);
+#ifdef FUN_INI_TEST_SEAMS
+	if (g_ini_seam_snapshot_overflow > 0) {
+		g_ini_seam_snapshot_overflow--;
+		snapshot.capacity = SIZE_MAX / sizeof(ConfigIniSnapshotPair) + 1;
+	}
+#endif
 	if (snapshot.capacity > SIZE_MAX / sizeof(ConfigIniSnapshotPair)) {
 		result.error = ERROR_RESULT_MEMORY_ALLOCATION_FAILED;
 		return result;
 	}
 	if (snapshot.capacity > 0) {
+#ifdef FUN_INI_TEST_SEAMS
+		if (g_ini_seam_snapshot_alloc_fail > 0) {
+			g_ini_seam_snapshot_alloc_fail--;
+			result.error = g_ini_seam_snapshot_alloc_error;
+			return result;
+		}
+#endif
 		MemoryResult snapshot_mem = fun_memory_allocate(
 			snapshot.capacity * sizeof(ConfigIniSnapshotPair));
 		if (fun_error_is_error(snapshot_mem.error)) {

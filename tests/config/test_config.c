@@ -7859,6 +7859,74 @@ static void test_config_lazy_drain_stream_read_failure_sticky(void)
 	print_result("test_config_lazy_drain_stream_read_failure_sticky", ok);
 }
 
+static void test_config_lazy_drain_entry_alloc_failure_sticky(void)
+{
+	const char *has_app = "cfglazydrainenthas";
+	const char *walk_app = "cfglazydrainentwalk";
+	fun_config_test_reset_ini_seams();
+	ErrorResult entry_err = fun_error_result(
+		ERROR_CODE_MEMORY_ALLOCATION_FAILED, "seam drain entry alloc failure");
+	int ok = 1;
+
+	Config has_cfg = { 0 };
+	ErrorResult has_init = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(has_app, "first = one\nsecond = two\n", &has_cfg,
+							  &has_init);
+	if (ok) {
+		fun_config_test_fail_entry_alloc(1, entry_err);
+		boolResult failed = fun_config_has(&has_cfg, "first");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&has_cfg, &st);
+		boolResult again = fun_config_has(&has_cfg, "first");
+		StringResult miss = fun_config_get_string(&has_cfg, "second");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&has_cfg, count_ini_visits, &visited);
+		ok = failed.error.code == entry_err.code &&
+			 failed.error.message == entry_err.message && !failed.value &&
+			 st.has_stream && st.handle_open &&
+			 st.failure_code == entry_err.code &&
+			 again.error.code == entry_err.code && !again.value &&
+			 miss.error.code == entry_err.code &&
+			 walk.error.code == entry_err.code && walk.value == 0 &&
+			 visited == 0;
+	}
+	if (fun_error_is_ok(has_init))
+		fun_config_destroy(&has_cfg);
+	remove_ini_fixture_for(has_app);
+
+	Config walk_cfg = { 0 };
+	ErrorResult walk_init = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(walk_app, "first = one\nsecond = two\n",
+							  &walk_cfg, &walk_init);
+	if (ok) {
+		fun_config_test_fail_entry_alloc(1, entry_err);
+		size_t visited = 0;
+		size_tResult failed =
+			fun_config_for_each_ini(&walk_cfg, count_ini_visits, &visited);
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&walk_cfg, &st);
+		size_t visited2 = 0;
+		size_tResult sticky =
+			fun_config_for_each_ini(&walk_cfg, count_ini_visits, &visited2);
+		boolResult has = fun_config_has(&walk_cfg, "first");
+		StringResult miss = fun_config_get_string(&walk_cfg, "second");
+		ok = failed.error.code == entry_err.code &&
+			 failed.error.message == entry_err.message && failed.value == 0 &&
+			 visited == 0 && st.failure_code == entry_err.code &&
+			 sticky.error.code == entry_err.code && sticky.value == 0 &&
+			 visited2 == 0 && has.error.code == entry_err.code && !has.value &&
+			 miss.error.code == entry_err.code;
+	}
+	if (fun_error_is_ok(walk_init))
+		fun_config_destroy(&walk_cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(walk_app);
+	print_result("test_config_lazy_drain_entry_alloc_failure_sticky", ok);
+}
+
 static void test_config_lazy_guard_retired_pairs_alloc_failure(void)
 {
 	const char *app = "cfglazyresetpairs";
@@ -7981,6 +8049,102 @@ static void test_config_lazy_for_each_snapshot_reentrant_reset(void)
 		fun_config_destroy(&cfg);
 	remove_ini_fixture_for(app);
 	print_result("test_config_lazy_for_each_snapshot_reentrant_reset", ok);
+}
+
+static void test_config_lazy_for_each_snapshot_alloc_failure(void)
+{
+	const char *app = "cfglazysnapshotalloc";
+	fun_config_test_reset_ini_seams();
+	ErrorResult alloc_err = fun_error_result(
+		ERROR_CODE_MEMORY_ALLOCATION_FAILED, "seam snapshot alloc failure");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok =
+		lazy_prepare_app(app, "alpha = one\nbeta = two\n", &cfg, &init_err);
+	if (ok) {
+		size_t baseline_visits = 0;
+		size_tResult baseline =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &baseline_visits);
+		StringResult alpha_before = fun_config_get_string(&cfg, "alpha");
+		const char *alpha_ptr = alpha_before.value;
+		fun_config_test_fail_snapshot_alloc(1, alloc_err);
+		size_t visited = 0;
+		size_tResult failed =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		StringResult alpha_after = fun_config_get_string(&cfg, "alpha");
+		StringResult beta_after = fun_config_get_string(&cfg, "beta");
+		ok = fun_error_is_ok(baseline.error) && baseline.value == 2 &&
+			 baseline_visits == 2 && fun_error_is_ok(alpha_before.error) &&
+			 fun_string_compare(alpha_before.value, "one") == 0 &&
+			 failed.error.code == alloc_err.code &&
+			 failed.error.message == alloc_err.message && failed.value == 0 &&
+			 visited == 0 && st.failure_code == ERROR_CODE_NO_ERROR &&
+			 st.complete && st.has_stream && st.handle_open &&
+			 fun_error_is_ok(alpha_after.error) &&
+			 alpha_after.value == alpha_ptr &&
+			 fun_string_compare(alpha_after.value, "one") == 0 &&
+			 fun_error_is_ok(beta_after.error) &&
+			 fun_string_compare(beta_after.value, "two") == 0;
+		size_t next_visits = 0;
+		size_tResult next =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &next_visits);
+		ok = ok && fun_error_is_ok(next.error) && next.value == 2 &&
+			 next_visits == 2;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_for_each_snapshot_alloc_failure", ok);
+}
+
+static void test_config_lazy_for_each_snapshot_overflow(void)
+{
+	const char *app = "cfglazysnapshotoverflow";
+	fun_config_test_reset_ini_seams();
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok =
+		lazy_prepare_app(app, "alpha = one\nbeta = two\n", &cfg, &init_err);
+	if (ok) {
+		size_t baseline_visits = 0;
+		size_tResult baseline =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &baseline_visits);
+		StringResult alpha_before = fun_config_get_string(&cfg, "alpha");
+		const char *alpha_ptr = alpha_before.value;
+		fun_config_test_force_snapshot_overflow(1);
+		size_t visited = 0;
+		size_tResult failed =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		StringResult alpha_after = fun_config_get_string(&cfg, "alpha");
+		StringResult beta_after = fun_config_get_string(&cfg, "beta");
+		ok = fun_error_is_ok(baseline.error) && baseline.value == 2 &&
+			 baseline_visits == 2 && fun_error_is_ok(alpha_before.error) &&
+			 fun_string_compare(alpha_before.value, "one") == 0 &&
+			 failed.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 failed.value == 0 && visited == 0 &&
+			 st.failure_code == ERROR_CODE_NO_ERROR && st.complete &&
+			 st.has_stream && st.handle_open &&
+			 fun_error_is_ok(alpha_after.error) &&
+			 alpha_after.value == alpha_ptr &&
+			 fun_string_compare(alpha_after.value, "one") == 0 &&
+			 fun_error_is_ok(beta_after.error) &&
+			 fun_string_compare(beta_after.value, "two") == 0;
+		size_t next_visits = 0;
+		size_tResult next =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &next_visits);
+		ok = ok && fun_error_is_ok(next.error) && next.value == 2 &&
+			 next_visits == 2;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_for_each_snapshot_overflow", ok);
 }
 
 /* ------------------------------------------------------------------
@@ -8210,6 +8374,9 @@ int main(int argc, char **argv)
 	test_config_lazy_drain_stream_read_failure_sticky();
 	test_config_lazy_guard_retired_pairs_alloc_failure();
 	test_config_lazy_for_each_snapshot_reentrant_reset();
+	test_config_lazy_drain_entry_alloc_failure_sticky();
+	test_config_lazy_for_each_snapshot_alloc_failure();
+	test_config_lazy_for_each_snapshot_overflow();
 
 	/* Platform fixture and writer scenarios (includes owner/fchown seam) */
 	fun_test_ini_write_platform_run(&passed, &failed, &skipped);
