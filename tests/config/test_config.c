@@ -6093,6 +6093,1897 @@ static void test_config_init_with_ops_env_not_found_falls_back_to_argv(void)
 }
 
 /* ------------------------------------------------------------------
+ * Lazy INI loading, sticky errors, invalidation, guard and destroy
+ * ------------------------------------------------------------------ */
+
+#define LAZY_TEST_MAX_PATH INI_FIXTURE_MAX_PATH
+
+static int lazy_prepare_app(const char *app, const char *content, Config *cfg,
+							ErrorResult *out_error)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	if (content && !write_ini_fixture_content_for(app, content))
+		return 0;
+	*out_error = test_config_init(cfg, app, 0, NULL);
+	return fun_error_is_ok(*out_error);
+}
+
+/* Fill gap bytes with '#' comment lines of 63 chars + '\n' (64-byte rows). */
+static char *lazy_build_gap_content(const char *prefix, size_t gap,
+									const char *suffix)
+{
+	size_t prefix_len = fun_string_length(prefix);
+	size_t suffix_len = fun_string_length(suffix);
+	char *buf = (char *)malloc(prefix_len + gap + suffix_len + 1);
+	if (!buf)
+		return NULL;
+	memcpy(buf, prefix, prefix_len);
+	for (size_t i = 0; i < gap; i++) {
+		if (i % 64 == 63)
+			buf[prefix_len + i] = '\n';
+		else
+			buf[prefix_len + i] = '#';
+	}
+	memcpy(buf + prefix_len + gap, suffix, suffix_len + 1);
+	return buf;
+}
+
+static int lazy_write_fixture_in_place(const char *app, const char *content)
+{
+	char path[LAZY_TEST_MAX_PATH];
+	if (!ini_fixture_path_for(app, path, sizeof(path)))
+		return 0;
+	FILE *file = fopen(path, "wb");
+	if (!file)
+		return 0;
+	size_t len = fun_string_length(content);
+	int ok = len == 0 || fwrite(content, 1, len, file) == len;
+	if (ok && fflush(file) != 0)
+		ok = 0;
+	if (fclose(file) != 0)
+		ok = 0;
+	return ok;
+}
+
+static ConfigIniChangeStamp lazy_stamp_for(uint64_t tag)
+{
+	return (ConfigIniChangeStamp){
+		.size = 1000u + tag,
+		.mtime_sec = tag * 10u + 1u,
+		.mtime_nsec = tag * 10u + 2u,
+		.ctime_sec = tag * 10u + 3u,
+		.ctime_nsec = tag * 10u + 4u,
+	};
+}
+
+static int lazy_stamp_equal(const ConfigIniChangeStamp *a,
+							const ConfigIniChangeStamp *b)
+{
+	return a->size == b->size && a->mtime_sec == b->mtime_sec &&
+		   a->mtime_nsec == b->mtime_nsec && a->ctime_sec == b->ctime_sec &&
+		   a->ctime_nsec == b->ctime_nsec;
+}
+
+static bool lazy_stop_first_visitor(String key, String value, void *context)
+{
+	(void)key;
+	(void)value;
+	size_t *count = (size_t *)context;
+	if (count)
+		(*count)++;
+	return false;
+}
+
+typedef struct {
+	const char *want_key;
+	const char *key_ptr;
+	const char *value_ptr;
+} LazyPointerCapture;
+
+static bool lazy_capture_visitor(String key, String value, void *context)
+{
+	LazyPointerCapture *capture = (LazyPointerCapture *)context;
+	if (fun_string_compare(key, capture->want_key) == 0) {
+		capture->key_ptr = key;
+		capture->value_ptr = value;
+	}
+	return true;
+}
+
+static ErrorResult lazy_cli_parse_adapter(int argc, const char **argv,
+										  HashMap *out_pairs, void *context)
+{
+	(void)context;
+	return fun_cli_parse_args(argc, argv, out_pairs);
+}
+
+static ErrorResult lazy_init_in_dir(const char *dir, const char *app, int argc,
+									const char **argv, Config *cfg)
+{
+	FunConfigInitOps ops = { 0 };
+	ops.get_exe_dir = test_fixed_exe_dir;
+	ops.exe_dir_context = (void *)dir;
+	ops.cli_parse = lazy_cli_parse_adapter;
+	return fun_async_await_result(
+		fun_config_init_with_ops(cfg, app, argc, argv, ops), -1);
+}
+
+static void lazy_build_restart_sequence(ConfigIniChangeStamp seq[14],
+										ConfigIniChangeStamp *final_stamp)
+{
+	ConfigIniChangeStamp s0 = lazy_stamp_for(0);
+	ConfigIniChangeStamp s1 = lazy_stamp_for(1);
+	ConfigIniChangeStamp s2 = lazy_stamp_for(2);
+	ConfigIniChangeStamp s3 = lazy_stamp_for(3);
+	ConfigIniChangeStamp s4 = lazy_stamp_for(4);
+	seq[0] = s0; /* open */
+	seq[1] = s0; /* accessor entry guard */
+	seq[2] = s0; /* pre-read chunk 1 */
+	seq[3] = s0; /* post-read chunk 1 */
+	seq[4] = s1; /* pre-read chunk 2 -> reset 1 */
+	seq[5] = s1; /* pre-read chunk 1 */
+	seq[6] = s1; /* post-read chunk 1 */
+	seq[7] = s2; /* pre-read chunk 2 -> reset 2 */
+	seq[8] = s2; /* pre-read chunk 1 */
+	seq[9] = s2; /* post-read chunk 1 */
+	seq[10] = s3; /* pre-read chunk 2 -> reset 3 */
+	seq[11] = s3; /* pre-read chunk 1 */
+	seq[12] = s3; /* post-read chunk 1 */
+	seq[13] = s4; /* pre-read chunk 2 -> 4th required reset */
+	*final_stamp = s4;
+}
+
+static void test_config_lazy_deferred_open_deleted(void)
+{
+	const char *app = "cfglazydeleted";
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "early = from-init\n", &cfg, &init_err);
+	if (ok) {
+		ok = cfg.ini_stream == NULL;
+		remove_ini_fixture_for(app);
+		StringResult got = fun_config_get_string(&cfg, "early");
+		boolResult has = fun_config_has(&cfg, "early");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		ok = ok && got.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND &&
+			 fun_error_is_ok(has.error) && !has.value &&
+			 fun_error_is_ok(walk.error) && walk.value == 0 && visited == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_deferred_open_deleted", ok);
+}
+
+static void test_config_lazy_atomic_replace_before_open(void)
+{
+	const char *app = "cfglazyreplace";
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "value = old\n", &cfg, &init_err);
+	if (ok) {
+		ok = write_ini_fixture_content_for(app, "value = new\n");
+		StringResult got = fun_config_get_string(&cfg, "value");
+		ok = ok && fun_error_is_ok(got.error) &&
+			 fun_string_compare(got.value, "new") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_atomic_replace_before_open", ok);
+}
+
+static void test_config_lazy_cli_env_hit_skips_unreadable(void)
+{
+	const char *app = "cfglazyunreadcli";
+	const char *name = "test_config_lazy_cli_env_hit_skips_unreadable";
+	if (fun_test_ini_write_is_privileged()) {
+		print_skip("test_config_lazy_cli_env_hit_skips_unreadable "
+				   "(privileged runner bypasses permissions)");
+		return;
+	}
+	char dir[CONFIG_PATH_MAX];
+	char path[LAZY_TEST_MAX_PATH];
+	int ok = fun_test_ini_write_make_scratch_dir("lazycliunread", dir,
+												 sizeof(dir)) &&
+			 int_join_path(path, sizeof(path), dir, "cfglazyunreadcli.ini") &&
+			 int_write_text(path, "k = v\n");
+	if (!ok || !fun_test_ini_write_make_unreadable(path)) {
+		print_skip("test_config_lazy_cli_env_hit_skips_unreadable "
+				   "(fixture unavailable)");
+		(void)fun_test_ini_write_restore_readable(path);
+		(void)fun_test_ini_write_remove_tree(dir);
+		return;
+	}
+	init_mock_env();
+	set_mock_env("CFGLAZYUNREADCLI_ENV_KEY", "from-env");
+	fun_arch_set_envp(mock_env);
+	const char *argv[] = { "prog", "--config:cli.key=from-cli" };
+	Config cfg = { 0 };
+	ErrorResult init_err = lazy_init_in_dir(dir, app, 2, argv, &cfg);
+	ok = fun_error_is_ok(init_err);
+	if (ok) {
+		StringResult cli = fun_config_get_string(&cfg, "cli.key");
+		StringResult env = fun_config_get_string(&cfg, "env.key");
+		ok = cfg.ini_stream == NULL && fun_error_is_ok(cli.error) &&
+			 fun_string_compare(cli.value, "from-cli") == 0 &&
+			 fun_error_is_ok(env.error) &&
+			 fun_string_compare(env.value, "from-env") == 0 &&
+			 cfg.ini_stream == NULL;
+		fun_config_destroy(&cfg);
+	}
+	(void)fun_test_ini_write_restore_readable(path);
+	(void)fun_test_ini_write_remove_tree(dir);
+	print_result(name, ok);
+}
+
+static void test_config_lazy_resumable_chunks_crlf_split(void)
+{
+	const char *app = "cfglazychunk";
+	const char *line = "splitkey = splitval\r\n";
+	const char *suffix = "after = ok\n";
+	size_t filler = 4076; /* '\r' lands on byte 4095, '\n' on byte 4096 */
+	size_t line_len = fun_string_length(line);
+	size_t suffix_len = fun_string_length(suffix);
+	char *content = (char *)malloc(filler + line_len + suffix_len + 1);
+	int ok = content != NULL;
+	if (ok) {
+		for (size_t i = 0; i < filler; i++)
+			content[i] = '\n';
+		memcpy(content + filler, line, line_len);
+		memcpy(content + filler + line_len, suffix, suffix_len + 1);
+	}
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(app, content, &cfg, &init_err);
+	if (ok) {
+		StringResult split = fun_config_get_string(&cfg, "splitkey");
+		StringResult after = fun_config_get_string(&cfg, "after");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		ok = fun_error_is_ok(split.error) &&
+			 fun_string_compare(split.value, "splitval") == 0 &&
+			 fun_error_is_ok(after.error) &&
+			 fun_string_compare(after.value, "ok") == 0 &&
+			 fun_error_is_ok(walk.error) && walk.value == 2 && visited == 2;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	free(content);
+	print_result("test_config_lazy_resumable_chunks_crlf_split", ok);
+}
+
+static void test_config_lazy_duplicate_first_wins_chunks(void)
+{
+	const char *app = "cfglazydupchunks";
+	char *content =
+		lazy_build_gap_content("dup = first\n", 6144, "dup = second\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = content && lazy_prepare_app(app, content, &cfg, &init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "dup");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		StringResult after = fun_config_get_string(&cfg, "dup");
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "first") == 0 &&
+			 fun_error_is_ok(walk.error) && walk.value == 1 && visited == 1 &&
+			 fun_error_is_ok(after.error) &&
+			 fun_string_compare(after.value, "first") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	free(content);
+	print_result("test_config_lazy_duplicate_first_wins_chunks", ok);
+}
+
+static void test_config_lazy_absent_missing_and_directory(void)
+{
+	const char *missing_app = "cfglazyabsentmissing";
+	const char *dir_app = "cfglazyabsentdir";
+	Config missing_cfg = { 0 };
+	ErrorResult missing_err = { 0 };
+	remove_ini_fixture_for(missing_app);
+	int ok = lazy_prepare_app(missing_app, NULL, &missing_cfg, &missing_err);
+	if (ok) {
+		StringResult got = fun_config_get_string(&missing_cfg, "k");
+		boolResult has = fun_config_has(&missing_cfg, "k");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&missing_cfg, count_ini_visits, &visited);
+		ok = got.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND &&
+			 fun_error_is_ok(has.error) && !has.value &&
+			 fun_error_is_ok(walk.error) && walk.value == 0 && visited == 0;
+	}
+	if (fun_error_is_ok(missing_err))
+		fun_config_destroy(&missing_cfg);
+	remove_ini_fixture_for(missing_app);
+
+	char dir_path[LAZY_TEST_MAX_PATH];
+	int dir_ok = ini_fixture_path_for(dir_app, dir_path, sizeof(dir_path)) &&
+				 fun_test_ini_write_remove_tree(dir_path) &&
+				 fun_test_ini_write_make_dir(dir_path);
+	Config dir_cfg = { 0 };
+	ErrorResult dir_err = { 0 };
+	if (ok && dir_ok)
+		ok = lazy_prepare_app(dir_app, NULL, &dir_cfg, &dir_err);
+	else
+		ok = 0;
+	if (fun_error_is_ok(dir_err) && dir_ok) {
+		StringResult got = fun_config_get_string(&dir_cfg, "k");
+		boolResult has = fun_config_has(&dir_cfg, "k");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&dir_cfg, count_ini_visits, &visited);
+		ok = ok && got.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND &&
+			 fun_error_is_ok(has.error) && !has.value &&
+			 fun_error_is_ok(walk.error) && walk.value == 0 && visited == 0;
+	}
+	if (fun_error_is_ok(dir_err) && dir_ok)
+		fun_config_destroy(&dir_cfg);
+	if (dir_ok)
+		(void)fun_test_ini_write_remove_tree(dir_path);
+	print_result("test_config_lazy_absent_missing_and_directory", ok);
+}
+
+static void test_config_lazy_absent_symlink(void)
+{
+	const char *name = "test_config_lazy_absent_symlink";
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	if (!fun_test_ini_write_can_symlink()) {
+		print_skip("test_config_lazy_absent_symlink "
+				   "(symlink privilege unavailable)");
+		return;
+	}
+	const char *app = "cfglazyabsentlink";
+	const char *victim = "cfglazyvictim";
+	char link_path[LAZY_TEST_MAX_PATH];
+	char victim_path[LAZY_TEST_MAX_PATH];
+	int ok = ini_fixture_path_for(app, link_path, sizeof(link_path)) &&
+			 ini_fixture_path_for(victim, victim_path, sizeof(victim_path)) &&
+			 write_ini_fixture_content_for(victim, "secret = loaded\n");
+	if (ok) {
+		(void)remove(link_path);
+		ok = fun_test_ini_write_make_symlink(victim_path, link_path);
+	}
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(app, NULL, &cfg, &init_err);
+	if (ok) {
+		StringResult got = fun_config_get_string(&cfg, "secret");
+		boolResult has = fun_config_has(&cfg, "secret");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		ok = got.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND &&
+			 fun_error_is_ok(has.error) && !has.value &&
+			 fun_error_is_ok(walk.error) && walk.value == 0 && visited == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	(void)remove(link_path);
+	remove_ini_fixture_for(victim);
+	print_result(name, ok);
+}
+
+static void test_config_lazy_unreadable_sticky_and_drain(void)
+{
+	const char *app = "cfglazyunreadable";
+	const char *name = "test_config_lazy_unreadable_sticky_and_drain";
+	if (fun_test_ini_write_is_privileged()) {
+		print_skip("test_config_lazy_unreadable_sticky_and_drain "
+				   "(privileged runner bypasses permissions)");
+		return;
+	}
+	char dir[CONFIG_PATH_MAX];
+	char path[LAZY_TEST_MAX_PATH];
+	int ok =
+		fun_test_ini_write_make_scratch_dir("lazyunread", dir, sizeof(dir)) &&
+		int_join_path(path, sizeof(path), dir, "cfglazyunreadable.ini") &&
+		int_write_text(path, "k = v\n");
+	if (!ok || !fun_test_ini_write_make_unreadable(path)) {
+		print_skip("test_config_lazy_unreadable_sticky_and_drain "
+				   "(fixture unavailable)");
+		(void)fun_test_ini_write_restore_readable(path);
+		(void)fun_test_ini_write_remove_tree(dir);
+		return;
+	}
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	Config cfg = { 0 };
+	ErrorResult init_err = lazy_init_in_dir(dir, app, 0, NULL, &cfg);
+	ok = fun_error_is_ok(init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "k");
+		StringResult second = fun_config_get_string(&cfg, "other");
+		boolResult has = fun_config_has(&cfg, "k");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		ok = first.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 second.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 has.error.code == ERROR_CODE_PERMISSION_DENIED && !has.value &&
+			 walk.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 walk.value == 0 && visited == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	(void)fun_test_ini_write_restore_readable(path);
+	(void)fun_test_ini_write_remove_tree(dir);
+	print_result(name, ok);
+}
+
+static void test_config_lazy_cached_hit_ignores_sticky(void)
+{
+	const char *app = "cfglazycachedsticky";
+	fun_config_test_reset_ini_seams();
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = content && lazy_prepare_app(app, content, &cfg, &init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "first");
+		fun_config_test_fail_stream_read(1, ERROR_RESULT_PERMISSION_DENIED);
+		StringResult second = fun_config_get_string(&cfg, "second");
+		StringResult hit = fun_config_get_string(&cfg, "first");
+		StringResult miss = fun_config_get_string(&cfg, "second");
+		boolResult has = fun_config_has(&cfg, "first");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 second.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 fun_error_is_ok(hit.error) &&
+			 fun_string_compare(hit.value, "one") == 0 &&
+			 miss.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 has.error.code == ERROR_CODE_PERMISSION_DENIED && !has.value &&
+			 walk.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 walk.value == 0 && visited == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	free(content);
+	print_result("test_config_lazy_cached_hit_ignores_sticky", ok);
+}
+
+static void test_config_lazy_cached_mismatch_reset_miss(void)
+{
+	const char *app = "cfglazycachedreset";
+	fun_config_test_reset_ini_seams();
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = content && lazy_prepare_app(app, content, &cfg, &init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "first");
+		fun_config_test_fail_entry_alloc(1,
+										 ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		StringResult second = fun_config_get_string(&cfg, "second");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 second.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 st.failure_code == ERROR_CODE_MEMORY_ALLOCATION_FAILED;
+		ok = ok && lazy_write_fixture_in_place(app, "other = y\n");
+		StringResult gone = fun_config_get_string(&cfg, "first");
+		StringResult other = fun_config_get_string(&cfg, "other");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && gone.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND &&
+			 fun_error_is_ok(other.error) &&
+			 fun_string_compare(other.value, "y") == 0 &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	free(content);
+	print_result("test_config_lazy_cached_mismatch_reset_miss", ok);
+}
+
+static void test_config_lazy_stream_alloc_failure_retried(void)
+{
+	const char *app = "cfglazystreamalloc";
+	fun_config_test_reset_ini_seams();
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "first = one\n", &cfg, &init_err);
+	if (ok) {
+		fun_config_test_fail_stream_alloc(
+			1, ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		StringResult fail = fun_config_get_string(&cfg, "first");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		StringResult next = fun_config_get_string(&cfg, "first");
+		ok = fail.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 !st.has_stream && fun_error_is_ok(next.error) &&
+			 fun_string_compare(next.value, "one") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_stream_alloc_failure_retried", ok);
+}
+
+static void test_config_lazy_entry_alloc_failure_sticky(void)
+{
+	const char *app = "cfglazyentrysticky";
+	fun_config_test_reset_ini_seams();
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = content && lazy_prepare_app(app, content, &cfg, &init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "first");
+		fun_config_test_fail_entry_alloc(1,
+										 ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		StringResult second = fun_config_get_string(&cfg, "second");
+		StringResult again = fun_config_get_string(&cfg, "second");
+		StringResult hit = fun_config_get_string(&cfg, "first");
+		boolResult has = fun_config_has(&cfg, "first");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 second.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 again.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 fun_error_is_ok(hit.error) &&
+			 fun_string_compare(hit.value, "one") == 0 &&
+			 has.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 !has.value &&
+			 walk.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 walk.value == 0 && visited == 0 &&
+			 st.failure_code == ERROR_CODE_MEMORY_ALLOCATION_FAILED;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	free(content);
+	print_result("test_config_lazy_entry_alloc_failure_sticky", ok);
+}
+
+static void test_config_lazy_open_time_stamp_failure(void)
+{
+	const char *app = "cfglazystampopen";
+	fun_config_test_reset_ini_seams();
+	ErrorResult seam_err =
+		fun_error_result(ERROR_CODE_FILE_IO_FAILED, "seam open stamp failure");
+	ErrorResult guard_err = fun_error_result(ERROR_CODE_PERMISSION_DENIED,
+											 "seam guard stamp unexpected");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "k = v1\n", &cfg, &init_err);
+	if (ok) {
+		fun_config_test_fail_stamp_query(1, seam_err);
+		StringResult first = fun_config_get_string(&cfg, "k");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = first.error.code == seam_err.code &&
+			 first.error.message == seam_err.message && st.has_stream &&
+			 st.handle_open && !st.has_stamp &&
+			 st.failure_code == seam_err.code;
+		/* No guard query without a baseline: arm would-be guard failure. */
+		fun_config_test_fail_stamp_query(1, guard_err);
+		StringResult sticky = fun_config_get_string(&cfg, "k");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && sticky.error.code == seam_err.code &&
+			 sticky.error.message == seam_err.message &&
+			 st.failure_code == seam_err.code;
+		fun_config_test_reset_ini_seams();
+		fun_config_destroy(&cfg);
+		ErrorResult reinit_err = test_config_init(&cfg, app, 0, NULL);
+		StringResult reinit = fun_config_get_string(&cfg, "k");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(reinit_err) &&
+			 fun_error_is_ok(reinit.error) &&
+			 fun_string_compare(reinit.value, "v1") == 0 &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+		fun_config_destroy(&cfg);
+	}
+	Config cfg2 = { 0 };
+	ErrorResult init2 = test_config_init(&cfg2, app, 0, NULL);
+	if (ok && fun_error_is_ok(init2)) {
+		fun_config_test_reset_ini_seams();
+		fun_config_test_fail_stamp_query(1, seam_err);
+		StringResult failed = fun_config_get_string(&cfg2, "k");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg2, &st);
+		boolResult set = fun_config_set_ini(&cfg2, "k", "v2");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg2, &after);
+		StringResult got = fun_config_get_string(&cfg2, "k");
+		ok = failed.error.code == seam_err.code &&
+			 st.failure_code == seam_err.code && fun_error_is_ok(set.error) &&
+			 set.value && after.failure_code == ERROR_CODE_NO_ERROR &&
+			 fun_error_is_ok(got.error) &&
+			 fun_string_compare(got.value, "v2") == 0;
+	}
+	if (fun_error_is_ok(init2))
+		fun_config_destroy(&cfg2);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_open_time_stamp_failure", ok);
+}
+
+static void test_config_lazy_guard_stamp_query_failure(void)
+{
+	const char *app = "cfglazystampguard";
+	fun_config_test_reset_ini_seams();
+	ErrorResult seam_err =
+		fun_error_result(ERROR_CODE_FILE_IO_FAILED, "seam guard stamp failure");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "k = v1\nother = o1\n", &cfg, &init_err);
+	if (ok) {
+		StringResult initial = fun_config_get_string(&cfg, "k");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = fun_error_is_ok(initial.error) &&
+			 fun_string_compare(initial.value, "v1") == 0 && st.has_stamp &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+		fun_config_test_fail_stamp_query(1, seam_err);
+		StringResult fail_hit = fun_config_get_string(&cfg, "k");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fail_hit.error.code == seam_err.code &&
+			 fail_hit.error.message == seam_err.message &&
+			 fail_hit.value == NULL && st.failure_code == seam_err.code;
+		StringResult hit = fun_config_get_string(&cfg, "k");
+		StringResult miss = fun_config_get_string(&cfg, "other");
+		boolResult has = fun_config_has(&cfg, "k");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(hit.error) &&
+			 fun_string_compare(hit.value, "v1") == 0 &&
+			 miss.error.code == seam_err.code &&
+			 miss.error.message == seam_err.message &&
+			 has.error.code == seam_err.code && !has.value &&
+			 walk.error.code == seam_err.code && walk.value == 0 &&
+			 visited == 0 && st.failure_code == seam_err.code;
+		fun_config_test_fail_stamp_query(1, seam_err);
+		StringResult fail_again = fun_config_get_string(&cfg, "k");
+		ok = ok && fail_again.error.code == seam_err.code &&
+			 fail_again.error.message == seam_err.message;
+		ok = ok && lazy_write_fixture_in_place(app, "k = changed\n");
+		StringResult changed = fun_config_get_string(&cfg, "k");
+		StringResult gone = fun_config_get_string(&cfg, "other");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(changed.error) &&
+			 fun_string_compare(changed.value, "changed") == 0 &&
+			 gone.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+		fun_config_test_fail_stamp_query(1, seam_err);
+		StringResult sticky = fun_config_get_string(&cfg, "k");
+		ok = ok && sticky.error.code == seam_err.code;
+		fun_config_destroy(&cfg);
+		ErrorResult reinit_err = test_config_init(&cfg, app, 0, NULL);
+		StringResult reinit = fun_config_get_string(&cfg, "k");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(reinit_err) &&
+			 fun_error_is_ok(reinit.error) &&
+			 fun_string_compare(reinit.value, "changed") == 0 &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+		fun_config_destroy(&cfg);
+	}
+	fun_config_test_reset_ini_seams();
+	Config cfg2 = { 0 };
+	ErrorResult init2 = test_config_init(&cfg2, app, 0, NULL);
+	if (ok && fun_error_is_ok(init2)) {
+		StringResult initial = fun_config_get_string(&cfg2, "k");
+		fun_config_test_fail_stamp_query(1, seam_err);
+		StringResult sticky = fun_config_get_string(&cfg2, "k");
+		boolResult set = fun_config_set_ini(&cfg2, "k", "written");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg2, &after);
+		StringResult stale_hit = fun_config_get_string(&cfg2, "k");
+		StringResult uncached = fun_config_get_string(&cfg2, "other");
+		ok = fun_error_is_ok(initial.error) &&
+			 fun_string_compare(initial.value, "changed") == 0 &&
+			 sticky.error.code == seam_err.code && fun_error_is_ok(set.error) &&
+			 set.value && after.failure_code == ERROR_CODE_NO_ERROR &&
+			 fun_error_is_ok(stale_hit.error) &&
+			 fun_string_compare(stale_hit.value, "changed") == 0 &&
+			 uncached.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+	}
+	if (fun_error_is_ok(init2))
+		fun_config_destroy(&cfg2);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_guard_stamp_query_failure", ok);
+}
+
+static void test_config_lazy_reinit_clears_sticky(void)
+{
+	const char *app = "cfglazyreinit";
+	fun_config_test_reset_ini_seams();
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "k = v\n", &cfg, &init_err);
+	if (ok) {
+		fun_config_test_fail_open(1, ERROR_RESULT_PERMISSION_DENIED);
+		StringResult fail = fun_config_get_string(&cfg, "k");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = fail.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 st.failure_code == ERROR_CODE_PERMISSION_DENIED;
+		fun_config_destroy(&cfg);
+		ErrorResult reinit_err = test_config_init(&cfg, app, 0, NULL);
+		StringResult reinit = fun_config_get_string(&cfg, "k");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(reinit_err) &&
+			 fun_error_is_ok(reinit.error) &&
+			 fun_string_compare(reinit.value, "v") == 0 &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+		fun_config_destroy(&cfg);
+	}
+	Config fresh = { 0 };
+	ErrorResult fresh_err = test_config_init(&fresh, app, 0, NULL);
+	if (ok && fun_error_is_ok(fresh_err)) {
+		fun_config_test_fail_open(1, ERROR_RESULT_PERMISSION_DENIED);
+		StringResult fail = fun_config_get_string(&fresh, "k");
+		fun_config_destroy(&fresh);
+		Config fresh2 = { 0 };
+		ErrorResult fresh2_err = test_config_init(&fresh2, app, 0, NULL);
+		StringResult got = fun_config_get_string(&fresh2, "k");
+		ok = fail.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 fun_error_is_ok(fresh2_err) && fun_error_is_ok(got.error) &&
+			 fun_string_compare(got.value, "v") == 0;
+		fun_config_destroy(&fresh2);
+	}
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_reinit_clears_sticky", ok);
+}
+
+static void test_config_lazy_basic_destroy_closes_handle(void)
+{
+	const char *app = "cfglazydestroybasic";
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "k = v\n", &cfg, &init_err);
+	if (ok) {
+		StringResult got = fun_config_get_string(&cfg, "k");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = fun_error_is_ok(got.error) && st.has_stream && st.handle_open;
+		voidResult destroyed = fun_config_destroy(&cfg);
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &after);
+		ok = ok && fun_error_is_ok(destroyed.error) && !after.has_stream;
+	}
+	if (fun_error_is_ok(init_err) && cfg.ini_stream != NULL)
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_basic_destroy_closes_handle", ok);
+}
+
+static void test_config_lazy_set_ini_zero_stream(void)
+{
+	const char *app = "cfglazysetnostream";
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "k = old\n", &cfg, &init_err);
+	if (ok) {
+		ok = cfg.ini_stream == NULL;
+		boolResult set = fun_config_set_ini(&cfg, "k", "new");
+		StringResult got = fun_config_get_string(&cfg, "k");
+		ok = ok && fun_error_is_ok(set.error) && set.value &&
+			 fun_error_is_ok(got.error) &&
+			 fun_string_compare(got.value, "new") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_set_ini_zero_stream", ok);
+}
+
+static void test_config_lazy_set_ini_stop_vs_drain(void)
+{
+	const char *stop_app = "cfglazysetstop";
+	const char *has_app = "cfglazysethas";
+	const char *walk_app = "cfglazysetwalk";
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	int ok = content != NULL;
+
+	/* Getter stop-at-key: second key was not cached; set_ini reopens. */
+	Config stop_cfg = { 0 };
+	ErrorResult stop_err = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(stop_app, content, &stop_cfg, &stop_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&stop_cfg, "first");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&stop_cfg, &st);
+		boolResult set = fun_config_set_ini(&stop_cfg, "second", "changed");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&stop_cfg, &after);
+		StringResult second = fun_config_get_string(&stop_cfg, "second");
+		StringResult old_first = fun_config_get_string(&stop_cfg, "first");
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 && !st.complete &&
+			 fun_error_is_ok(set.error) && set.value && !after.complete &&
+			 fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "changed") == 0 &&
+			 fun_error_is_ok(old_first.error) &&
+			 fun_string_compare(old_first.value, "one") == 0;
+	}
+	if (fun_error_is_ok(stop_err))
+		fun_config_destroy(&stop_cfg);
+	remove_ini_fixture_for(stop_app);
+
+	/* has() on a cached key drains; complete cache stays stale after write. */
+	Config has_cfg = { 0 };
+	ErrorResult has_err = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(has_app, content, &has_cfg, &has_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&has_cfg, "first");
+		boolResult has = fun_config_has(&has_cfg, "first");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&has_cfg, &st);
+		boolResult set = fun_config_set_ini(&has_cfg, "second", "changed");
+		StringResult second = fun_config_get_string(&has_cfg, "second");
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 fun_error_is_ok(has.error) && has.value && st.complete &&
+			 fun_error_is_ok(set.error) && set.value &&
+			 fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "two") == 0;
+		fun_config_destroy(&has_cfg);
+		ErrorResult reload_err = test_config_init(&has_cfg, has_app, 0, NULL);
+		StringResult fresh = fun_config_get_string(&has_cfg, "second");
+		ok = ok && fun_error_is_ok(reload_err) &&
+			 fun_error_is_ok(fresh.error) &&
+			 fun_string_compare(fresh.value, "changed") == 0;
+	}
+	if (fun_error_is_ok(has_err) && has_cfg.ini_stream != NULL)
+		fun_config_destroy(&has_cfg);
+	remove_ini_fixture_for(has_app);
+
+	/* for_each_ini drains even when the visitor stops early. */
+	Config walk_cfg = { 0 };
+	ErrorResult walk_err = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(walk_app, content, &walk_cfg, &walk_err);
+	if (ok) {
+		size_t stopped = 0;
+		size_tResult walk = fun_config_for_each_ini(
+			&walk_cfg, lazy_stop_first_visitor, &stopped);
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&walk_cfg, &st);
+		boolResult set = fun_config_set_ini(&walk_cfg, "second", "changed");
+		StringResult second = fun_config_get_string(&walk_cfg, "second");
+		ok = fun_error_is_ok(walk.error) && walk.value == 1 && stopped == 1 &&
+			 st.complete && fun_error_is_ok(set.error) && set.value &&
+			 fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "two") == 0;
+	}
+	if (fun_error_is_ok(walk_err))
+		fun_config_destroy(&walk_cfg);
+	remove_ini_fixture_for(walk_app);
+
+	free(content);
+	print_result("test_config_lazy_set_ini_stop_vs_drain", ok);
+}
+
+static void test_config_lazy_set_ini_failed_write_untouched(void)
+{
+	const char *app = "cfglazysetfailed";
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = content && lazy_prepare_app(app, content, &cfg, &init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "first");
+		ConfigIniTestState before = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &before);
+		boolResult failed = fun_config_set_ini(&cfg, " bad", "value");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &after);
+		StringResult cached = fun_config_get_string(&cfg, "first");
+		StringResult second = fun_config_get_string(&cfg, "second");
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 failed.error.code == ERROR_CODE_CONFIG_PARSE_ERROR &&
+			 before.parsed_bytes == after.parsed_bytes &&
+			 before.complete == after.complete &&
+			 before.handle_open == after.handle_open &&
+			 after.failure_code == ERROR_CODE_NO_ERROR &&
+			 fun_error_is_ok(cached.error) &&
+			 fun_string_compare(cached.value, "one") == 0 &&
+			 fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "two") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	free(content);
+	print_result("test_config_lazy_set_ini_failed_write_untouched", ok);
+}
+
+static void test_config_lazy_set_ini_absence_snapshot_stale(void)
+{
+	const char *app = "cfglazysetabsent";
+	remove_ini_fixture_for(app);
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, NULL, &cfg, &init_err);
+	if (ok) {
+		StringResult missing = fun_config_get_string(&cfg, "present");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = missing.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND &&
+			 st.complete && st.absent;
+		ok = ok && write_ini_fixture_content_for(app, "present = yes\n");
+		boolResult set = fun_config_set_ini(&cfg, "present", "written");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &after);
+		StringResult stale = fun_config_get_string(&cfg, "present");
+		ok = ok && fun_error_is_ok(set.error) && set.value &&
+			 after.failure_code == ERROR_CODE_NO_ERROR && after.complete &&
+			 stale.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+		fun_config_destroy(&cfg);
+		ErrorResult reinit_err = test_config_init(&cfg, app, 0, NULL);
+		StringResult fresh = fun_config_get_string(&cfg, "present");
+		ok = ok && fun_error_is_ok(reinit_err) &&
+			 fun_error_is_ok(fresh.error) &&
+			 fun_string_compare(fresh.value, "written") == 0;
+	}
+	if (fun_error_is_ok(init_err) && cfg.ini_stream != NULL)
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_set_ini_absence_snapshot_stale", ok);
+}
+
+static void test_config_lazy_post_write_inplace_undetected(void)
+{
+	const char *app = "cfglazywritepost";
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "k = v1\n", &cfg, &init_err);
+	if (ok) {
+		boolResult drained = fun_config_has(&cfg, "k");
+		ConfigIniTestState complete = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &complete);
+		boolResult set = fun_config_set_ini(&cfg, "k", "v2");
+		ConfigIniTestState closed = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &closed);
+		ok = fun_error_is_ok(drained.error) && drained.value &&
+			 complete.complete && fun_error_is_ok(set.error) && set.value &&
+			 !closed.handle_open && closed.complete;
+		ok = ok && lazy_write_fixture_in_place(app, "k = v3\nextra = e\n");
+		StringResult stale = fun_config_get_string(&cfg, "k");
+		StringResult extra = fun_config_get_string(&cfg, "extra");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &after);
+		ok = ok && fun_error_is_ok(stale.error) &&
+			 fun_string_compare(stale.value, "v1") == 0 &&
+			 extra.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND &&
+			 after.failure_code == ERROR_CODE_NO_ERROR;
+		fun_config_destroy(&cfg);
+		ErrorResult reinit_err = test_config_init(&cfg, app, 0, NULL);
+		StringResult fresh = fun_config_get_string(&cfg, "k");
+		StringResult fresh_extra = fun_config_get_string(&cfg, "extra");
+		ok = ok && fun_error_is_ok(reinit_err) &&
+			 fun_error_is_ok(fresh.error) &&
+			 fun_string_compare(fresh.value, "v3") == 0 &&
+			 fun_error_is_ok(fresh_extra.error) &&
+			 fun_string_compare(fresh_extra.value, "e") == 0;
+	}
+	if (fun_error_is_ok(init_err) && cfg.ini_stream != NULL)
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_post_write_inplace_undetected", ok);
+}
+
+static void test_config_lazy_set_ini_clears_sticky(void)
+{
+	const char *inc_app = "cfglazysetstickyinc";
+	const char *comp_app = "cfglazysetstickycomp";
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	int ok = content != NULL;
+	fun_config_test_reset_ini_seams();
+
+	Config inc = { 0 };
+	ErrorResult inc_err = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(inc_app, content, &inc, &inc_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&inc, "first");
+		fun_config_test_fail_entry_alloc(1,
+										 ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		StringResult failed = fun_config_get_string(&inc, "second");
+		ConfigIniTestState sticky = { 0 };
+		(void)fun_config_test_get_ini_state(&inc, &sticky);
+		boolResult set = fun_config_set_ini(&inc, "second", "changed");
+		ConfigIniTestState cleared = { 0 };
+		(void)fun_config_test_get_ini_state(&inc, &cleared);
+		StringResult second = fun_config_get_string(&inc, "second");
+		StringResult cached_first = fun_config_get_string(&inc, "first");
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 failed.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 sticky.failure_code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 fun_error_is_ok(set.error) && set.value &&
+			 cleared.failure_code == ERROR_CODE_NO_ERROR && !cleared.complete &&
+			 fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "changed") == 0 &&
+			 fun_error_is_ok(cached_first.error) &&
+			 fun_string_compare(cached_first.value, "one") == 0;
+	}
+	if (fun_error_is_ok(inc_err))
+		fun_config_destroy(&inc);
+	remove_ini_fixture_for(inc_app);
+
+	Config comp = { 0 };
+	ErrorResult comp_err = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(comp_app, content, &comp, &comp_err);
+	if (ok) {
+		boolResult drained = fun_config_has(&comp, "first");
+		fun_config_test_fail_stamp_query(1, ERROR_RESULT_PERMISSION_DENIED);
+		StringResult failed = fun_config_get_string(&comp, "first");
+		ConfigIniTestState sticky = { 0 };
+		(void)fun_config_test_get_ini_state(&comp, &sticky);
+		boolResult set = fun_config_set_ini(&comp, "second", "changed");
+		ConfigIniTestState cleared = { 0 };
+		(void)fun_config_test_get_ini_state(&comp, &cleared);
+		StringResult old_first = fun_config_get_string(&comp, "first");
+		StringResult old_second = fun_config_get_string(&comp, "second");
+		ok = fun_error_is_ok(drained.error) && drained.value &&
+			 failed.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 sticky.failure_code == ERROR_CODE_PERMISSION_DENIED &&
+			 fun_error_is_ok(set.error) && set.value &&
+			 cleared.failure_code == ERROR_CODE_NO_ERROR && cleared.complete &&
+			 fun_error_is_ok(old_first.error) &&
+			 fun_string_compare(old_first.value, "one") == 0 &&
+			 fun_error_is_ok(old_second.error) &&
+			 fun_string_compare(old_second.value, "two") == 0;
+	}
+	if (fun_error_is_ok(comp_err))
+		fun_config_destroy(&comp);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(comp_app);
+	free(content);
+	print_result("test_config_lazy_set_ini_clears_sticky", ok);
+}
+
+static void test_config_lazy_set_ini_close_failure_branches(void)
+{
+	fun_config_test_reset_ini_seams();
+	ErrorResult leave_err =
+		fun_error_result(ERROR_CODE_FILE_IO_FAILED, "seam close leave open");
+	ErrorResult reset_err =
+		fun_error_result(ERROR_CODE_FILE_IO_FAILED, "seam close after reset");
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	int ok = content != NULL;
+
+	const char *leave_app = "cfglazycloseopen";
+	Config leave = { 0 };
+	ErrorResult leave_init = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(leave_app, content, &leave, &leave_init);
+	if (ok) {
+		StringResult first = fun_config_get_string(&leave, "first");
+		ConfigIniTestState before = { 0 };
+		(void)fun_config_test_get_ini_state(&leave, &before);
+		fun_config_test_set_close_failure(1, 1, leave_err);
+		boolResult set = fun_config_set_ini(&leave, "second", "new");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&leave, &after);
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 set.error.code == leave_err.code &&
+			 set.error.message == leave_err.message && !set.value &&
+			 after.handle_open && after.failure_code == leave_err.code &&
+			 after.parsed_bytes == before.parsed_bytes &&
+			 after.complete == before.complete;
+		boolResult retry = fun_config_set_ini(&leave, "second", "newer");
+		ConfigIniTestState after_retry = { 0 };
+		(void)fun_config_test_get_ini_state(&leave, &after_retry);
+		StringResult second = fun_config_get_string(&leave, "second");
+		StringResult old_first = fun_config_get_string(&leave, "first");
+		ok = ok && fun_error_is_ok(retry.error) && retry.value &&
+			 !after_retry.handle_open &&
+			 after_retry.failure_code == ERROR_CODE_NO_ERROR &&
+			 fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "newer") == 0 &&
+			 fun_error_is_ok(old_first.error) &&
+			 fun_string_compare(old_first.value, "one") == 0;
+	}
+	if (fun_error_is_ok(leave_init))
+		fun_config_destroy(&leave);
+	remove_ini_fixture_for(leave_app);
+
+	const char *reset_app = "cfglazyclosereset";
+	Config reset_cfg = { 0 };
+	ErrorResult reset_init = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(reset_app, "first = one\nsecond = two\n",
+							  &reset_cfg, &reset_init);
+	if (ok) {
+		StringResult first = fun_config_get_string(&reset_cfg, "first");
+		fun_config_test_set_close_failure(2, 1, reset_err);
+		boolResult set = fun_config_set_ini(&reset_cfg, "first", "two");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&reset_cfg, &after);
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 set.error.code == reset_err.code &&
+			 set.error.message == reset_err.message && !set.value &&
+			 !after.handle_open && after.failure_code == ERROR_CODE_NO_ERROR &&
+			 !after.complete;
+		boolResult next = fun_config_set_ini(&reset_cfg, "first", "three");
+		StringResult old_first = fun_config_get_string(&reset_cfg, "first");
+		StringResult second = fun_config_get_string(&reset_cfg, "second");
+		ok = ok && fun_error_is_ok(next.error) && next.value &&
+			 fun_error_is_ok(old_first.error) &&
+			 fun_string_compare(old_first.value, "one") == 0 &&
+			 fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "two") == 0;
+	}
+	if (fun_error_is_ok(reset_init))
+		fun_config_destroy(&reset_cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(reset_app);
+	free(content);
+	print_result("test_config_lazy_set_ini_close_failure_branches", ok);
+}
+
+static void test_config_lazy_guard_inplace_refresh(void)
+{
+	const char *app = "cfglazyinplace";
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok =
+		lazy_prepare_app(app, "keep = old\ngone = present\n", &cfg, &init_err);
+	if (ok) {
+		StringResult keep = fun_config_get_string(&cfg, "keep");
+		ok = fun_error_is_ok(keep.error) &&
+			 fun_string_compare(keep.value, "old") == 0;
+		ok = ok && lazy_write_fixture_in_place(app, "keep = new\n");
+		StringResult refreshed = fun_config_get_string(&cfg, "keep");
+		StringResult gone = fun_config_get_string(&cfg, "gone");
+		ok = ok && fun_error_is_ok(refreshed.error) &&
+			 fun_string_compare(refreshed.value, "new") == 0 &&
+			 gone.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_guard_inplace_refresh", ok);
+}
+
+static void test_config_lazy_guard_large_shift(void)
+{
+	const char *app = "cfglazyguardshift";
+	char *before =
+		lazy_build_gap_content("first = one\n", 6144, "late = old\n");
+	char *after =
+		lazy_build_gap_content("first = changed\n", 5120, "late = new\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = before && after && lazy_prepare_app(app, before, &cfg, &init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "first");
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0;
+		ok = ok && lazy_write_fixture_in_place(app, after);
+		StringResult late = fun_config_get_string(&cfg, "late");
+		StringResult changed = fun_config_get_string(&cfg, "first");
+		ok = ok && fun_error_is_ok(late.error) &&
+			 fun_string_compare(late.value, "new") == 0 &&
+			 fun_error_is_ok(changed.error) &&
+			 fun_string_compare(changed.value, "changed") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	free(before);
+	free(after);
+	print_result("test_config_lazy_guard_large_shift", ok);
+}
+
+static void test_config_lazy_guard_atomic_replace_snapshot(void)
+{
+	const char *app = "cfglazyatomic";
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "key = old\n", &cfg, &init_err);
+	if (ok) {
+		StringResult old_value = fun_config_get_string(&cfg, "key");
+		boolResult replaced = fun_config_set_ini_with_ops(
+			&cfg, "key", "new", fun_ini_platform_default_ops());
+		char path[LAZY_TEST_MAX_PATH];
+		char *data = NULL;
+		size_t len = 0;
+		ok = fun_error_is_ok(old_value.error) &&
+			 fun_string_compare(old_value.value, "old") == 0 &&
+			 fun_error_is_ok(replaced.error) && replaced.value &&
+			 ini_fixture_path_for(app, path, sizeof(path)) &&
+			 read_file_dynamic(path, &data, &len) &&
+			 buffer_equals(data, len, "key = new\n");
+		free(data);
+		StringResult snapshot = fun_config_get_string(&cfg, "key");
+		ok = ok && fun_error_is_ok(snapshot.error) &&
+			 fun_string_compare(snapshot.value, "old") == 0;
+		fun_config_destroy(&cfg);
+		ErrorResult reinit_err = test_config_init(&cfg, app, 0, NULL);
+		StringResult fresh = fun_config_get_string(&cfg, "key");
+		ok = ok && fun_error_is_ok(reinit_err) &&
+			 fun_error_is_ok(fresh.error) &&
+			 fun_string_compare(fresh.value, "new") == 0;
+	}
+	if (fun_error_is_ok(init_err) && cfg.ini_stream != NULL)
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_guard_atomic_replace_snapshot", ok);
+}
+
+static void test_config_lazy_guard_retired_pointers(void)
+{
+	const char *app = "cfglazyretired";
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok =
+		lazy_prepare_app(app, "key = oldval\nother = keep\n", &cfg, &init_err);
+	if (ok) {
+		StringResult old_get = fun_config_get_string(&cfg, "key");
+		const char *value_ptr = old_get.value;
+		LazyPointerCapture capture = { "key", NULL, NULL };
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, lazy_capture_visitor, &capture);
+		ok = fun_error_is_ok(old_get.error) &&
+			 fun_string_compare(old_get.value, "oldval") == 0 &&
+			 fun_error_is_ok(walk.error) && capture.key_ptr != NULL &&
+			 capture.value_ptr != NULL;
+		ok = ok && lazy_write_fixture_in_place(app, "key = newval\n");
+		StringResult updated = fun_config_get_string(&cfg, "key");
+		ok = ok && fun_error_is_ok(updated.error) &&
+			 fun_string_compare(updated.value, "newval") == 0 &&
+			 value_ptr != NULL &&
+			 fun_string_compare(value_ptr, "oldval") == 0 &&
+			 fun_string_compare(capture.key_ptr, "key") == 0 &&
+			 fun_string_compare(capture.value_ptr, "oldval") == 0;
+		voidResult destroyed = fun_config_destroy(&cfg);
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &after);
+		ok = ok && fun_error_is_ok(destroyed.error) && !after.has_stream;
+	}
+	if (fun_error_is_ok(init_err) && cfg.ini_stream != NULL)
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_guard_retired_pointers", ok);
+}
+
+static void test_config_lazy_guard_reset_alloc_failure(void)
+{
+	const char *app = "cfglazyresetfail";
+	fun_config_test_reset_ini_seams();
+	ErrorResult perm_err = ERROR_RESULT_PERMISSION_DENIED;
+	ErrorResult alloc_err = fun_error_result(
+		ERROR_CODE_MEMORY_ALLOCATION_FAILED, "seam reset alloc failure");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "key = old\n", &cfg, &init_err);
+	if (ok) {
+		StringResult initial = fun_config_get_string(&cfg, "key");
+		ok = fun_error_is_ok(initial.error) &&
+			 fun_string_compare(initial.value, "old") == 0;
+		fun_config_test_fail_stamp_query(1, perm_err);
+		StringResult sticky = fun_config_get_string(&cfg, "key");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && sticky.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 st.failure_code == ERROR_CODE_PERMISSION_DENIED;
+		ok = ok && lazy_write_fixture_in_place(app, "key = newer\n");
+		fun_config_test_fail_retired_alloc(1, alloc_err);
+		StringResult failed = fun_config_get_string(&cfg, "key");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && failed.error.code == alloc_err.code &&
+			 failed.error.message == alloc_err.message &&
+			 st.failure_code == ERROR_CODE_PERMISSION_DENIED && st.handle_open;
+		StringResult retried = fun_config_get_string(&cfg, "key");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(retried.error) &&
+			 fun_string_compare(retried.value, "newer") == 0 &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+		ok = ok && lazy_write_fixture_in_place(app, "key = newer2\n");
+		fun_config_test_fail_replacement_map(1, alloc_err);
+		StringResult map_failed = fun_config_get_string(&cfg, "key");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && map_failed.error.code == alloc_err.code &&
+			 map_failed.error.message == alloc_err.message &&
+			 st.failure_code == ERROR_CODE_NO_ERROR && st.handle_open;
+		StringResult map_retried = fun_config_get_string(&cfg, "key");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(map_retried.error) &&
+			 fun_string_compare(map_retried.value, "newer2") == 0 &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_guard_reset_alloc_failure", ok);
+}
+
+static void test_config_lazy_guard_external_change_clears_sticky(void)
+{
+	const char *app = "cfglazygclear";
+	fun_config_test_reset_ini_seams();
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok =
+		lazy_prepare_app(app, "first = one\nsecond = two\n", &cfg, &init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "first");
+		fun_config_test_fail_entry_alloc(1,
+										 ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		StringResult failed = fun_config_get_string(&cfg, "second");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 failed.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 st.failure_code == ERROR_CODE_MEMORY_ALLOCATION_FAILED;
+		ok = ok && lazy_write_fixture_in_place(
+					   app, "first = changed\nsecond = updated\nextra = x\n");
+		StringResult second = fun_config_get_string(&cfg, "second");
+		StringResult changed = fun_config_get_string(&cfg, "first");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "updated") == 0 &&
+			 fun_error_is_ok(changed.error) &&
+			 fun_string_compare(changed.value, "changed") == 0 &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_guard_external_change_clears_sticky", ok);
+}
+
+static void test_config_lazy_guard_restart_bound(void)
+{
+	const char *app = "cfglazyrestart";
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	int ok = content != NULL;
+	fun_config_test_reset_ini_seams();
+	ConfigIniChangeStamp seq[14];
+	ConfigIniChangeStamp final_stamp;
+	lazy_build_restart_sequence(seq, &final_stamp);
+
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(app, content, &cfg, &init_err);
+	if (ok) {
+		fun_config_test_set_stamp_sequence(seq, 14, final_stamp);
+		StringResult fail = fun_config_get_string(&cfg, "second");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = fail.error.code == ERROR_CODE_FILE_IO_FAILED &&
+			 st.failure_code == ERROR_CODE_FILE_IO_FAILED && st.has_stamp &&
+			 st.handle_open && lazy_stamp_equal(&st.stamp, &final_stamp) &&
+			 st.parsed_bytes == 4096 && !st.complete && !st.absent;
+		StringResult hit = fun_config_get_string(&cfg, "first");
+		StringResult miss = fun_config_get_string(&cfg, "second");
+		boolResult has = fun_config_has(&cfg, "first");
+		size_t visited = 0;
+		size_tResult walk =
+			fun_config_for_each_ini(&cfg, count_ini_visits, &visited);
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(hit.error) &&
+			 fun_string_compare(hit.value, "one") == 0 &&
+			 miss.error.code == ERROR_CODE_FILE_IO_FAILED &&
+			 has.error.code == ERROR_CODE_FILE_IO_FAILED && !has.value &&
+			 walk.error.code == ERROR_CODE_FILE_IO_FAILED && walk.value == 0 &&
+			 visited == 0 && st.failure_code == ERROR_CODE_FILE_IO_FAILED;
+
+		ConfigIniChangeStamp s5 = lazy_stamp_for(5);
+		fun_config_test_set_stamp_sequence(&s5, 1, s5);
+		StringResult recovered = fun_config_get_string(&cfg, "second");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(recovered.error) &&
+			 fun_string_compare(recovered.value, "two") == 0 &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+		fun_config_test_clear_stamp_override();
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+
+	/* Re-init clears restart-bound sticky. */
+	Config re_cfg = { 0 };
+	fun_config_test_reset_ini_seams();
+	ErrorResult re_init = test_config_init(&re_cfg, app, 0, NULL);
+	if (ok && fun_error_is_ok(re_init)) {
+		fun_config_test_set_stamp_sequence(seq, 14, final_stamp);
+		StringResult fail = fun_config_get_string(&re_cfg, "second");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&re_cfg, &st);
+		ok = fail.error.code == ERROR_CODE_FILE_IO_FAILED &&
+			 st.failure_code == ERROR_CODE_FILE_IO_FAILED;
+		fun_config_test_clear_stamp_override();
+		fun_config_destroy(&re_cfg);
+		ErrorResult again_init = test_config_init(&re_cfg, app, 0, NULL);
+		StringResult got = fun_config_get_string(&re_cfg, "first");
+		(void)fun_config_test_get_ini_state(&re_cfg, &st);
+		ok = ok && fun_error_is_ok(again_init) && fun_error_is_ok(got.error) &&
+			 fun_string_compare(got.value, "one") == 0 &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+		fun_config_destroy(&re_cfg);
+	}
+
+	/* Successful write clears restart-bound sticky. */
+	Config wr_cfg = { 0 };
+	fun_config_test_reset_ini_seams();
+	ErrorResult wr_init = test_config_init(&wr_cfg, app, 0, NULL);
+	if (ok && fun_error_is_ok(wr_init)) {
+		fun_config_test_set_stamp_sequence(seq, 14, final_stamp);
+		StringResult fail = fun_config_get_string(&wr_cfg, "second");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&wr_cfg, &st);
+		ok = fail.error.code == ERROR_CODE_FILE_IO_FAILED &&
+			 st.failure_code == ERROR_CODE_FILE_IO_FAILED;
+		fun_config_test_clear_stamp_override();
+		boolResult set = fun_config_set_ini(&wr_cfg, "second", "written");
+		ConfigIniTestState cleared = { 0 };
+		(void)fun_config_test_get_ini_state(&wr_cfg, &cleared);
+		StringResult second = fun_config_get_string(&wr_cfg, "second");
+		StringResult first = fun_config_get_string(&wr_cfg, "first");
+		ok = ok && fun_error_is_ok(set.error) && set.value &&
+			 cleared.failure_code == ERROR_CODE_NO_ERROR &&
+			 fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "written") == 0 &&
+			 fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0;
+		fun_config_destroy(&wr_cfg);
+	}
+	if (fun_error_is_ok(init_err) && cfg.ini_stream != NULL)
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	free(content);
+	print_result("test_config_lazy_guard_restart_bound", ok);
+}
+
+static void test_config_lazy_destroy_close_branches(void)
+{
+	fun_config_test_reset_ini_seams();
+	ErrorResult leave_err = fun_error_result(ERROR_CODE_FILE_IO_FAILED,
+											 "seam destroy close leave open");
+	ErrorResult reset_err = fun_error_result(ERROR_CODE_FILE_IO_FAILED,
+											 "seam destroy close after reset");
+
+	const char *leave_app = "cfglazydestroyleave";
+	Config leave = { 0 };
+	ErrorResult leave_init = { 0 };
+	int ok = lazy_prepare_app(leave_app, "key = old\n", &leave, &leave_init);
+	if (ok) {
+		StringResult first = fun_config_get_string(&leave, "key");
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "old") == 0;
+		ok = ok &&
+			 lazy_write_fixture_in_place(leave_app, "key = changed-value\n");
+		StringResult refreshed = fun_config_get_string(&leave, "key");
+		ok = ok && fun_error_is_ok(refreshed.error) &&
+			 fun_string_compare(refreshed.value, "changed-value") == 0;
+		fun_config_test_set_close_failure(1, 1, leave_err);
+		voidResult destroy1 = fun_config_destroy(&leave);
+		ConfigIniTestState after1 = { 0 };
+		(void)fun_config_test_get_ini_state(&leave, &after1);
+		ok = ok && destroy1.error.code == leave_err.code &&
+			 destroy1.error.message == leave_err.message &&
+			 leave.ini_stream != NULL && after1.has_stream &&
+			 after1.handle_open && !leave.ini_map_valid &&
+			 !leave.cli_map_valid && !leave.env_map_valid &&
+			 !leave.ini_path_valid && leave.ini_path_buf[0] == '\0';
+		voidResult destroy2 = fun_config_destroy(&leave);
+		ConfigIniTestState after2 = { 0 };
+		(void)fun_config_test_get_ini_state(&leave, &after2);
+		ok = ok && fun_error_is_ok(destroy2.error) && !after2.has_stream &&
+			 !after2.handle_open;
+	}
+	remove_ini_fixture_for(leave_app);
+
+	const char *reset_app = "cfglazydestroyreset";
+	Config reset_cfg = { 0 };
+	ErrorResult reset_init = { 0 };
+	if (ok)
+		ok =
+			lazy_prepare_app(reset_app, "key = old\n", &reset_cfg, &reset_init);
+	if (ok) {
+		StringResult first = fun_config_get_string(&reset_cfg, "key");
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "old") == 0;
+		ok = ok &&
+			 lazy_write_fixture_in_place(reset_app, "key = changed-value\n");
+		StringResult refreshed = fun_config_get_string(&reset_cfg, "key");
+		ok = ok && fun_error_is_ok(refreshed.error) &&
+			 fun_string_compare(refreshed.value, "changed-value") == 0;
+		fun_config_test_set_close_failure(2, 1, reset_err);
+		voidResult destroy1 = fun_config_destroy(&reset_cfg);
+		ConfigIniTestState after1 = { 0 };
+		(void)fun_config_test_get_ini_state(&reset_cfg, &after1);
+		ok = ok && destroy1.error.code == reset_err.code &&
+			 destroy1.error.message == reset_err.message &&
+			 reset_cfg.ini_stream == NULL && !after1.has_stream &&
+			 !reset_cfg.ini_map_valid && !reset_cfg.cli_map_valid &&
+			 !reset_cfg.env_map_valid && !reset_cfg.ini_path_valid &&
+			 reset_cfg.ini_path_buf[0] == '\0';
+		voidResult destroy2 = fun_config_destroy(&reset_cfg);
+		ok = ok && fun_error_is_ok(destroy2.error);
+	}
+	if (fun_error_is_ok(reset_init) && reset_cfg.ini_stream != NULL)
+		fun_config_destroy(&reset_cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(reset_app);
+	print_result("test_config_lazy_destroy_close_branches", ok);
+}
+
+static void test_config_lazy_final_flush_entry_alloc_failure(void)
+{
+	const char *eof_app = "cfglazyfinalflush";
+	const char *cap_app = "cfglazyfinalcap";
+	fun_config_test_reset_ini_seams();
+	Config eof_cfg = { 0 };
+	ErrorResult eof_init = { 0 };
+	int ok = lazy_prepare_app(eof_app, "first = one", &eof_cfg, &eof_init);
+	if (ok) {
+		fun_config_test_fail_entry_alloc(1,
+										 ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		StringResult first = fun_config_get_string(&eof_cfg, "first");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&eof_cfg, &st);
+		ok = first.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 !st.complete && !st.absent && st.input_end &&
+			 st.failure_code == ERROR_CODE_MEMORY_ALLOCATION_FAILED;
+		boolResult set = fun_config_set_ini(&eof_cfg, "first", "written");
+		ConfigIniTestState after_set = { 0 };
+		(void)fun_config_test_get_ini_state(&eof_cfg, &after_set);
+		StringResult second = fun_config_get_string(&eof_cfg, "first");
+		ok = ok && fun_error_is_ok(set.error) && set.value &&
+			 !after_set.complete &&
+			 after_set.failure_code == ERROR_CODE_NO_ERROR &&
+			 fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "written") == 0;
+	}
+	if (fun_error_is_ok(eof_init))
+		fun_config_destroy(&eof_cfg);
+	remove_ini_fixture_for(eof_app);
+
+	char *cap_content = (char *)malloc(CONFIG_INI_MAX_BYTES + 1);
+	int cap_ok = cap_content != NULL;
+	if (cap_ok) {
+		char final_line[64];
+		const char *prefix = "capfinal = ";
+		size_t prefix_len = fun_string_length(prefix);
+		memcpy(final_line, prefix, prefix_len);
+		for (size_t i = prefix_len; i < sizeof(final_line); i++)
+			final_line[i] = 'x';
+		size_t gap = CONFIG_INI_MAX_BYTES - sizeof(final_line);
+		for (size_t i = 0; i < gap; i++) {
+			if (i % 64 == 63)
+				cap_content[i] = '\n';
+			else
+				cap_content[i] = '#';
+		}
+		memcpy(cap_content + gap, final_line, sizeof(final_line));
+		cap_content[CONFIG_INI_MAX_BYTES] = '\0';
+	}
+	Config cap_cfg = { 0 };
+	ErrorResult cap_init = { 0 };
+	if (cap_ok)
+		cap_ok = lazy_prepare_app(cap_app, cap_content, &cap_cfg, &cap_init);
+	if (cap_ok) {
+		fun_config_test_fail_entry_alloc(1,
+										 ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		StringResult final = fun_config_get_string(&cap_cfg, "capfinal");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cap_cfg, &st);
+		ok = ok && final.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 !st.complete && st.input_end &&
+			 st.parsed_bytes == CONFIG_INI_MAX_BYTES &&
+			 st.failure_code == ERROR_CODE_MEMORY_ALLOCATION_FAILED;
+		boolResult set = fun_config_set_ini(&cap_cfg, "capfinal", "written");
+		StringResult again = fun_config_get_string(&cap_cfg, "capfinal");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cap_cfg, &after);
+		ok = ok && fun_error_is_ok(set.error) && fun_error_is_ok(again.error) &&
+			 fun_string_compare(again.value, "written") == 0 &&
+			 after.failure_code == ERROR_CODE_NO_ERROR;
+	}
+	if (fun_error_is_ok(cap_init))
+		fun_config_destroy(&cap_cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(cap_app);
+	free(cap_content);
+	print_result("test_config_lazy_final_flush_entry_alloc_failure", ok);
+}
+
+static void test_config_lazy_stream_alloc_failure_drain_accessors(void)
+{
+	const char *has_app = "cfglazystreamhas";
+	const char *walk_app = "cfglazystreamwalk";
+	fun_config_test_reset_ini_seams();
+	int ok = 1;
+
+	Config has_cfg = { 0 };
+	ErrorResult has_init = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(has_app, "first = one\n", &has_cfg, &has_init);
+	if (ok) {
+		fun_config_test_fail_stream_alloc(
+			2, ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		boolResult first = fun_config_has(&has_cfg, "first");
+		ConfigIniTestState st1 = { 0 };
+		(void)fun_config_test_get_ini_state(&has_cfg, &st1);
+		boolResult second = fun_config_has(&has_cfg, "first");
+		ConfigIniTestState st2 = { 0 };
+		(void)fun_config_test_get_ini_state(&has_cfg, &st2);
+		boolResult third = fun_config_has(&has_cfg, "first");
+		ConfigIniTestState st3 = { 0 };
+		(void)fun_config_test_get_ini_state(&has_cfg, &st3);
+		ok = first.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 !first.value && !st1.has_stream &&
+			 second.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 !second.value && !st2.has_stream && fun_error_is_ok(third.error) &&
+			 third.value && st3.has_stream;
+	}
+	if (fun_error_is_ok(has_init))
+		fun_config_destroy(&has_cfg);
+	remove_ini_fixture_for(has_app);
+
+	Config walk_cfg = { 0 };
+	ErrorResult walk_init = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(walk_app, "first = one\n", &walk_cfg, &walk_init);
+	if (ok) {
+		fun_config_test_fail_stream_alloc(
+			2, ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		size_t visited1 = 0;
+		size_tResult first =
+			fun_config_for_each_ini(&walk_cfg, count_ini_visits, &visited1);
+		ConfigIniTestState st1 = { 0 };
+		(void)fun_config_test_get_ini_state(&walk_cfg, &st1);
+		size_t visited2 = 0;
+		size_tResult second =
+			fun_config_for_each_ini(&walk_cfg, count_ini_visits, &visited2);
+		ConfigIniTestState st2 = { 0 };
+		(void)fun_config_test_get_ini_state(&walk_cfg, &st2);
+		size_t visited3 = 0;
+		size_tResult third =
+			fun_config_for_each_ini(&walk_cfg, count_ini_visits, &visited3);
+		ConfigIniTestState st3 = { 0 };
+		(void)fun_config_test_get_ini_state(&walk_cfg, &st3);
+		ok = first.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 first.value == 0 && visited1 == 0 && !st1.has_stream &&
+			 second.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 second.value == 0 && visited2 == 0 && !st2.has_stream &&
+			 fun_error_is_ok(third.error) && third.value == 1 &&
+			 visited3 == 1 && st3.has_stream;
+	}
+	if (fun_error_is_ok(walk_init))
+		fun_config_destroy(&walk_cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(walk_app);
+	print_result("test_config_lazy_stream_alloc_failure_drain_accessors", ok);
+}
+
+static void test_config_lazy_drain_stream_read_failure_sticky(void)
+{
+	const char *has_app = "cfglazydrainreadhas";
+	const char *walk_app = "cfglazydrainreadwalk";
+	fun_config_test_reset_ini_seams();
+	ErrorResult read_err = fun_error_result(ERROR_CODE_PERMISSION_DENIED,
+											"seam drain read failure");
+	int ok = 1;
+
+	Config has_cfg = { 0 };
+	ErrorResult has_init = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(has_app, "first = one\n", &has_cfg, &has_init);
+	if (ok) {
+		fun_config_test_fail_stream_read(1, read_err);
+		boolResult failed = fun_config_has(&has_cfg, "first");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&has_cfg, &st);
+		boolResult again = fun_config_has(&has_cfg, "first");
+		StringResult miss = fun_config_get_string(&has_cfg, "other");
+		ok = failed.error.code == read_err.code &&
+			 failed.error.message == read_err.message && !failed.value &&
+			 st.has_stream && st.handle_open &&
+			 st.failure_code == read_err.code &&
+			 again.error.code == read_err.code && !again.value &&
+			 miss.error.code == read_err.code;
+	}
+	if (fun_error_is_ok(has_init))
+		fun_config_destroy(&has_cfg);
+	remove_ini_fixture_for(has_app);
+
+	Config walk_cfg = { 0 };
+	ErrorResult walk_init = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(walk_app, "first = one\n", &walk_cfg, &walk_init);
+	if (ok) {
+		fun_config_test_fail_stream_read(1, read_err);
+		size_t visited = 0;
+		size_tResult failed =
+			fun_config_for_each_ini(&walk_cfg, count_ini_visits, &visited);
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&walk_cfg, &st);
+		size_t visited2 = 0;
+		size_tResult sticky =
+			fun_config_for_each_ini(&walk_cfg, count_ini_visits, &visited2);
+		ok = failed.error.code == read_err.code &&
+			 failed.error.message == read_err.message && failed.value == 0 &&
+			 visited == 0 && st.failure_code == read_err.code &&
+			 sticky.error.code == read_err.code && sticky.value == 0 &&
+			 visited2 == 0;
+	}
+	if (fun_error_is_ok(walk_init))
+		fun_config_destroy(&walk_cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(walk_app);
+	print_result("test_config_lazy_drain_stream_read_failure_sticky", ok);
+}
+
+static void test_config_lazy_guard_retired_pairs_alloc_failure(void)
+{
+	const char *app = "cfglazyresetpairs";
+	fun_config_test_reset_ini_seams();
+	ErrorResult perm_err = ERROR_RESULT_PERMISSION_DENIED;
+	ErrorResult alloc_err =
+		fun_error_result(ERROR_CODE_MEMORY_ALLOCATION_FAILED,
+						 "seam retired pairs alloc failure");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok =
+		lazy_prepare_app(app, "key = old\nother = keep\n", &cfg, &init_err);
+	if (ok) {
+		StringResult initial = fun_config_get_string(&cfg, "key");
+		ConfigIniTestState st = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ConfigIniChangeStamp baseline = st.stamp;
+		ok = fun_error_is_ok(initial.error) &&
+			 fun_string_compare(initial.value, "old") == 0;
+		const char *old_ptr = initial.value;
+		fun_config_test_fail_stamp_query(1, perm_err);
+		StringResult sticky = fun_config_get_string(&cfg, "key");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && sticky.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 st.failure_code == ERROR_CODE_PERMISSION_DENIED;
+		ok = ok && lazy_write_fixture_in_place(
+					   app, "key = newer\nother = keep\nmore = yes\n");
+		fun_config_test_fail_retired_pairs_alloc(1, alloc_err);
+		StringResult failed = fun_config_get_string(&cfg, "key");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && failed.error.code == alloc_err.code &&
+			 failed.error.message == alloc_err.message &&
+			 st.failure_code == ERROR_CODE_PERMISSION_DENIED &&
+			 st.handle_open && fun_string_compare(old_ptr, "old") == 0;
+		fun_config_test_set_stamp_sequence(&baseline, 1, baseline);
+		StringResult old_hit = fun_config_get_string(&cfg, "key");
+		fun_config_test_clear_stamp_override();
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(old_hit.error) &&
+			 fun_string_compare(old_hit.value, "old") == 0 &&
+			 st.failure_code == ERROR_CODE_PERMISSION_DENIED &&
+			 fun_string_compare(old_ptr, "old") == 0;
+		StringResult retried = fun_config_get_string(&cfg, "key");
+		StringResult more = fun_config_get_string(&cfg, "more");
+		(void)fun_config_test_get_ini_state(&cfg, &st);
+		ok = ok && fun_error_is_ok(retried.error) &&
+			 fun_string_compare(retried.value, "newer") == 0 &&
+			 fun_error_is_ok(more.error) &&
+			 fun_string_compare(more.value, "yes") == 0 &&
+			 st.failure_code == ERROR_CODE_NO_ERROR;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_guard_retired_pairs_alloc_failure", ok);
+}
+
+typedef struct {
+	Config *cfg;
+	const char *app;
+	int rewrote;
+	int lookup_ok;
+	int has_ok;
+	size_t visits;
+	size_t bad;
+} LazySnapshotWalkContext;
+
+static bool lazy_snapshot_reentrant_visitor(String key, String value,
+											void *context)
+{
+	LazySnapshotWalkContext *walk = (LazySnapshotWalkContext *)context;
+	walk->visits++;
+	if (fun_string_compare(key, "alpha") == 0) {
+		if (fun_string_compare(value, "one") != 0)
+			walk->bad++;
+	} else if (fun_string_compare(key, "beta") == 0) {
+		if (fun_string_compare(value, "two") != 0)
+			walk->bad++;
+	} else {
+		walk->bad++;
+	}
+	if (!walk->rewrote) {
+		walk->rewrote = 1;
+		if (lazy_write_fixture_in_place(
+				walk->app, "alpha = CHANGED\nbeta = two\nwelcome = three\n")) {
+			StringResult got = fun_config_get_string(walk->cfg, "alpha");
+			boolResult has = fun_config_has(walk->cfg, "beta");
+			if (fun_error_is_ok(got.error) &&
+				fun_string_compare(got.value, "CHANGED") == 0)
+				walk->lookup_ok = 1;
+			if (fun_error_is_ok(has.error) && has.value)
+				walk->has_ok = 1;
+		}
+	}
+	return true;
+}
+
+static void test_config_lazy_for_each_snapshot_reentrant_reset(void)
+{
+	const char *app = "cfglazysnapshot";
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok =
+		lazy_prepare_app(app, "alpha = one\nbeta = two\n", &cfg, &init_err);
+	if (ok) {
+		LazySnapshotWalkContext walk = { &cfg, app, 0, 0, 0, 0, 0 };
+		size_tResult result = fun_config_for_each_ini(
+			&cfg, lazy_snapshot_reentrant_visitor, &walk);
+		StringResult alpha = fun_config_get_string(&cfg, "alpha");
+		StringResult welcome = fun_config_get_string(&cfg, "welcome");
+		ok = fun_error_is_ok(result.error) && result.value == 2 &&
+			 walk.visits == 2 && walk.bad == 0 && walk.rewrote &&
+			 walk.lookup_ok && walk.has_ok && fun_error_is_ok(alpha.error) &&
+			 fun_string_compare(alpha.value, "CHANGED") == 0 &&
+			 fun_error_is_ok(welcome.error) &&
+			 fun_string_compare(welcome.value, "three") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_for_each_snapshot_reentrant_reset", ok);
+}
+
+/* ------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------ */
 int main(int argc, char **argv)
@@ -6281,6 +8172,44 @@ int main(int argc, char **argv)
 	test_ini_writer_stale_collision_exhaustion_symlink();
 	test_ini_writer_large_past_read_cap();
 	test_ini_writer_near_limit_temp_path();
+
+	/* Lazy INI loading, sticky errors, invalidation, guard and destroy */
+	test_config_lazy_deferred_open_deleted();
+	test_config_lazy_atomic_replace_before_open();
+	test_config_lazy_cli_env_hit_skips_unreadable();
+	test_config_lazy_resumable_chunks_crlf_split();
+	test_config_lazy_duplicate_first_wins_chunks();
+	test_config_lazy_absent_missing_and_directory();
+	test_config_lazy_absent_symlink();
+	test_config_lazy_unreadable_sticky_and_drain();
+	test_config_lazy_cached_hit_ignores_sticky();
+	test_config_lazy_cached_mismatch_reset_miss();
+	test_config_lazy_stream_alloc_failure_retried();
+	test_config_lazy_entry_alloc_failure_sticky();
+	test_config_lazy_open_time_stamp_failure();
+	test_config_lazy_guard_stamp_query_failure();
+	test_config_lazy_reinit_clears_sticky();
+	test_config_lazy_basic_destroy_closes_handle();
+	test_config_lazy_set_ini_zero_stream();
+	test_config_lazy_set_ini_stop_vs_drain();
+	test_config_lazy_set_ini_failed_write_untouched();
+	test_config_lazy_set_ini_absence_snapshot_stale();
+	test_config_lazy_post_write_inplace_undetected();
+	test_config_lazy_set_ini_clears_sticky();
+	test_config_lazy_set_ini_close_failure_branches();
+	test_config_lazy_guard_inplace_refresh();
+	test_config_lazy_guard_large_shift();
+	test_config_lazy_guard_atomic_replace_snapshot();
+	test_config_lazy_guard_retired_pointers();
+	test_config_lazy_guard_reset_alloc_failure();
+	test_config_lazy_guard_external_change_clears_sticky();
+	test_config_lazy_guard_restart_bound();
+	test_config_lazy_destroy_close_branches();
+	test_config_lazy_final_flush_entry_alloc_failure();
+	test_config_lazy_stream_alloc_failure_drain_accessors();
+	test_config_lazy_drain_stream_read_failure_sticky();
+	test_config_lazy_guard_retired_pairs_alloc_failure();
+	test_config_lazy_for_each_snapshot_reentrant_reset();
 
 	/* Platform fixture and writer scenarios (includes owner/fchown seam) */
 	fun_test_ini_write_platform_run(&passed, &failed, &skipped);
