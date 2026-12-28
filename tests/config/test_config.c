@@ -3839,6 +3839,8 @@ static void race_on_before_replace(const FunIniTemp *temp,
 		(void)fun_test_ini_write_make_symlink(race->victim, target_path);
 	else if (race->mode == 3)
 		(void)fun_test_ini_write_make_dir(target_path);
+	else if (race->mode == 4)
+		(void)fun_test_ini_write_make_fifo(target_path);
 }
 
 static void test_ini_writer_target_races_and_prewrite(void)
@@ -8148,6 +8150,3124 @@ static void test_config_lazy_for_each_snapshot_overflow(void)
 }
 
 /* ------------------------------------------------------------------
+ * INI key removal tests
+ * ------------------------------------------------------------------ */
+
+static void scan_copy_str(char *dst, size_t dst_size, const char *src)
+{
+	if (!dst || dst_size == 0)
+		return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t i = 0;
+	while (src[i] && i + 1 < dst_size) {
+		dst[i] = src[i];
+		i++;
+	}
+	dst[i] = '\0';
+}
+
+static int no_temp_leftover_from(const char *target_path,
+								 unsigned start_attempt)
+{
+	for (unsigned attempt = start_attempt; attempt < 64; attempt++) {
+		char candidate[1024];
+		if (!fun_test_ini_write_candidate_path(target_path, attempt, candidate,
+											   sizeof(candidate)))
+			continue;
+		if (path_file_exists(candidate))
+			return 0;
+	}
+	return 1;
+}
+
+static void test_ini_writer_validate_key_unit(void)
+{
+	int ok =
+		fun_ini_writer_validate_key(NULL).code == ERROR_CODE_NULL_POINTER &&
+		fun_error_is_ok(fun_ini_writer_validate_key("k")) &&
+		fun_error_is_ok(fun_ini_writer_validate_key("a b.c")) &&
+		fun_ini_writer_validate_key("").code == ERROR_CODE_CONFIG_PARSE_ERROR &&
+		fun_ini_writer_validate_key(" k").code ==
+			ERROR_CODE_CONFIG_PARSE_ERROR &&
+		fun_ini_writer_validate_key("k ").code ==
+			ERROR_CODE_CONFIG_PARSE_ERROR &&
+		fun_ini_writer_validate_key("a=b").code ==
+			ERROR_CODE_CONFIG_PARSE_ERROR &&
+		fun_ini_writer_validate_key(";k").code ==
+			ERROR_CODE_CONFIG_PARSE_ERROR &&
+		fun_ini_writer_validate_key("#k").code ==
+			ERROR_CODE_CONFIG_PARSE_ERROR &&
+		fun_ini_writer_validate_key("k\rm\r").code ==
+			ERROR_CODE_CONFIG_PARSE_ERROR &&
+		fun_ini_writer_validate_request("k", NULL).code ==
+			ERROR_CODE_NULL_POINTER &&
+		fun_ini_writer_validate_request(" bad", "v").code ==
+			ERROR_CODE_CONFIG_PARSE_ERROR &&
+		fun_ini_writer_validate_request("k", " v").code ==
+			ERROR_CODE_CONFIG_PARSE_ERROR;
+	print_result("test_ini_writer_validate_key_unit", ok);
+}
+
+static void test_config_remove_ini_null_and_invalid_key(void)
+{
+	const char *fixture = "k = v1\n";
+	const char *bad_keys[] = { "",	 " k", "k ",  "  ",	 "a=b",
+							   ";k", "#k", "\tk", "k\r", "k\n" };
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		boolResult null_cfg = fun_config_remove_ini(NULL, "k");
+		boolResult null_key = fun_config_remove_ini(&cfg, NULL);
+		ok = null_cfg.error.code == ERROR_CODE_NULL_POINTER &&
+			 null_key.error.code == ERROR_CODE_NULL_POINTER &&
+			 !null_cfg.value && !null_key.value &&
+			 int_file_equals_text(cfg.ini_path_buf, fixture) &&
+			 no_temp_leftover_for(cfg.ini_path_buf);
+		for (size_t i = 0; ok && i < sizeof(bad_keys) / sizeof(bad_keys[0]);
+			 i++) {
+			boolResult result = fun_config_remove_ini(&cfg, bad_keys[i]);
+			if (result.error.code != ERROR_CODE_CONFIG_PARSE_ERROR ||
+				result.value ||
+				!int_file_equals_text(cfg.ini_path_buf, fixture) ||
+				!no_temp_leftover_for(cfg.ini_path_buf))
+				ok = 0;
+		}
+	}
+
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_null_and_invalid_key", ok);
+}
+
+static void test_config_remove_ini_existing_key(void)
+{
+	const char *fixture = "name = demo\nmode = fast\n";
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		boolResult result = fun_config_remove_ini(&cfg, "mode");
+		size_t after_len = write_fixture_read();
+		ok = fun_error_is_ok(result.error) && result.value &&
+			 buffer_equals(g_write_after, after_len, "name = demo\n") &&
+			 no_temp_leftover_for(cfg.ini_path_buf);
+	}
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_existing_key", ok);
+}
+
+static void test_config_remove_ini_all_duplicate_lines(void)
+{
+	const char *fixture = "dup = one\nkeep = x\n  dup\t=\t2 \n";
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		boolResult result = fun_config_remove_ini(&cfg, "dup");
+		size_t after_len = write_fixture_read();
+		ok = fun_error_is_ok(result.error) && result.value &&
+			 buffer_equals(g_write_after, after_len, "keep = x\n") &&
+			 no_temp_leftover_for(cfg.ini_path_buf);
+	}
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_all_duplicate_lines", ok);
+}
+
+static void test_config_remove_ini_duplicate_reload_not_found(void)
+{
+	const char *fixture = "key = first\nkey = second\n";
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		boolResult result = fun_config_remove_ini(&cfg, "key");
+		size_t after_len = write_fixture_read();
+		StringResult fresh = fun_config_get_string(&cfg, "key");
+		ok = fun_error_is_ok(result.error) && result.value &&
+			 buffer_equals(g_write_after, after_len, "") &&
+			 fresh.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+	}
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	if (ok) {
+		Config reload = { 0 };
+		ErrorResult reload_err =
+			test_config_init(&reload, CFG_WRITE_FIXTURE_APP, 0, NULL);
+		if (fun_error_is_ok(reload_err)) {
+			StringResult missing = fun_config_get_string(&reload, "key");
+			ok = missing.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+			fun_config_destroy(&reload);
+		} else {
+			ok = 0;
+		}
+	}
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_duplicate_reload_not_found", ok);
+}
+
+static void test_config_remove_ini_only_line_empty_file(void)
+{
+	const char *fixture = "only = value\n";
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		boolResult result = fun_config_remove_ini(&cfg, "only");
+		size_t after_len = write_fixture_read();
+		ok = fun_error_is_ok(result.error) && result.value && after_len == 0 &&
+			 path_file_exists(cfg.ini_path_buf) &&
+			 no_temp_leftover_for(cfg.ini_path_buf);
+	}
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_only_line_empty_file", ok);
+}
+
+static void test_config_remove_ini_empty_value_lines(void)
+{
+	const char *fixture = "k =\nkeep = 1\nk=";
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		boolResult result = fun_config_remove_ini(&cfg, "k");
+		size_t after_len = write_fixture_read();
+		ok = fun_error_is_ok(result.error) && result.value &&
+			 buffer_equals(g_write_after, after_len, "keep = 1\n") &&
+			 no_temp_leftover_for(cfg.ini_path_buf);
+	}
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_empty_value_lines", ok);
+}
+
+static void test_config_remove_ini_mixed_bytes_preserved(void)
+{
+	const char *fixture = "; c\r\n\nother   =   keep me  \r\n"
+						  "drop = 1\r\nafter = 2\n";
+	const char *expected = "; c\r\n\nother   =   keep me  \r\n"
+						   "after = 2\n";
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		boolResult result = fun_config_remove_ini(&cfg, "drop");
+		size_t after_len = write_fixture_read();
+		ok = fun_error_is_ok(result.error) && result.value &&
+			 buffer_equals(g_write_after, after_len, expected) &&
+			 no_temp_leftover_for(cfg.ini_path_buf);
+	}
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_mixed_bytes_preserved", ok);
+}
+
+static void test_config_remove_ini_crlf_no_stray(void)
+{
+	const char *fixture = "keep = a\r\ndrop = b\r\nafter = c\r\n";
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		boolResult result = fun_config_remove_ini(&cfg, "drop");
+		size_t after_len = write_fixture_read();
+		ok = fun_error_is_ok(result.error) && result.value &&
+			 buffer_equals(g_write_after, after_len,
+						   "keep = a\r\nafter = c\r\n");
+	}
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_crlf_no_stray", ok);
+}
+
+static void test_config_remove_ini_unterminated_final_line(void)
+{
+	const char *fixture = "keep = yes\nfinal = x";
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		boolResult result = fun_config_remove_ini(&cfg, "final");
+		size_t after_len = write_fixture_read();
+		ok = fun_error_is_ok(result.error) && result.value &&
+			 buffer_equals(g_write_after, after_len, "keep = yes\n") &&
+			 no_temp_leftover_for(cfg.ini_path_buf);
+	}
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_unterminated_final_line", ok);
+}
+
+static void test_config_remove_ini_nul_tail_preserved(void)
+{
+	const char input[] = "keep = yes\ndrop = gone\n\0after = dead\n";
+	const char expected[] = "keep = yes\n\0after = dead\n";
+	size_t input_len = sizeof(input) - 1;
+	char path[INI_FIXTURE_MAX_PATH];
+	int ok = ini_fixture_path_for(CFG_WRITE_FIXTURE_APP, path, sizeof(path)) &&
+			 write_file_bytes(path, input, input_len);
+	Config cfg;
+	ok = ok && int_forge_config(&cfg, path);
+	if (ok) {
+		boolResult result = fun_config_remove_ini(&cfg, "drop");
+		char *after = NULL;
+		size_t after_len = 0;
+		ok = fun_error_is_ok(result.error) && result.value &&
+			 read_file_dynamic(path, &after, &after_len) &&
+			 after_len == sizeof(expected) - 1 &&
+			 memcmp(after, expected, after_len) == 0 &&
+			 no_temp_leftover_for(path);
+		free(after);
+	}
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_nul_tail_preserved", ok);
+}
+
+static void test_config_remove_ini_only_matching_key_set(void)
+{
+	const char *fixture = "fundamental_extra = keep\n"
+						  "  ; fundamental = old\n"
+						  "fundamental\n"
+						  "fundamental = v1\n";
+	const char *expected = "fundamental_extra = keep\n"
+						   "  ; fundamental = old\n"
+						   "fundamental\n";
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		boolResult result = fun_config_remove_ini(&cfg, "fundamental");
+		size_t after_len = write_fixture_read();
+		ok = fun_error_is_ok(result.error) && result.value &&
+			 buffer_equals(g_write_after, after_len, expected) &&
+			 no_temp_leftover_for(cfg.ini_path_buf);
+	}
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_only_matching_key_set", ok);
+}
+
+static void test_config_remove_ini_overlong_key_line(void)
+{
+	char overlong_key[301];
+	for (size_t i = 0; i < 300; i++)
+		overlong_key[i] = 'K';
+	overlong_key[300] = '\0';
+	char fixture[512];
+	snprintf(fixture, sizeof(fixture), "%s = value\nname = demo\n",
+			 overlong_key);
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		boolResult result = fun_config_remove_ini(&cfg, overlong_key);
+		size_t after_len = write_fixture_read();
+		ok = fun_error_is_ok(result.error) && result.value &&
+			 buffer_equals(g_write_after, after_len, "name = demo\n") &&
+			 no_temp_leftover_for(cfg.ini_path_buf);
+	}
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_overlong_key_line", ok);
+}
+
+static void test_config_remove_ini_noop_no_temp(void)
+{
+	const char *fixture = "other = value";
+	Config cfg = { 0 };
+	ErrorResult cfg_error = { 0 };
+	int ok = 0;
+	size_t before_len = write_fixture_prepare(fixture, &cfg, &cfg_error);
+
+	if (before_len != (size_t)-1) {
+		NoopCreateSpy spy = { .base = fun_ini_platform_default_ops() };
+		FunIniWriterOps ops = *spy.base;
+		ops.context = &spy;
+		ops.create_temp = noop_create_temp_spy;
+		boolResult result =
+			fun_config_remove_ini_with_ops(&cfg, "missing", &ops);
+		size_t after_len = write_fixture_read();
+		ok = fun_error_is_ok(result.error) && !result.value &&
+			 buffer_equals(g_write_after, after_len, fixture) &&
+			 spy.create_calls == 0 && no_temp_leftover_for(cfg.ini_path_buf);
+	}
+	if (fun_error_is_ok(cfg_error))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(CFG_WRITE_FIXTURE_APP);
+	print_result("test_config_remove_ini_noop_no_temp", ok);
+}
+
+static void test_config_remove_ini_absent_paths(void)
+{
+	char dir[CONFIG_PATH_MAX];
+	char target[CONFIG_PATH_MAX + 64];
+	int dir_ok =
+		fun_test_ini_write_make_scratch_dir("remabs", dir, sizeof(dir));
+
+	/* Uncaptured path. */
+	Config uncaptured = { 0 };
+	boolResult un = fun_config_remove_ini(&uncaptured, "k");
+	int uncaptured_ok = un.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+						!un.value;
+	fun_test_platform_report("test_config_remove_ini_uncaptured_path",
+							 uncaptured_ok, &passed, &failed);
+
+	/* Missing path is never created. */
+	int missing_ok = 0;
+	if (dir_ok && int_join_path(target, sizeof(target), dir, "missing.ini")) {
+		Config cfg;
+		if (int_forge_config(&cfg, target)) {
+			boolResult res = fun_config_remove_ini(&cfg, "k");
+			missing_ok = res.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+						 !res.value && !path_file_exists(target);
+		}
+	}
+	fun_test_platform_report("test_config_remove_ini_missing_not_created",
+							 dir_ok && missing_ok, &passed, &failed);
+
+	/* Directory target. */
+	int dir_target_ok = 0;
+	if (dir_ok) {
+		char dpath[CONFIG_PATH_MAX + 64];
+		if (int_join_path(dpath, sizeof(dpath), dir, "dir.ini") &&
+			fun_test_ini_write_make_dir(dpath)) {
+			Config cfg;
+			if (int_forge_config(&cfg, dpath)) {
+				boolResult res = fun_config_remove_ini(&cfg, "k");
+				dir_target_ok = res.error.code ==
+									ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
+								!res.value && path_file_exists(dpath);
+			}
+		}
+	}
+	fun_test_platform_report("test_config_remove_ini_directory_refused",
+							 dir_ok && dir_target_ok, &passed, &failed);
+
+	/* Symlink target. */
+	if (!fun_test_ini_write_can_symlink()) {
+		print_skip("test_config_remove_ini_symlink_refused "
+				   "(symlink privilege unavailable)");
+	} else {
+		int sym_ok = 0;
+		if (dir_ok) {
+			char link_path[CONFIG_PATH_MAX + 64];
+			char victim[CONFIG_PATH_MAX + 64];
+			if (int_join_path(link_path, sizeof(link_path), dir, "link.ini") &&
+				int_join_path(victim, sizeof(victim), dir, "victim.ini") &&
+				int_write_text(victim, "k = v\n") &&
+				fun_test_ini_write_make_symlink(victim, link_path)) {
+				Config cfg;
+				if (int_forge_config(&cfg, link_path)) {
+					boolResult res = fun_config_remove_ini(&cfg, "k");
+					sym_ok = res.error.code ==
+								 ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+							 !res.value && path_file_exists(link_path) &&
+							 int_file_equals_text(victim, "k = v\n");
+				}
+			}
+		}
+		fun_test_platform_report("test_config_remove_ini_symlink_refused",
+								 dir_ok && sym_ok, &passed, &failed);
+	}
+
+	/* FIFO target. */
+	if (!fun_test_ini_write_can_fifo()) {
+		print_skip("test_config_remove_ini_fifo_refused "
+				   "(FIFO unsupported on Windows)");
+	} else {
+		int fifo_ok = 0;
+		if (dir_ok) {
+			char fpath[CONFIG_PATH_MAX + 64];
+			if (int_join_path(fpath, sizeof(fpath), dir, "fifo.ini") &&
+				fun_test_ini_write_make_fifo(fpath)) {
+				Config cfg;
+				if (int_forge_config(&cfg, fpath)) {
+					boolResult res = fun_config_remove_ini(&cfg, "k");
+					fifo_ok = res.error.code ==
+								  ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
+							  !res.value && path_file_exists(fpath);
+				}
+			}
+		}
+		fun_test_platform_report("test_config_remove_ini_fifo_refused",
+								 dir_ok && fifo_ok, &passed, &failed);
+	}
+
+	if (dir_ok)
+		(void)fun_test_ini_write_remove_tree(dir);
+}
+
+static void test_config_remove_ini_readonly_dir(void)
+{
+	if (fun_test_ini_write_is_privileged()) {
+		print_skip("test_config_remove_ini_readonly_dir "
+				   "(privileged runner bypasses permissions)");
+		return;
+	}
+	char dir[CONFIG_PATH_MAX];
+	char target[CONFIG_PATH_MAX + 64];
+	int dir_ok = fun_test_ini_write_make_scratch_dir("remro", dir, sizeof(dir));
+	int ok = dir_ok && int_join_path(target, sizeof(target), dir, "app.ini") &&
+			 int_write_text(target, "other = value\n");
+	Config cfg;
+	if (ok)
+		ok = fun_test_ini_write_set_dir_readonly(dir, 1) &&
+			 int_forge_config(&cfg, target);
+	if (ok) {
+		boolResult noop = fun_config_remove_ini(&cfg, "missing");
+		ok = fun_error_is_ok(noop.error) && !noop.value &&
+			 int_file_equals_text(target, "other = value\n") &&
+			 no_temp_leftover_for(target);
+	}
+	if (ok) {
+		boolResult changed = fun_config_remove_ini(&cfg, "other");
+		ok = changed.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
+			 !changed.value &&
+			 int_file_equals_text(target, "other = value\n") &&
+			 no_temp_leftover_for(target);
+	}
+	if (dir_ok)
+		(void)fun_test_ini_write_set_dir_readonly(dir, 0);
+	if (dir_ok)
+		(void)fun_test_ini_write_remove_tree(dir);
+	fun_test_platform_report("test_config_remove_ini_readonly_dir", ok, &passed,
+							 &failed);
+}
+
+static void test_config_remove_ini_ops_failures(void)
+{
+	char dir[CONFIG_PATH_MAX];
+	char target[CONFIG_PATH_MAX + 64];
+	int dir_ok = int_make_dir(dir, sizeof(dir), "remfail");
+	int ok = dir_ok && int_join_path(target, sizeof(target), dir, "app.ini");
+	const char *fixture = "k = v1\nkeep = x\n";
+
+	const char *names[6] = { "read",	"write",	"flush",
+							 "replace", "metadata", "close" };
+	for (size_t i = 0; ok && i < 6; i++) {
+		char path[CONFIG_PATH_MAX + 128];
+		snprintf(path, sizeof(path), "%s/%s.ini", dir, names[i]);
+		(void)int_write_text(path, fixture);
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		TestOpsHook hook = { .base = fun_ini_platform_default_ops(),
+							 .fail_on_second_zero = (i == 0) ? 1 : 0 };
+		if (i == 0) {
+			ops.context = &hook;
+			ops.read_source = hook_fail_read_source;
+		} else if (i == 1) {
+			ops.write_temp = hook_fail_write_temp;
+		} else if (i == 2) {
+			ops.flush_temp = hook_fail_flush_temp;
+		} else if (i == 3) {
+			ops.replace_target = hook_fail_replace;
+		} else if (i == 4) {
+			ops.apply_metadata = hook_fail_metadata;
+		} else {
+			ops.context = &hook;
+			ops.close_temp = hook_fail_close_temp;
+		}
+		Config cfg;
+		int cok = int_forge_config(&cfg, path);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		int case_ok = cok &&
+					  res.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
+					  !res.value && int_file_equals_text(path, fixture) &&
+					  no_temp_leftover_for(path);
+		char name[128];
+		snprintf(name, sizeof(name), "test_ini_remove_ops_%s_cleanup",
+				 names[i]);
+		fun_test_platform_report(name, case_ok, &passed, &failed);
+	}
+
+	const char *names2[3] = { "source_info", "create_temp", "validate" };
+	for (size_t i = 0; ok && i < 3; i++) {
+		char path[CONFIG_PATH_MAX + 128];
+		snprintf(path, sizeof(path), "%s/%s.ini", dir, names2[i]);
+		(void)int_write_text(path, fixture);
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		if (i == 0)
+			ops.source_info = hook_fail_source_info;
+		else if (i == 1)
+			ops.create_temp = hook_fail_create_temp;
+		else
+			ops.validate_target = hook_fail_validate;
+		Config cfg;
+		int cok = int_forge_config(&cfg, path);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		int case_ok = cok &&
+					  res.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
+					  !res.value && int_file_equals_text(path, fixture) &&
+					  no_temp_leftover_for(path);
+		char name[128];
+		snprintf(name, sizeof(name), "test_ini_remove_ops_%s_cleanup",
+				 names2[i]);
+		fun_test_platform_report(name, case_ok, &passed, &failed);
+	}
+
+	/* Scan read failure creates no temp file. */
+	if (ok) {
+		TestOpsHook hook = { .base = fun_ini_platform_default_ops(),
+							 .fail_at = 1 };
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		ops.context = &hook;
+		ops.read_source = hook_fail_read_source;
+		ops.create_temp = hook_create_temp_spy;
+		(void)int_write_text(target, fixture);
+		Config cfg;
+		int cok = int_forge_config(&cfg, target);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		int case_ok = cok &&
+					  res.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
+					  hook.calls == 1 && hook.create_calls == 0 &&
+					  int_file_equals_text(target, fixture) &&
+					  no_temp_leftover_for(target);
+		fun_test_platform_report("test_ini_remove_scan_failure_no_temp",
+								 case_ok, &passed, &failed);
+	}
+
+	/* NULL arguments and incomplete ops tables. */
+	if (ok) {
+		(void)int_write_text(target, fixture);
+		Config cfg;
+		ok = int_forge_config(&cfg, target);
+		FunIniWriterOps base = *fun_ini_platform_default_ops();
+		boolResult null_cfg = fun_config_remove_ini_with_ops(NULL, "k", &base);
+		boolResult null_key = fun_config_remove_ini_with_ops(&cfg, NULL, &base);
+		boolResult null_ops = fun_config_remove_ini_with_ops(&cfg, "k", NULL);
+		int args_ok = ok && null_cfg.error.code == ERROR_CODE_NULL_POINTER &&
+					  null_key.error.code == ERROR_CODE_NULL_POINTER &&
+					  null_ops.error.code == ERROR_CODE_NULL_POINTER &&
+					  !null_cfg.value && !null_key.value && !null_ops.value &&
+					  int_file_equals_text(target, fixture) &&
+					  no_temp_leftover_for(target);
+		fun_test_platform_report("test_ini_remove_ops_null_args", args_ok,
+								 &passed, &failed);
+		int fields_ok = ok;
+		FunIniWriterOps bad = base;
+#define CHECK_REMOVE_NULL_OP(field)                                           \
+	do {                                                                      \
+		bad = base;                                                           \
+		bad.field = NULL;                                                     \
+		boolResult result = fun_config_remove_ini_with_ops(&cfg, "k", &bad);  \
+		fields_ok = fields_ok &&                                              \
+					result.error.code == ERROR_CODE_NULL_POINTER &&           \
+					!result.value && int_file_equals_text(target, fixture) && \
+					no_temp_leftover_for(target);                             \
+	} while (0)
+		if (fields_ok) {
+			CHECK_REMOVE_NULL_OP(source_info);
+			CHECK_REMOVE_NULL_OP(read_source);
+			CHECK_REMOVE_NULL_OP(create_temp);
+			CHECK_REMOVE_NULL_OP(write_temp);
+			CHECK_REMOVE_NULL_OP(flush_temp);
+			CHECK_REMOVE_NULL_OP(apply_metadata);
+			CHECK_REMOVE_NULL_OP(close_temp);
+			CHECK_REMOVE_NULL_OP(validate_target);
+			CHECK_REMOVE_NULL_OP(replace_target);
+			CHECK_REMOVE_NULL_OP(sync_directory);
+			CHECK_REMOVE_NULL_OP(remove_temp);
+			CHECK_REMOVE_NULL_OP(allocate);
+			CHECK_REMOVE_NULL_OP(deallocate);
+		}
+#undef CHECK_REMOVE_NULL_OP
+		fun_test_platform_report("test_ini_remove_ops_incomplete_table",
+								 fields_ok, &passed, &failed);
+		int dealloc_calls = 0;
+		FunIniWriterOps alloc_ops = base;
+		alloc_ops.context = &dealloc_calls;
+		alloc_ops.allocate = alloc_success_null;
+		alloc_ops.deallocate = count_deallocate;
+		boolResult alloc_res =
+			fun_config_remove_ini_with_ops(&cfg, "k", &alloc_ops);
+		int alloc_ok =
+			ok && alloc_res.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			!alloc_res.value && dealloc_calls == 0 &&
+			int_file_equals_text(target, fixture) &&
+			no_temp_leftover_for(target);
+		fun_test_platform_report("test_ini_remove_ops_alloc_null", alloc_ok,
+								 &passed, &failed);
+	}
+
+	if (dir_ok)
+		(void)fun_test_ini_write_remove_tree(dir);
+}
+
+static void test_config_remove_ini_target_races(void)
+{
+	char dir[CONFIG_PATH_MAX];
+	char target[CONFIG_PATH_MAX + 64];
+	char victim[CONFIG_PATH_MAX + 64];
+	int dir_ok =
+		fun_test_ini_write_make_scratch_dir("remrace", dir, sizeof(dir));
+	int ok = dir_ok && int_join_path(target, sizeof(target), dir, "app.ini") &&
+			 int_join_path(victim, sizeof(victim), dir, "victim.ini");
+	const char *fixture = "k = v1\nkeep = x\n";
+
+	/* Removed between scan and transform passes. */
+	if (ok) {
+		(void)int_write_text(target, fixture);
+		Config cfg;
+		TestOpsHook read_hook = { .base = fun_ini_platform_default_ops(),
+								  .remove_on_second_zero = target };
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		ops.context = &read_hook;
+		ops.read_source = hook_fail_read_source;
+		ok = int_forge_config(&cfg, target);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		ok = ok && res.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+			 !res.value && !path_file_exists(target) &&
+			 no_temp_leftover_for(target);
+	}
+	fun_test_platform_report("test_config_remove_target_removed_between_passes",
+							 ok, &passed, &failed);
+
+	/* Removed before replacement via on_before_replace. */
+	if (ok) {
+		(void)int_write_text(target, fixture);
+		RaceCtx remove_race = { 1, target, NULL, 0 };
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		ops.context = &remove_race;
+		ops.on_before_replace = race_on_before_replace;
+		Config cfg;
+		ok = int_forge_config(&cfg, target);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		ok = ok && res.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+			 !res.value && remove_race.calls == 1 &&
+			 !path_file_exists(target) && no_temp_leftover_for(target);
+	}
+	fun_test_platform_report("test_config_remove_target_removed_before_replace",
+							 ok, &passed, &failed);
+
+	/* Swapped to symlink before replacement. */
+	if (ok && !fun_test_ini_write_can_symlink()) {
+		print_skip("test_config_remove_target_swapped_symlink "
+				   "(symlink privilege unavailable)");
+	} else if (ok) {
+		(void)int_write_text(target, fixture);
+		(void)int_write_text(victim, "keep = me\n");
+		RaceCtx sym_race = { 2, target, victim, 0 };
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		ops.context = &sym_race;
+		ops.on_before_replace = race_on_before_replace;
+		Config cfg;
+		ok = int_forge_config(&cfg, target);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		ok = ok && res.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+			 !res.value && sym_race.calls == 1 && path_file_exists(target) &&
+			 int_file_equals_text(victim, "keep = me\n") &&
+			 no_temp_leftover_for(target);
+		fun_test_platform_report("test_config_remove_target_swapped_symlink",
+								 ok, &passed, &failed);
+		(void)remove(target);
+		(void)remove(victim);
+	}
+
+	/* Swapped to directory before replacement. */
+	if (ok) {
+		(void)remove(target);
+		(void)int_write_text(target, fixture);
+		RaceCtx dir_race = { 3, target, NULL, 0 };
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		ops.context = &dir_race;
+		ops.on_before_replace = race_on_before_replace;
+		Config cfg;
+		ok = int_forge_config(&cfg, target);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		ok = ok && res.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
+			 !res.value && dir_race.calls == 1 && path_file_exists(target) &&
+			 no_temp_leftover_for(target);
+		fun_test_platform_report("test_config_remove_target_swapped_directory",
+								 ok, &passed, &failed);
+		(void)fun_test_ini_write_remove_tree(target);
+	}
+
+	/* Swapped to FIFO before replacement (Linux). */
+	if (ok && !fun_test_ini_write_can_fifo()) {
+		print_skip("test_config_remove_target_swapped_fifo "
+				   "(FIFO unsupported on Windows)");
+	} else if (ok) {
+		(void)remove(target);
+		(void)int_write_text(target, fixture);
+		RaceCtx fifo_race = { 4, target, NULL, 0 };
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		ops.context = &fifo_race;
+		ops.on_before_replace = race_on_before_replace;
+		Config cfg;
+		ok = int_forge_config(&cfg, target);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		ok = ok && res.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
+			 !res.value && fifo_race.calls == 1 && path_file_exists(target) &&
+			 no_temp_leftover_for(target);
+		fun_test_platform_report("test_config_remove_target_swapped_fifo", ok,
+								 &passed, &failed);
+		(void)fun_test_ini_write_remove_tree(target);
+	}
+
+	if (dir_ok)
+		(void)fun_test_ini_write_remove_tree(dir);
+}
+
+typedef struct {
+	const FunIniWriterOps *base;
+	int eof_reads;
+	int close_calls;
+} SourceCloseFailHook;
+
+static ErrorResult source_close_fail_read(FileHandle *source, uint64_t offset,
+										  void *dest, size_t cap, size_t *got,
+										  void *context)
+{
+	SourceCloseFailHook *hook = (SourceCloseFailHook *)context;
+	ErrorResult err =
+		hook->base->read_source(source, offset, dest, cap, got, NULL);
+	if (fun_error_is_error(err))
+		return err;
+	if (*got == 0) {
+		hook->eof_reads++;
+		if (hook->eof_reads == 2) {
+			hook->close_calls++;
+			(void)fun_async_await_result(fun_file_close(source), -1);
+		}
+	}
+	return err;
+}
+
+typedef struct {
+	WriterSyncHook sync;
+	int before_replace_calls;
+} RemoveSyncHook;
+
+static FunIniDirSyncStatus remove_sync_hook(const char *target_path,
+											void *context)
+{
+	(void)target_path;
+	RemoveSyncHook *hook = (RemoveSyncHook *)context;
+	hook->sync.calls++;
+	return hook->sync.status;
+}
+
+static void remove_before_replace_count(const FunIniTemp *temp,
+										const char *target_path, void *context)
+{
+	(void)temp;
+	(void)target_path;
+	RemoveSyncHook *hook = (RemoveSyncHook *)context;
+	hook->before_replace_calls++;
+}
+
+static void test_config_remove_ini_sync_and_source_close(void)
+{
+	char dir[CONFIG_PATH_MAX];
+	char target[CONFIG_PATH_MAX + 64];
+	int dir_ok = int_make_dir(dir, sizeof(dir), "remsync");
+	int ok = dir_ok && int_join_path(target, sizeof(target), dir, "app.ini");
+	const char *fixture = "keep = x\nk = v1\n";
+
+	/* Non-unsupported directory sync failure after replacement. */
+	if (ok) {
+		(void)int_write_text(target, fixture);
+		RemoveSyncHook hook = { { 0, FUN_INI_DIR_SYNC_FAILED }, 0 };
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		ops.context = &hook;
+		ops.sync_directory = remove_sync_hook;
+		ops.on_before_replace = remove_before_replace_count;
+		Config cfg;
+		ok = int_forge_config(&cfg, target);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		ok = ok && res.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
+			 !res.value && hook.sync.calls == 1 &&
+			 hook.before_replace_calls == 1 &&
+			 int_file_equals_text(target, "keep = x\n") &&
+			 no_temp_leftover_for(target);
+		if (ok) {
+			boolResult retry = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+			ok = fun_error_is_ok(retry.error) && !retry.value &&
+				 hook.sync.calls == 1 && hook.before_replace_calls == 1 &&
+				 int_file_equals_text(target, "keep = x\n") &&
+				 no_temp_leftover_for(target);
+		}
+	}
+	fun_test_platform_report("test_config_remove_sync_failed_after_rename", ok,
+							 &passed, &failed);
+
+	/* Unsupported directory sync error is tolerated. */
+	if (ok) {
+		(void)int_write_text(target, fixture);
+		RemoveSyncHook hook = { { 0, FUN_INI_DIR_SYNC_UNSUPPORTED }, 0 };
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		ops.context = &hook;
+		ops.sync_directory = remove_sync_hook;
+		Config cfg;
+		ok = int_forge_config(&cfg, target);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		ok = ok && fun_error_is_ok(res.error) && res.value &&
+			 hook.sync.calls == 1 &&
+			 int_file_equals_text(target, "keep = x\n") &&
+			 no_temp_leftover_for(target);
+	}
+	fun_test_platform_report("test_config_remove_sync_unsupported_tolerated",
+							 ok, &passed, &failed);
+
+	/* Source close failure after replacement. */
+	if (ok) {
+		(void)int_write_text(target, fixture);
+		SourceCloseFailHook hook = { .base = fun_ini_platform_default_ops() };
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		ops.context = &hook;
+		ops.read_source = source_close_fail_read;
+		Config cfg;
+		ok = int_forge_config(&cfg, target);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		ok = ok && res.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
+			 !res.value && hook.eof_reads == 2 && hook.close_calls == 1 &&
+			 int_file_equals_text(target, "keep = x\n") &&
+			 no_temp_leftover_for(target);
+	}
+	fun_test_platform_report(
+		"test_config_remove_source_close_failure_after_replace", ok, &passed,
+		&failed);
+
+	if (dir_ok)
+		(void)fun_test_ini_write_remove_tree(dir);
+}
+
+typedef struct {
+	int calls;
+	char temp_path[CONFIG_PATH_MAX + 128];
+	char target_path[CONFIG_PATH_MAX + 64];
+} RemoveInspectHook;
+
+static void remove_inspect_on_before(const FunIniTemp *temp,
+									 const char *target_path, void *context)
+{
+	RemoveInspectHook *hook = (RemoveInspectHook *)context;
+	hook->calls++;
+	scan_copy_str(hook->temp_path, sizeof(hook->temp_path), temp->path);
+	scan_copy_str(hook->target_path, sizeof(hook->target_path), target_path);
+}
+
+static void test_config_remove_ini_temp_naming_and_collision(void)
+{
+	char dir[CONFIG_PATH_MAX];
+	char target[CONFIG_PATH_MAX + 64];
+	int dir_ok = int_make_dir(dir, sizeof(dir), "remtemp");
+	int ok = dir_ok && int_join_path(target, sizeof(target), dir, "app.ini");
+	const char *fixture = "k = v1\nkeep = x\n";
+	char cand0[CONFIG_PATH_MAX + 1024];
+	char cand1[CONFIG_PATH_MAX + 1024];
+	ok = ok &&
+		 fun_test_ini_write_candidate_path(target, 0, cand0, sizeof(cand0)) &&
+		 fun_test_ini_write_candidate_path(target, 1, cand1, sizeof(cand1));
+
+	/* Name matches .funi-<pid>-<attempt>.tmp for attempt 0. */
+	if (ok) {
+		(void)int_write_text(target, fixture);
+		RemoveInspectHook hook = { 0 };
+		FunIniWriterOps ops = *fun_ini_platform_default_ops();
+		ops.context = &hook;
+		ops.on_before_replace = remove_inspect_on_before;
+		Config cfg;
+		ok = int_forge_config(&cfg, target);
+		boolResult res = fun_config_remove_ini_with_ops(&cfg, "k", &ops);
+		ok = ok && fun_error_is_ok(res.error) && res.value && hook.calls == 1 &&
+			 fun_string_compare(hook.target_path, target) == 0 &&
+			 fun_string_compare(hook.temp_path, cand0) == 0 &&
+			 fun_test_ini_write_candidate_len(target, 0) ==
+				 fun_string_length(cand0) &&
+			 int_file_equals_text(target, "keep = x\n") &&
+			 no_temp_leftover_for(target);
+	}
+	fun_test_platform_report("test_config_remove_temp_naming", ok, &passed,
+							 &failed);
+
+	/* Pre-existing candidate file collision advances without modifying it. */
+	if (ok) {
+		(void)int_write_text(target, fixture);
+		(void)int_write_text(cand0, "SENTINEL");
+		Config cfg;
+		ok = int_forge_config(&cfg, target);
+		boolResult res = fun_config_remove_ini(&cfg, "k");
+		ok = ok && fun_error_is_ok(res.error) && res.value &&
+			 int_file_equals_text(target, "keep = x\n") &&
+			 int_file_equals_text(cand0, "SENTINEL") &&
+			 !path_file_exists(cand1) && no_temp_leftover_from(target, 1);
+		(void)remove(cand0);
+	}
+	fun_test_platform_report("test_config_remove_temp_candidate_file_collision",
+							 ok, &passed, &failed);
+
+	/* Pre-existing candidate symlink is never followed. */
+	if (ok && !fun_test_ini_write_can_symlink()) {
+		print_skip("test_config_remove_temp_candidate_symlink "
+				   "(symlink privilege unavailable)");
+	} else if (ok) {
+		char victim[CONFIG_PATH_MAX + 64];
+		(void)int_join_path(victim, sizeof(victim), dir, "victim.ini");
+		(void)int_write_text(target, fixture);
+		(void)int_write_text(victim, "VICTIM");
+		int sym_ok = fun_test_ini_write_make_symlink(victim, cand0);
+		Config cfg;
+		ok = sym_ok && int_forge_config(&cfg, target);
+		if (ok) {
+			boolResult res = fun_config_remove_ini(&cfg, "k");
+			ok = fun_error_is_ok(res.error) && res.value &&
+				 int_file_equals_text(target, "keep = x\n") &&
+				 int_file_equals_text(victim, "VICTIM") &&
+				 path_file_exists(cand0) && !path_file_exists(cand1) &&
+				 no_temp_leftover_from(target, 1);
+		}
+		(void)remove(cand0);
+		(void)remove(victim);
+		fun_test_platform_report("test_config_remove_temp_candidate_symlink",
+								 ok, &passed, &failed);
+	}
+
+	/* 64 colliding candidates fail cleanly with the target untouched. */
+	if (ok) {
+		(void)int_write_text(target, fixture);
+		char paths[64][CONFIG_PATH_MAX + 1024];
+		int all = 1;
+		for (unsigned attempt = 0; attempt < 64; attempt++) {
+			if (!fun_test_ini_write_candidate_path(
+					target, attempt, paths[attempt], sizeof(paths[attempt])) ||
+				!int_write_text(paths[attempt], "SENTINEL")) {
+				all = 0;
+				break;
+			}
+		}
+		if (all) {
+			Config cfg;
+			ok = int_forge_config(&cfg, target);
+			boolResult res = fun_config_remove_ini(&cfg, "k");
+			ok = ok && res.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
+				 !res.value && int_file_equals_text(target, fixture);
+			for (unsigned attempt = 0; ok && attempt < 64; attempt++) {
+				if (!int_file_equals_text(paths[attempt], "SENTINEL"))
+					ok = 0;
+			}
+		} else {
+			ok = 0;
+		}
+		for (unsigned attempt = 0; attempt < 64; attempt++) {
+			char p[CONFIG_PATH_MAX + 1024];
+			if (fun_test_ini_write_candidate_path(target, attempt, p,
+												  sizeof(p)))
+				(void)remove(p);
+		}
+	}
+	fun_test_platform_report("test_config_remove_temp_collision_exhaustion", ok,
+							 &passed, &failed);
+
+	if (dir_ok)
+		(void)fun_test_ini_write_remove_tree(dir);
+}
+
+static void test_config_remove_ini_metadata_preserved(void)
+{
+	char dir[CONFIG_PATH_MAX];
+	char target[CONFIG_PATH_MAX + 64];
+	int dir_ok =
+		fun_test_ini_write_make_scratch_dir("remmeta", dir, sizeof(dir));
+	int ok = dir_ok && int_join_path(target, sizeof(target), dir, "app.ini");
+	if (ok)
+		(void)int_write_text(target, "k = v1\nkeep = x\n");
+	int used_acl = 0;
+	int used_mode = 0;
+	if (ok && fun_test_ini_write_make_hidden_dacl(target))
+		used_acl = 1;
+	else if (ok && fun_test_ini_write_set_mode(target, 0640))
+		used_mode = 1;
+
+	if (!ok || (!used_acl && !used_mode)) {
+		print_skip("test_config_remove_metadata_preserved "
+				   "(metadata fixture unavailable)");
+		if (dir_ok)
+			(void)fun_test_ini_write_remove_tree(dir);
+		return;
+	}
+
+	Config cfg;
+	ok = int_forge_config(&cfg, target);
+	if (ok) {
+		boolResult res = fun_config_remove_ini(&cfg, "k");
+		uint32_t mode = 0;
+		ok = fun_error_is_ok(res.error) && res.value &&
+			 int_file_equals_text(target, "keep = x\n") &&
+			 no_temp_leftover_for(target);
+		if (used_acl)
+			ok = ok && fun_test_ini_write_check_hidden_dacl(target);
+		if (used_mode)
+			ok = ok && fun_test_ini_write_get_mode(target, &mode) &&
+				 mode == 0640;
+	}
+	if (dir_ok)
+		(void)fun_test_ini_write_remove_tree(dir);
+	fun_test_platform_report("test_config_remove_metadata_preserved", ok,
+							 &passed, &failed);
+}
+
+/* ------------------------------------------------------------------
+ * Lazy stream invalidation on remove
+ * ------------------------------------------------------------------ */
+
+static void test_config_lazy_remove_ini_zero_stream_and_stale(void)
+{
+	const char *app = "cfglazyrmsingle";
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = lazy_prepare_app(app, "keep = yes\n", &cfg, &init_err);
+	if (ok) {
+		ok = cfg.ini_stream == NULL;
+		boolResult removed = fun_config_remove_ini(&cfg, "keep");
+		StringResult gone = fun_config_get_string(&cfg, "keep");
+		ok = ok && fun_error_is_ok(removed.error) && removed.value &&
+			 cfg.ini_stream != NULL &&
+			 gone.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_remove_ini_zero_stream", ok);
+
+	remove_ini_fixture_for(app);
+	Config stale_cfg = { 0 };
+	init_err = (ErrorResult){ 0 };
+	ok = lazy_prepare_app(app, "keep = yes\n", &stale_cfg, &init_err);
+	if (ok) {
+		StringResult cached = fun_config_get_string(&stale_cfg, "keep");
+		boolResult removed = fun_config_remove_ini(&stale_cfg, "keep");
+		StringResult after = fun_config_get_string(&stale_cfg, "keep");
+		ok = fun_error_is_ok(cached.error) &&
+			 fun_string_compare(cached.value, "yes") == 0 &&
+			 fun_error_is_ok(removed.error) && removed.value &&
+			 fun_error_is_ok(after.error) &&
+			 fun_string_compare(after.value, "yes") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&stale_cfg);
+	if (ok) {
+		Config reload = { 0 };
+		ErrorResult reload_err = test_config_init(&reload, app, 0, NULL);
+		ok = fun_error_is_ok(reload_err);
+		if (ok) {
+			StringResult missing = fun_config_get_string(&reload, "keep");
+			ok = missing.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+			fun_config_destroy(&reload);
+		}
+	}
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_remove_ini_stale_cache", ok);
+}
+
+static void test_config_lazy_remove_ini_incomplete_reopen(void)
+{
+	const char *app = "cfglazyrmreopen";
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = content && lazy_prepare_app(app, content, &cfg, &init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "first");
+		ConfigIniTestState before = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &before);
+		boolResult removed = fun_config_remove_ini(&cfg, "second");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &after);
+		StringResult old_first = fun_config_get_string(&cfg, "first");
+		StringResult gone = fun_config_get_string(&cfg, "second");
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 && !before.complete &&
+			 fun_error_is_ok(removed.error) && removed.value &&
+			 !after.complete && after.failure_code == ERROR_CODE_NO_ERROR &&
+			 fun_error_is_ok(old_first.error) &&
+			 fun_string_compare(old_first.value, "one") == 0 &&
+			 gone.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	free(content);
+	print_result("test_config_lazy_remove_ini_incomplete_reopen", ok);
+}
+
+static void test_config_lazy_remove_ini_sticky_clear(void)
+{
+	fun_config_test_reset_ini_seams();
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	int ok = content != NULL;
+
+	/* Incomplete cache with sticky error: no-match remove clears sticky. */
+	const char *inc_app = "cfglazyrmstickyinc";
+	Config inc = { 0 };
+	ErrorResult inc_err = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(inc_app, content, &inc, &inc_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&inc, "first");
+		fun_config_test_fail_entry_alloc(1,
+										 ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		StringResult failed = fun_config_get_string(&inc, "second");
+		ConfigIniTestState sticky = { 0 };
+		(void)fun_config_test_get_ini_state(&inc, &sticky);
+		boolResult removed = fun_config_remove_ini(&inc, "absent");
+		ConfigIniTestState cleared = { 0 };
+		(void)fun_config_test_get_ini_state(&inc, &cleared);
+		StringResult second = fun_config_get_string(&inc, "second");
+		StringResult cached_first = fun_config_get_string(&inc, "first");
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 failed.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 sticky.failure_code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 fun_error_is_ok(removed.error) && !removed.value &&
+			 cleared.failure_code == ERROR_CODE_NO_ERROR && !cleared.complete &&
+			 fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "two") == 0 &&
+			 fun_error_is_ok(cached_first.error) &&
+			 fun_string_compare(cached_first.value, "one") == 0;
+	}
+	if (fun_error_is_ok(inc_err))
+		fun_config_destroy(&inc);
+	remove_ini_fixture_for(inc_app);
+
+	/* Complete cache with sticky error: no-match remove drops sticky only. */
+	const char *comp_app = "cfglazyrmstickycomp";
+	Config comp = { 0 };
+	ErrorResult comp_err = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(comp_app, "first = one\nsecond = two\n", &comp,
+							  &comp_err);
+	if (ok) {
+		boolResult drained = fun_config_has(&comp, "first");
+		fun_config_test_fail_stamp_query(1, ERROR_RESULT_PERMISSION_DENIED);
+		StringResult failed = fun_config_get_string(&comp, "first");
+		ConfigIniTestState sticky = { 0 };
+		(void)fun_config_test_get_ini_state(&comp, &sticky);
+		boolResult removed = fun_config_remove_ini(&comp, "absent");
+		ConfigIniTestState cleared = { 0 };
+		(void)fun_config_test_get_ini_state(&comp, &cleared);
+		StringResult old_first = fun_config_get_string(&comp, "first");
+		StringResult old_second = fun_config_get_string(&comp, "second");
+		ok = fun_error_is_ok(drained.error) && drained.value &&
+			 failed.error.code == ERROR_CODE_PERMISSION_DENIED &&
+			 sticky.failure_code == ERROR_CODE_PERMISSION_DENIED &&
+			 fun_error_is_ok(removed.error) && !removed.value &&
+			 cleared.failure_code == ERROR_CODE_NO_ERROR && cleared.complete &&
+			 fun_error_is_ok(old_first.error) &&
+			 fun_string_compare(old_first.value, "one") == 0 &&
+			 fun_error_is_ok(old_second.error) &&
+			 fun_string_compare(old_second.value, "two") == 0;
+	}
+	if (fun_error_is_ok(comp_err))
+		fun_config_destroy(&comp);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(comp_app);
+	free(content);
+	print_result("test_config_lazy_remove_ini_sticky_clear", ok);
+}
+
+static void test_config_lazy_remove_ini_failed_untouched(void)
+{
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	const char *app = "cfglazyrmfailed";
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = content && lazy_prepare_app(app, content, &cfg, &init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "first");
+		ConfigIniTestState before = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &before);
+		boolResult failed = fun_config_remove_ini(&cfg, " bad");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &after);
+		StringResult cached = fun_config_get_string(&cfg, "first");
+		StringResult second = fun_config_get_string(&cfg, "second");
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 failed.error.code == ERROR_CODE_CONFIG_PARSE_ERROR &&
+			 !failed.value && before.has_stream == after.has_stream &&
+			 before.parsed_bytes == after.parsed_bytes &&
+			 before.complete == after.complete &&
+			 before.handle_open == after.handle_open &&
+			 before.input_end == after.input_end &&
+			 after.failure_code == ERROR_CODE_NO_ERROR &&
+			 fun_error_is_ok(cached.error) &&
+			 fun_string_compare(cached.value, "one") == 0 &&
+			 fun_error_is_ok(second.error) &&
+			 fun_string_compare(second.value, "two") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	free(content);
+	print_result("test_config_lazy_remove_ini_failed_untouched", ok);
+
+	/* Path failure after the lazy handle opened leaves state untouched. */
+	remove_ini_fixture_for(app);
+	Config path_cfg = { 0 };
+	init_err = (ErrorResult){ 0 };
+	ok = lazy_prepare_app(app, "k = v\n", &path_cfg, &init_err);
+	if (ok) {
+		StringResult loaded = fun_config_get_string(&path_cfg, "k");
+		ConfigIniTestState before = { 0 };
+		(void)fun_config_test_get_ini_state(&path_cfg, &before);
+		char path[LAZY_TEST_MAX_PATH];
+		ok = fun_error_is_ok(loaded.error) &&
+			 fun_string_compare(loaded.value, "v") == 0 &&
+			 ini_fixture_path_for(app, path, sizeof(path)) && remove(path) == 0;
+		boolResult failed = fun_config_remove_ini(&path_cfg, "k");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&path_cfg, &after);
+		StringResult cached = fun_config_get_string(&path_cfg, "k");
+		ok = ok && failed.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
+			 !failed.value && before.parsed_bytes == after.parsed_bytes &&
+			 before.complete == after.complete &&
+			 before.handle_open == after.handle_open &&
+			 after.failure_code == ERROR_CODE_NO_ERROR &&
+			 fun_error_is_ok(cached.error) &&
+			 fun_string_compare(cached.value, "v") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&path_cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_lazy_remove_ini_path_failure_untouched", ok);
+}
+
+static void test_config_lazy_remove_ini_close_failure_branches(void)
+{
+	fun_config_test_reset_ini_seams();
+	ErrorResult leave_err =
+		fun_error_result(ERROR_CODE_FILE_IO_FAILED, "seam remove close open");
+	ErrorResult reset_err =
+		fun_error_result(ERROR_CODE_FILE_IO_FAILED, "seam remove close reset");
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	int ok = content != NULL;
+
+	/* Mode 1: handle left open; close error sticky; later remove retries. */
+	const char *leave_app = "cfglazyrmcloseopen";
+	Config leave = { 0 };
+	ErrorResult leave_init = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(leave_app, content, &leave, &leave_init);
+	if (ok) {
+		StringResult first = fun_config_get_string(&leave, "first");
+		ConfigIniTestState before = { 0 };
+		(void)fun_config_test_get_ini_state(&leave, &before);
+		fun_config_test_set_close_failure(1, 1, leave_err);
+		boolResult removed = fun_config_remove_ini(&leave, "second");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&leave, &after);
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 removed.error.code == leave_err.code &&
+			 removed.error.message == leave_err.message && !removed.value &&
+			 after.handle_open && after.failure_code == leave_err.code &&
+			 after.parsed_bytes == before.parsed_bytes &&
+			 after.complete == before.complete;
+		boolResult retry = fun_config_remove_ini(&leave, "second");
+		ConfigIniTestState after_retry = { 0 };
+		(void)fun_config_test_get_ini_state(&leave, &after_retry);
+		StringResult gone = fun_config_get_string(&leave, "second");
+		StringResult old_first = fun_config_get_string(&leave, "first");
+		ok = ok && fun_error_is_ok(retry.error) && !retry.value &&
+			 !after_retry.handle_open &&
+			 after_retry.failure_code == ERROR_CODE_NO_ERROR &&
+			 gone.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND &&
+			 fun_error_is_ok(old_first.error) &&
+			 fun_string_compare(old_first.value, "one") == 0;
+	}
+	if (fun_error_is_ok(leave_init))
+		fun_config_destroy(&leave);
+	remove_ini_fixture_for(leave_app);
+
+	/* Mode 2: handle reset closed; incomplete cache resets, no close retry. */
+	const char *reset_app = "cfglazyrmclosereset";
+	Config reset_cfg = { 0 };
+	ErrorResult reset_init = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(reset_app, "first = one\nsecond = two\n",
+							  &reset_cfg, &reset_init);
+	if (ok) {
+		StringResult first = fun_config_get_string(&reset_cfg, "first");
+		fun_config_test_set_close_failure(2, 1, reset_err);
+		boolResult removed = fun_config_remove_ini(&reset_cfg, "first");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&reset_cfg, &after);
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 removed.error.code == reset_err.code &&
+			 removed.error.message == reset_err.message && !removed.value &&
+			 !after.handle_open && after.failure_code == ERROR_CODE_NO_ERROR &&
+			 !after.complete;
+		boolResult next = fun_config_remove_ini(&reset_cfg, "second");
+		ConfigIniTestState after_next = { 0 };
+		(void)fun_config_test_get_ini_state(&reset_cfg, &after_next);
+		StringResult old_first = fun_config_get_string(&reset_cfg, "first");
+		StringResult gone = fun_config_get_string(&reset_cfg, "second");
+		ok = ok && fun_error_is_ok(next.error) && next.value &&
+			 !after_next.handle_open &&
+			 after_next.failure_code == ERROR_CODE_NO_ERROR &&
+			 fun_error_is_ok(old_first.error) &&
+			 fun_string_compare(old_first.value, "one") == 0 &&
+			 gone.error.code == ERROR_CODE_CONFIG_KEY_NOT_FOUND;
+	}
+	if (fun_error_is_ok(reset_init))
+		fun_config_destroy(&reset_cfg);
+	remove_ini_fixture_for(reset_app);
+
+	/* Mode 2 with complete cache: normal invalidation keeps complete/stale. */
+	const char *comp_app = "cfglazyrmclosecomp";
+	Config comp_cfg = { 0 };
+	ErrorResult comp_init = { 0 };
+	if (ok)
+		ok = lazy_prepare_app(comp_app, "first = one\nsecond = two\n",
+							  &comp_cfg, &comp_init);
+	if (ok) {
+		boolResult drained = fun_config_has(&comp_cfg, "first");
+		fun_config_test_set_close_failure(2, 1, reset_err);
+		boolResult removed = fun_config_remove_ini(&comp_cfg, "second");
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&comp_cfg, &after);
+		StringResult old_first = fun_config_get_string(&comp_cfg, "first");
+		StringResult old_second = fun_config_get_string(&comp_cfg, "second");
+		ok = ok && fun_error_is_ok(drained.error) && drained.value &&
+			 removed.error.code == reset_err.code && !removed.value &&
+			 !after.handle_open && after.complete &&
+			 after.failure_code == ERROR_CODE_NO_ERROR &&
+			 fun_error_is_ok(old_first.error) &&
+			 fun_string_compare(old_first.value, "one") == 0 &&
+			 fun_error_is_ok(old_second.error) &&
+			 fun_string_compare(old_second.value, "two") == 0;
+	}
+	if (fun_error_is_ok(comp_init))
+		fun_config_destroy(&comp_cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(comp_app);
+	free(content);
+	print_result("test_config_lazy_remove_ini_close_failure_branches", ok);
+}
+
+/* ------------------------------------------------------------------
+ * Incremental lexer record API tests
+ * ------------------------------------------------------------------ */
+
+typedef struct {
+	FunConfigIniRecordKind kind;
+	size_t line;
+	size_t reason;
+	int has_key;
+	int has_value;
+	char key[320];
+	char value[320];
+} LexRec;
+
+typedef struct {
+	FunConfigIniRecordKind kind;
+	size_t line;
+	const char *key;
+	const char *value;
+	FunConfigIniIgnoredReason reason;
+} LexExpect;
+
+static IniLexStatus lexer_drain_records(IniLexer *lexer, LexRec *out,
+										size_t max_out, size_t *count)
+{
+	for (;;) {
+		FunConfigIniLine line;
+		IniLexStatus st = ini_lexer_next_record(lexer, &line);
+		if (st != INI_LEX_RECORD)
+			return st;
+		if (*count < max_out) {
+			LexRec *r = &out[*count];
+			memset(r, 0, sizeof(*r));
+			r->kind = line.kind;
+			r->line = line.line;
+			r->reason = (size_t)line.reason;
+			r->has_key = line.key != NULL;
+			r->has_value = line.value != NULL;
+			if (line.key)
+				scan_copy_str(r->key, sizeof(r->key), line.key);
+			if (line.value)
+				scan_copy_str(r->value, sizeof(r->value), line.value);
+		}
+		(*count)++;
+	}
+}
+
+static size_t lexer_collect_records_split(const char *input, size_t len,
+										  size_t split, LexRec *out,
+										  size_t max_out)
+{
+	IniLexer lexer;
+	fun_ini_lexer_init(&lexer);
+	size_t count = 0;
+	fun_ini_lexer_begin_chunk(&lexer, input, split);
+	IniLexStatus st = lexer_drain_records(&lexer, out, max_out, &count);
+	if (st == INI_LEX_NEED_INPUT) {
+		fun_ini_lexer_begin_chunk(&lexer, input + split, len - split);
+		st = lexer_drain_records(&lexer, out, max_out, &count);
+	}
+	if (st == INI_LEX_NEED_INPUT) {
+		fun_ini_lexer_finish(&lexer);
+		(void)lexer_drain_records(&lexer, out, max_out, &count);
+	}
+	return count;
+}
+
+static int lexer_rec_matches(const LexRec *rec, const LexExpect *e)
+{
+	if (rec->kind != e->kind || rec->line != e->line)
+		return 0;
+	if (e->kind == FUN_CONFIG_INI_RECORD_ENTRY) {
+		return rec->has_key && rec->has_value && e->key && e->value &&
+			   fun_string_compare(rec->key, e->key) == 0 &&
+			   fun_string_compare(rec->value, e->value) == 0;
+	}
+	return !rec->has_key && !rec->has_value && rec->reason == (size_t)e->reason;
+}
+
+static int lexer_split_case(const char *input, size_t len,
+							const LexExpect *expected, size_t expected_count)
+{
+	LexRec got[16];
+	size_t count = lexer_collect_records_split(input, len, len, got, 16);
+	if (count != expected_count)
+		return 0;
+	for (size_t i = 0; i < expected_count; i++) {
+		if (!lexer_rec_matches(&got[i], &expected[i]))
+			return 0;
+	}
+	for (size_t split = 0; split <= len; split++) {
+		LexRec part[16];
+		size_t part_count =
+			lexer_collect_records_split(input, len, split, part, 16);
+		if (part_count != expected_count)
+			return 0;
+		for (size_t i = 0; i < expected_count; i++) {
+			if (!lexer_rec_matches(&part[i], &expected[i]))
+				return 0;
+		}
+	}
+	return 1;
+}
+
+static int lexer_full_case(const char *input, size_t len,
+						   const LexExpect *expected, size_t expected_count)
+{
+	LexRec got[16];
+	size_t count = lexer_collect_records_split(input, len, len, got, 16);
+	if (count != expected_count)
+		return 0;
+	for (size_t i = 0; i < expected_count; i++) {
+		if (!lexer_rec_matches(&got[i], &expected[i]))
+			return 0;
+	}
+	return 1;
+}
+
+static void test_ini_lexer_record_split_boundaries(void)
+{
+	const char *input = "a = 1\r\n"
+						"\r\n"
+						"  ; comment\r\n"
+						"b = 2\n"
+						"  dup\t=\t\"q v\" \r\n"
+						"dup = again\n"
+						"last = tail";
+	const LexExpect expected[] = {
+		{ FUN_CONFIG_INI_RECORD_ENTRY, 1, "a", "1", 0 },
+		{ FUN_CONFIG_INI_RECORD_IGNORED, 2, NULL, NULL,
+		  FUN_CONFIG_INI_IGNORED_BLANK },
+		{ FUN_CONFIG_INI_RECORD_IGNORED, 3, NULL, NULL,
+		  FUN_CONFIG_INI_IGNORED_COMMENT },
+		{ FUN_CONFIG_INI_RECORD_ENTRY, 4, "b", "2", 0 },
+		{ FUN_CONFIG_INI_RECORD_ENTRY, 5, "dup", "q v", 0 },
+		{ FUN_CONFIG_INI_RECORD_ENTRY, 6, "dup", "again", 0 },
+		{ FUN_CONFIG_INI_RECORD_ENTRY, 7, "last", "tail", 0 },
+	};
+	int ok = lexer_split_case(input, fun_string_length(input), expected,
+							  sizeof(expected) / sizeof(expected[0]));
+	print_result("test_ini_lexer_record_split_boundaries", ok);
+}
+
+static void test_ini_lexer_record_rules(void)
+{
+	const char nul_mid[] = "first = 1\npartial = x\0\nsecond = 2\n";
+	const LexExpect nul_mid_expected[] = {
+		{ FUN_CONFIG_INI_RECORD_ENTRY, 1, "first", "1", 0 },
+		{ FUN_CONFIG_INI_RECORD_ENTRY, 2, "partial", "x", 0 },
+	};
+	const char nul_start[] = "first = 1\n\0second = 2\n";
+	const LexExpect nul_start_expected[] = {
+		{ FUN_CONFIG_INI_RECORD_ENTRY, 1, "first", "1", 0 },
+	};
+	const char *final_cr = "key = value\r";
+	const LexExpect final_cr_expected[] = {
+		{ FUN_CONFIG_INI_RECORD_ENTRY, 1, "key", "value", 0 },
+	};
+	const char *final_cr_empty = "key = \r";
+	const LexExpect final_cr_empty_expected[] = {
+		{ FUN_CONFIG_INI_RECORD_ENTRY, 1, "key", "", 0 },
+	};
+	const char *lone_cr = "\r";
+	const LexExpect lone_cr_expected[] = {
+		{ FUN_CONFIG_INI_RECORD_IGNORED, 1, NULL, NULL,
+		  FUN_CONFIG_INI_IGNORED_MALFORMED },
+	};
+	const char *spaces_cr = "   \r";
+	const LexExpect spaces_cr_expected[] = {
+		{ FUN_CONFIG_INI_RECORD_IGNORED, 1, NULL, NULL,
+		  FUN_CONFIG_INI_IGNORED_MALFORMED },
+	};
+	const char *spaces = "   ";
+	const LexExpect spaces_expected[] = {
+		{ FUN_CONFIG_INI_RECORD_IGNORED, 1, NULL, NULL,
+		  FUN_CONFIG_INI_IGNORED_BLANK },
+	};
+	const char *crlf_blank = "\r\n";
+	const LexExpect crlf_blank_expected[] = {
+		{ FUN_CONFIG_INI_RECORD_IGNORED, 1, NULL, NULL,
+		  FUN_CONFIG_INI_IGNORED_BLANK },
+	};
+	int ok = 1;
+	ok = ok &&
+		 lexer_split_case(nul_mid, sizeof(nul_mid) - 1, nul_mid_expected, 2);
+	ok = ok && lexer_split_case(nul_start, sizeof(nul_start) - 1,
+								nul_start_expected, 1);
+	ok = ok && lexer_split_case(final_cr, fun_string_length(final_cr),
+								final_cr_expected, 1);
+	ok = ok &&
+		 lexer_split_case(final_cr_empty, fun_string_length(final_cr_empty),
+						  final_cr_empty_expected, 1);
+	ok = ok && lexer_split_case(lone_cr, fun_string_length(lone_cr),
+								lone_cr_expected, 1);
+	ok = ok && lexer_split_case(spaces_cr, fun_string_length(spaces_cr),
+								spaces_cr_expected, 1);
+	ok = ok && lexer_split_case(spaces, fun_string_length(spaces),
+								spaces_expected, 1);
+	ok = ok && lexer_split_case(crlf_blank, fun_string_length(crlf_blank),
+								crlf_blank_expected, 1);
+	ok = ok && lexer_full_case("", 0, NULL, 0);
+	print_result("test_ini_lexer_record_rules", ok);
+
+	/* Final unterminated overlong line is reported once. */
+	size_t over_len = (size_t)CONFIG_INI_LINE_MAX + 10;
+	char *over = (char *)malloc(over_len);
+	if (over) {
+		for (size_t i = 0; i < over_len; i++)
+			over[i] = 'z';
+		const LexExpect over_expected[] = {
+			{ FUN_CONFIG_INI_RECORD_IGNORED, 1, NULL, NULL,
+			  FUN_CONFIG_INI_IGNORED_LINE_TOO_LONG },
+		};
+		int over_ok = lexer_split_case(over, over_len, over_expected, 1);
+		print_result("test_ini_lexer_record_final_overlong", over_ok);
+		free(over);
+	} else {
+		print_result("test_ini_lexer_record_final_overlong", 0);
+	}
+
+	/* Overlong line resync and numbering after discarded lines. */
+	size_t resync_len = 2 * over_len + 2 + 32;
+	char *resync = (char *)malloc(resync_len);
+	if (resync) {
+		size_t pos = 0;
+		for (size_t i = 0; i < over_len; i++)
+			resync[pos++] = 'z';
+		resync[pos++] = '\n';
+		const char *after1 = "after = ok\n";
+		for (size_t i = 0; after1[i]; i++)
+			resync[pos++] = after1[i];
+		for (size_t i = 0; i < over_len; i++)
+			resync[pos++] = 'q';
+		resync[pos++] = '\n';
+		const char *after2 = "tail = 2\n";
+		for (size_t i = 0; after2[i]; i++)
+			resync[pos++] = after2[i];
+		const LexExpect resync_expected[] = {
+			{ FUN_CONFIG_INI_RECORD_IGNORED, 1, NULL, NULL,
+			  FUN_CONFIG_INI_IGNORED_LINE_TOO_LONG },
+			{ FUN_CONFIG_INI_RECORD_ENTRY, 2, "after", "ok", 0 },
+			{ FUN_CONFIG_INI_RECORD_IGNORED, 3, NULL, NULL,
+			  FUN_CONFIG_INI_IGNORED_LINE_TOO_LONG },
+			{ FUN_CONFIG_INI_RECORD_ENTRY, 4, "tail", "2", 0 },
+		};
+		int resync_ok = lexer_split_case(resync, pos, resync_expected, 4);
+		print_result("test_ini_lexer_record_overlong_resync", resync_ok);
+		free(resync);
+	} else {
+		print_result("test_ini_lexer_record_overlong_resync", 0);
+	}
+}
+
+/* ------------------------------------------------------------------
+ * Line-numbered INI scanner tests
+ * ------------------------------------------------------------------ */
+
+typedef struct {
+	FunConfigIniRecordKind kind;
+	size_t line;
+	int has_key;
+	int has_value;
+	char key[320];
+	char value[3072];
+	int duplicate;
+	FunConfigIniIgnoredReason reason;
+} ScanRec;
+
+typedef struct {
+	size_t total;
+	size_t stop_after;
+	size_t arm_read_on_total;
+	ErrorResult arm_read_error;
+	size_t last_line;
+	FunConfigIniRecordKind last_kind;
+	int last_has_key;
+	FunConfigIniIgnoredReason last_reason;
+	char last_key[320];
+	ScanRec recs[16];
+} ScanLog;
+
+typedef struct {
+	char key[64];
+	char value[64];
+	int copied;
+} ScanCopyCtx;
+
+static bool scan_copy_first_entry_visitor(const FunConfigIniLine *line,
+										  void *context)
+{
+	ScanCopyCtx *copy = (ScanCopyCtx *)context;
+	if (line->kind == FUN_CONFIG_INI_RECORD_ENTRY && !copy->copied) {
+		scan_copy_str(copy->key, sizeof(copy->key), line->key);
+		scan_copy_str(copy->value, sizeof(copy->value), line->value);
+		copy->copied = 1;
+	}
+	return true;
+}
+
+static bool scan_log_visitor(const FunConfigIniLine *line, void *context)
+{
+	ScanLog *log = (ScanLog *)context;
+	if (!line)
+		return true;
+	log->total++;
+	log->last_line = line->line;
+	log->last_kind = line->kind;
+	log->last_has_key = line->key != NULL;
+	log->last_reason = line->reason;
+	if (line->key)
+		scan_copy_str(log->last_key, sizeof(log->last_key), line->key);
+	if (log->total <= 16) {
+		ScanRec *r = &log->recs[log->total - 1];
+		memset(r, 0, sizeof(*r));
+		r->kind = line->kind;
+		r->line = line->line;
+		r->duplicate = line->duplicate ? 1 : 0;
+		r->reason = line->reason;
+		r->has_key = line->key != NULL;
+		r->has_value = line->value != NULL;
+		if (line->key)
+			scan_copy_str(r->key, sizeof(r->key), line->key);
+		if (line->value)
+			scan_copy_str(r->value, sizeof(r->value), line->value);
+	}
+	if (log->arm_read_on_total > 0 && log->total == log->arm_read_on_total) {
+		log->arm_read_on_total = 0;
+		fun_config_test_fail_scan_read(1, log->arm_read_error);
+	}
+	if (log->stop_after > 0 && log->total >= log->stop_after)
+		return false;
+	return true;
+}
+
+static int scan_fixture_bytes(const char *app, const void *content,
+							  size_t content_len, size_t stop_after,
+							  ScanLog *log, size_tResult *walk)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	char path[INI_FIXTURE_MAX_PATH];
+	if (!ini_fixture_path_for(app, path, sizeof(path)))
+		return 0;
+	(void)remove(path);
+	if (!write_file_bytes(path, content, content_len))
+		return 0;
+	Config cfg = { 0 };
+	ErrorResult init_err = test_config_init(&cfg, app, 0, NULL);
+	if (fun_error_is_error(init_err)) {
+		(void)remove(path);
+		return 0;
+	}
+	memset(log, 0, sizeof(*log));
+	log->stop_after = stop_after;
+	*walk = fun_config_for_each_ini_line(&cfg, scan_log_visitor, log);
+	fun_config_destroy(&cfg);
+	(void)remove(path);
+	return 1;
+}
+
+static int scan_fixture_cstr(const char *app, const char *content,
+							 size_t stop_after, ScanLog *log,
+							 size_tResult *walk)
+{
+	return scan_fixture_bytes(app, content, fun_string_length(content),
+							  stop_after, log, walk);
+}
+
+static int scan_entry_is(const ScanRec *r, size_t line, const char *key,
+						 const char *value, int duplicate)
+{
+	return r->kind == FUN_CONFIG_INI_RECORD_ENTRY && r->line == line &&
+		   r->has_key && r->has_value && r->duplicate == duplicate &&
+		   fun_string_compare(r->key, key) == 0 &&
+		   fun_string_compare(r->value, value) == 0;
+}
+
+static int scan_ignored_is(const ScanRec *r, size_t line,
+						   FunConfigIniIgnoredReason reason)
+{
+	return r->kind == FUN_CONFIG_INI_RECORD_IGNORED && r->line == line &&
+		   !r->has_key && !r->has_value && r->reason == reason;
+}
+
+static void test_config_for_each_ini_line_records_order_and_stop(void)
+{
+	const char *app = "cfglineorder";
+	const char *content = "; comment\n"
+						  "\n"
+						  "name = demo\n"
+						  "dup = one\n"
+						  "dup = two\n"
+						  "bogus line\n";
+	ScanLog log;
+	size_tResult walk = { 0 };
+	int ok = scan_fixture_cstr(app, content, 0, &log, &walk);
+	ok = ok && fun_error_is_ok(walk.error) && walk.value == 6 &&
+		 log.total == 6 &&
+		 scan_ignored_is(&log.recs[0], 1, FUN_CONFIG_INI_IGNORED_COMMENT) &&
+		 scan_ignored_is(&log.recs[1], 2, FUN_CONFIG_INI_IGNORED_BLANK) &&
+		 scan_entry_is(&log.recs[2], 3, "name", "demo", 0) &&
+		 scan_entry_is(&log.recs[3], 4, "dup", "one", 0) &&
+		 scan_entry_is(&log.recs[4], 5, "dup", "two", 1) &&
+		 scan_ignored_is(&log.recs[5], 6, FUN_CONFIG_INI_IGNORED_MALFORMED);
+	print_result("test_config_for_each_ini_line_records_order", ok);
+
+	ScanLog stop_log;
+	size_tResult stop_walk = { 0 };
+	int stop_ok = scan_fixture_cstr(app, content, 2, &stop_log, &stop_walk);
+	stop_ok = stop_ok && fun_error_is_ok(stop_walk.error) &&
+			  stop_walk.value == 2 && stop_log.total == 2 &&
+			  stop_log.last_line == 2;
+	print_result("test_config_for_each_ini_line_early_stop", stop_ok);
+
+	Config cfg = { 0 };
+	ScanLog null_log;
+	memset(&null_log, 0, sizeof(null_log));
+	size_tResult null_cfg =
+		fun_config_for_each_ini_line(NULL, scan_log_visitor, &null_log);
+	size_tResult null_fn = fun_config_for_each_ini_line(&cfg, NULL, &null_log);
+	int null_ok = null_cfg.error.code == ERROR_CODE_NULL_POINTER &&
+				  null_cfg.value == 0 &&
+				  null_fn.error.code == ERROR_CODE_NULL_POINTER &&
+				  null_fn.value == 0 && null_log.total == 0;
+	print_result("test_config_for_each_ini_line_null_arguments", null_ok);
+}
+
+static void test_config_for_each_ini_line_duplicates_and_case(void)
+{
+	const char *app = "cfglinedups";
+	const char *content = "Host = localhost\n"
+						  "host = remote\n"
+						  "Host = again\n"
+						  "k = 1\n"
+						  "k = 2\n"
+						  "k = 3\n";
+	ScanLog log;
+	size_tResult walk = { 0 };
+	int ok = scan_fixture_cstr(app, content, 0, &log, &walk);
+	ok = ok && fun_error_is_ok(walk.error) && walk.value == 6 &&
+		 scan_entry_is(&log.recs[0], 1, "Host", "localhost", 0) &&
+		 scan_entry_is(&log.recs[1], 2, "host", "remote", 0) &&
+		 scan_entry_is(&log.recs[2], 3, "Host", "again", 1) &&
+		 scan_entry_is(&log.recs[3], 4, "k", "1", 0) &&
+		 scan_entry_is(&log.recs[4], 5, "k", "2", 1) &&
+		 scan_entry_is(&log.recs[5], 6, "k", "3", 1);
+	print_result("test_config_for_each_ini_line_duplicates_case", ok);
+}
+
+static void test_config_for_each_ini_line_ignored_reasons(void)
+{
+	const char *app = "cfglineignored";
+	size_t cap = 12000;
+	char *content = (char *)malloc(cap);
+	if (!content) {
+		print_result("test_config_for_each_ini_line_ignored_reasons", 0);
+		return;
+	}
+	size_t pos = 0;
+	content[pos++] = '\n';
+	content[pos++] = '\r';
+	content[pos++] = '\n';
+	const char *comment = "  ; comment\n";
+	for (size_t i = 0; comment[i]; i++)
+		content[pos++] = comment[i];
+	const char *malformed = "no equals here\n";
+	for (size_t i = 0; malformed[i]; i++)
+		content[pos++] = malformed[i];
+	const char *empty_key = " = empty\n";
+	for (size_t i = 0; empty_key[i]; i++)
+		content[pos++] = empty_key[i];
+	for (size_t i = 0; i < (size_t)CONFIG_INI_KEY_MAX + 1; i++)
+		content[pos++] = 'k';
+	const char *eqv = " = v\n";
+	for (size_t i = 0; eqv[i]; i++)
+		content[pos++] = eqv[i];
+	const char *vlong = "vlong = ";
+	for (size_t i = 0; vlong[i]; i++)
+		content[pos++] = vlong[i];
+	for (size_t i = 0; i < (size_t)CONFIG_INI_VALUE_MAX + 1; i++)
+		content[pos++] = 'v';
+	content[pos++] = '\n';
+	for (size_t i = 0; i < (size_t)CONFIG_INI_LINE_MAX + 100; i++)
+		content[pos++] = 'z';
+	content[pos++] = '\n';
+	const char *valid = "  key\t=\t\" quoted \" \n";
+	for (size_t i = 0; valid[i]; i++)
+		content[pos++] = valid[i];
+
+	ScanLog log;
+	size_tResult walk = { 0 };
+	int ok = scan_fixture_bytes(app, content, pos, 0, &log, &walk);
+	ok =
+		ok && fun_error_is_ok(walk.error) && walk.value == 9 &&
+		scan_ignored_is(&log.recs[0], 1, FUN_CONFIG_INI_IGNORED_BLANK) &&
+		scan_ignored_is(&log.recs[1], 2, FUN_CONFIG_INI_IGNORED_BLANK) &&
+		scan_ignored_is(&log.recs[2], 3, FUN_CONFIG_INI_IGNORED_COMMENT) &&
+		scan_ignored_is(&log.recs[3], 4, FUN_CONFIG_INI_IGNORED_MALFORMED) &&
+		scan_ignored_is(&log.recs[4], 5, FUN_CONFIG_INI_IGNORED_EMPTY_KEY) &&
+		scan_ignored_is(&log.recs[5], 6, FUN_CONFIG_INI_IGNORED_KEY_TOO_LONG) &&
+		scan_ignored_is(&log.recs[6], 7,
+						FUN_CONFIG_INI_IGNORED_VALUE_TOO_LONG) &&
+		scan_ignored_is(&log.recs[7], 8,
+						FUN_CONFIG_INI_IGNORED_LINE_TOO_LONG) &&
+		scan_entry_is(&log.recs[8], 9, "key", " quoted ", 0);
+	free(content);
+	print_result("test_config_for_each_ini_line_ignored_reasons", ok);
+}
+
+static void test_config_for_each_ini_line_final_edges(void)
+{
+	const char *app = "cfglinefinal";
+	int ok = 1;
+
+	ScanLog log;
+	size_tResult walk = { 0 };
+	ok = ok && scan_fixture_cstr(app, "   ", 0, &log, &walk) &&
+		 fun_error_is_ok(walk.error) && walk.value == 1 &&
+		 scan_ignored_is(&log.recs[0], 1, FUN_CONFIG_INI_IGNORED_BLANK);
+	ok = ok && scan_fixture_cstr(app, "", 0, &log, &walk) &&
+		 fun_error_is_ok(walk.error) && walk.value == 0 && log.total == 0;
+	ok = ok && scan_fixture_cstr(app, "key = value\r", 0, &log, &walk) &&
+		 fun_error_is_ok(walk.error) && walk.value == 1 &&
+		 scan_entry_is(&log.recs[0], 1, "key", "value", 0);
+	ok = ok && scan_fixture_cstr(app, "key = \r", 0, &log, &walk) &&
+		 fun_error_is_ok(walk.error) && walk.value == 1 &&
+		 scan_entry_is(&log.recs[0], 1, "key", "", 0);
+	ok = ok && scan_fixture_cstr(app, "\r", 0, &log, &walk) &&
+		 fun_error_is_ok(walk.error) && walk.value == 1 &&
+		 scan_ignored_is(&log.recs[0], 1, FUN_CONFIG_INI_IGNORED_MALFORMED);
+	ok = ok && scan_fixture_cstr(app, "   \r", 0, &log, &walk) &&
+		 fun_error_is_ok(walk.error) && walk.value == 1 &&
+		 scan_ignored_is(&log.recs[0], 1, FUN_CONFIG_INI_IGNORED_MALFORMED);
+	ok = ok && scan_fixture_cstr(app, "\r\nb = 2\n", 0, &log, &walk) &&
+		 fun_error_is_ok(walk.error) && walk.value == 2 &&
+		 scan_ignored_is(&log.recs[0], 1, FUN_CONFIG_INI_IGNORED_BLANK) &&
+		 scan_entry_is(&log.recs[1], 2, "b", "2", 0);
+	print_result("test_config_for_each_ini_line_final_edges", ok);
+
+	size_t over_len = (size_t)CONFIG_INI_LINE_MAX + 5;
+	char *over_content = (char *)malloc(16 + over_len + 1);
+	if (over_content) {
+		const char *prefix = "a = 1\n";
+		size_t pos = 0;
+		for (size_t i = 0; prefix[i]; i++)
+			over_content[pos++] = prefix[i];
+		for (size_t i = 0; i < over_len; i++)
+			over_content[pos++] = 'z';
+		int over_ok =
+			scan_fixture_bytes(app, over_content, pos, 0, &log, &walk) &&
+			fun_error_is_ok(walk.error) && walk.value == 2 &&
+			scan_entry_is(&log.recs[0], 1, "a", "1", 0) &&
+			scan_ignored_is(&log.recs[1], 2,
+							FUN_CONFIG_INI_IGNORED_LINE_TOO_LONG);
+		print_result("test_config_for_each_ini_line_final_overlong", over_ok);
+		free(over_content);
+	} else {
+		print_result("test_config_for_each_ini_line_final_overlong", 0);
+	}
+
+	const char nul_mid[] = "first = 1\npartial = x\0\nsecond = 2\n";
+	ok =
+		scan_fixture_bytes(app, nul_mid, sizeof(nul_mid) - 1, 0, &log, &walk) &&
+		fun_error_is_ok(walk.error) && walk.value == 2 &&
+		scan_entry_is(&log.recs[0], 1, "first", "1", 0) &&
+		scan_entry_is(&log.recs[1], 2, "partial", "x", 0);
+	const char nul_start[] = "first = 1\n\0second = 2\n";
+	ok = ok &&
+		 scan_fixture_bytes(app, nul_start, sizeof(nul_start) - 1, 0, &log,
+							&walk) &&
+		 fun_error_is_ok(walk.error) && walk.value == 1 &&
+		 scan_entry_is(&log.recs[0], 1, "first", "1", 0);
+	const char nul_only[] = "\0first = 1\n";
+	ok = ok &&
+		 scan_fixture_bytes(app, nul_only, sizeof(nul_only) - 1, 0, &log,
+							&walk) &&
+		 fun_error_is_ok(walk.error) && walk.value == 0;
+	print_result("test_config_for_each_ini_line_nul_semantics", ok);
+}
+
+static void test_config_for_each_ini_line_cap(void)
+{
+	const char *app = "cfglinecap";
+	size_t cap = (size_t)CONFIG_INI_MAX_BYTES;
+	size_t extra = 16;
+	char *content = (char *)malloc(cap + extra);
+	if (!content) {
+		print_result("test_config_for_each_ini_line_cap", 0);
+		return;
+	}
+	size_t pos = 0;
+	const char *first = "start = 1";
+	for (size_t i = 0; first[i]; i++)
+		content[pos++] = first[i];
+	while (pos < 63)
+		content[pos++] = ' ';
+	content[pos++] = '\n'; /* line 1 is exactly 64 bytes */
+	size_t lines = 1;
+	while (pos < cap) {
+		content[pos++] = '#';
+		content[pos++] = ' ';
+		for (size_t i = 0; i < 61; i++)
+			content[pos++] = 'x';
+		content[pos++] = '\n';
+		lines++;
+	}
+	const char *beyond = "beyond = 2\n";
+	for (size_t i = 0; beyond[i]; i++)
+		content[pos++] = beyond[i];
+
+	ScanLog log;
+	size_tResult walk = { 0 };
+	int ok = scan_fixture_bytes(app, content, pos, 0, &log, &walk);
+	ok = ok && fun_error_is_ok(walk.error) && walk.value == (size_t)lines &&
+		 log.total == (size_t)lines &&
+		 scan_entry_is(&log.recs[0], 1, "start", "1", 0) &&
+		 log.last_line == (size_t)lines &&
+		 log.last_kind == FUN_CONFIG_INI_RECORD_IGNORED &&
+		 log.last_reason == FUN_CONFIG_INI_IGNORED_COMMENT && !log.last_has_key;
+	free(content);
+	print_result("test_config_for_each_ini_line_cap", ok);
+}
+
+static void test_config_for_each_ini_line_lazy_and_absence(void)
+{
+	/* Lazy open: nothing opened at init; atomic replace before scan seen. */
+	const char *app = "cfglazylinereplace";
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	int ok = write_ini_fixture_content_for(app, "old = 1\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	if (ok) {
+		init_err = test_config_init(&cfg, app, 0, NULL);
+		ok = fun_error_is_ok(init_err) && cfg.ini_stream == NULL;
+	}
+	if (ok) {
+		boolResult replaced = fun_config_set_ini(&cfg, "new", "2");
+		ok = fun_error_is_ok(replaced.error) && !replaced.value &&
+			 cfg.ini_stream == NULL;
+		ScanLog log;
+		memset(&log, 0, sizeof(log));
+		size_tResult walk =
+			fun_config_for_each_ini_line(&cfg, scan_log_visitor, &log);
+		ok = ok && fun_error_is_ok(walk.error) && walk.value == 2 &&
+			 scan_entry_is(&log.recs[0], 1, "old", "1", 0) &&
+			 scan_entry_is(&log.recs[1], 2, "new", "2", 0) &&
+			 cfg.ini_stream == NULL;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_for_each_ini_line_lazy_replace", ok);
+
+	/* File existing at init but deleted before the first scan: init opened
+	 * nothing, so the scan reports absence instead of stale content. */
+	ok = write_ini_fixture_content_for(app, "gone = 1\n");
+	Config deleted_cfg = { 0 };
+	init_err = (ErrorResult){ 0 };
+	char deleted_path[INI_FIXTURE_MAX_PATH];
+	if (ok) {
+		init_err = test_config_init(&deleted_cfg, app, 0, NULL);
+		ok = fun_error_is_ok(init_err) && deleted_cfg.ini_stream == NULL &&
+			 ini_fixture_path_for(app, deleted_path, sizeof(deleted_path)) &&
+			 remove(deleted_path) == 0;
+	}
+	if (ok) {
+		ScanLog deleted_log;
+		memset(&deleted_log, 0, sizeof(deleted_log));
+		size_tResult deleted_walk = fun_config_for_each_ini_line(
+			&deleted_cfg, scan_log_visitor, &deleted_log);
+		ok = fun_error_is_ok(deleted_walk.error) && deleted_walk.value == 0 &&
+			 deleted_log.total == 0 && deleted_cfg.ini_stream == NULL;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&deleted_cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_for_each_ini_line_deleted_before_scan", ok);
+
+	/* Absence: missing, uncaptured, directory, FIFO and symlink. */
+	ScanLog log;
+	size_tResult walk = { 0 };
+
+	remove_ini_fixture_for(app);
+	Config missing_cfg = { 0 };
+	init_err = test_config_init(&missing_cfg, app, 0, NULL);
+	memset(&log, 0, sizeof(log));
+	walk = fun_config_for_each_ini_line(&missing_cfg, scan_log_visitor, &log);
+	int missing_ok = fun_error_is_ok(init_err) && fun_error_is_ok(walk.error) &&
+					 walk.value == 0 && log.total == 0;
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&missing_cfg);
+	fun_test_platform_report("test_config_for_each_ini_line_absent_missing",
+							 missing_ok, &passed, &failed);
+
+	Config uncaptured = { 0 };
+	memset(&log, 0, sizeof(log));
+	walk = fun_config_for_each_ini_line(&uncaptured, scan_log_visitor, &log);
+	int uncaptured_ok = fun_error_is_ok(walk.error) && walk.value == 0 &&
+						log.total == 0;
+	fun_test_platform_report("test_config_for_each_ini_line_absent_uncaptured",
+							 uncaptured_ok, &passed, &failed);
+
+	char dir[CONFIG_PATH_MAX];
+	int dir_ok =
+		fun_test_ini_write_make_scratch_dir("lineabs", dir, sizeof(dir));
+
+	int dir_target_ok = 0;
+	if (dir_ok) {
+		char dpath[CONFIG_PATH_MAX + 64];
+		if (int_join_path(dpath, sizeof(dpath), dir, "dir.ini") &&
+			fun_test_ini_write_make_dir(dpath)) {
+			Config dcfg;
+			memset(&log, 0, sizeof(log));
+			if (int_forge_config(&dcfg, dpath))
+				walk =
+					fun_config_for_each_ini_line(&dcfg, scan_log_visitor, &log);
+			dir_target_ok = fun_error_is_ok(walk.error) && walk.value == 0 &&
+							log.total == 0 && path_file_exists(dpath);
+		}
+	}
+	fun_test_platform_report("test_config_for_each_ini_line_absent_directory",
+							 dir_target_ok, &passed, &failed);
+
+	if (!fun_test_ini_write_can_fifo()) {
+		print_skip("test_config_for_each_ini_line_absent_fifo "
+				   "(FIFO unsupported on Windows)");
+	} else {
+		int fifo_ok = 0;
+		if (dir_ok) {
+			char fpath[CONFIG_PATH_MAX + 64];
+			if (int_join_path(fpath, sizeof(fpath), dir, "fifo.ini") &&
+				fun_test_ini_write_make_fifo(fpath)) {
+				Config fcfg;
+				memset(&log, 0, sizeof(log));
+				if (int_forge_config(&fcfg, fpath))
+					walk = fun_config_for_each_ini_line(&fcfg, scan_log_visitor,
+														&log);
+				fifo_ok = fun_error_is_ok(walk.error) && walk.value == 0 &&
+						  log.total == 0 && path_file_exists(fpath);
+			}
+		}
+		fun_test_platform_report("test_config_for_each_ini_line_absent_fifo",
+								 fifo_ok, &passed, &failed);
+	}
+
+	if (!fun_test_ini_write_can_symlink()) {
+		print_skip("test_config_for_each_ini_line_absent_symlink "
+				   "(symlink privilege unavailable)");
+	} else {
+		int sym_ok = 0;
+		if (dir_ok) {
+			char lpath[CONFIG_PATH_MAX + 64];
+			char vpath[CONFIG_PATH_MAX + 64];
+			if (int_join_path(lpath, sizeof(lpath), dir, "link.ini") &&
+				int_join_path(vpath, sizeof(vpath), dir, "victim.ini") &&
+				int_write_text(vpath, "k = 1\n") &&
+				fun_test_ini_write_make_symlink(vpath, lpath)) {
+				Config scfg;
+				memset(&log, 0, sizeof(log));
+				if (int_forge_config(&scfg, lpath))
+					walk = fun_config_for_each_ini_line(&scfg, scan_log_visitor,
+														&log);
+				sym_ok = fun_error_is_ok(walk.error) && walk.value == 0 &&
+						 log.total == 0 && path_file_exists(lpath) &&
+						 int_file_equals_text(vpath, "k = 1\n");
+			}
+		}
+		fun_test_platform_report("test_config_for_each_ini_line_absent_symlink",
+								 sym_ok, &passed, &failed);
+	}
+	if (dir_ok)
+		(void)fun_test_ini_write_remove_tree(dir);
+
+	/* Unreadable file open error is reported unchanged. */
+	if (fun_test_ini_write_is_privileged()) {
+		print_skip("test_config_for_each_ini_line_unreadable "
+				   "(privileged runner bypasses permissions)");
+	} else {
+		char udir[CONFIG_PATH_MAX];
+		char upath[LAZY_TEST_MAX_PATH];
+		int uok = fun_test_ini_write_make_scratch_dir("lineunread", udir,
+													  sizeof(udir)) &&
+				  int_join_path(upath, sizeof(upath), udir, "lineunread.ini") &&
+				  int_write_text(upath, "k = 1\n");
+		if (!uok || !fun_test_ini_write_make_unreadable(upath)) {
+			print_skip("test_config_for_each_ini_line_unreadable "
+					   "(fixture unavailable)");
+			(void)fun_test_ini_write_restore_readable(upath);
+			(void)fun_test_ini_write_remove_tree(udir);
+		} else {
+			init_mock_env();
+			fun_arch_set_envp(mock_env);
+			Config ucfg = { 0 };
+			ErrorResult uinit =
+				lazy_init_in_dir(udir, "lineunread", 0, NULL, &ucfg);
+			memset(&log, 0, sizeof(log));
+			size_tResult uw =
+				fun_config_for_each_ini_line(&ucfg, scan_log_visitor, &log);
+			uok = fun_error_is_ok(uinit) &&
+				  uw.error.code == ERROR_CODE_PERMISSION_DENIED &&
+				  uw.value == 0 && log.total == 0;
+			if (fun_error_is_ok(uinit))
+				fun_config_destroy(&ucfg);
+			(void)fun_test_ini_write_restore_readable(upath);
+			(void)fun_test_ini_write_remove_tree(udir);
+			fun_test_platform_report("test_config_for_each_ini_line_unreadable",
+									 uok, &passed, &failed);
+		}
+	}
+}
+
+static void test_config_for_each_ini_line_isolation_and_copies(void)
+{
+	const char *app = "cfglazylineiso";
+	fun_config_test_reset_ini_seams();
+	char *content =
+		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = content && lazy_prepare_app(app, content, &cfg, &init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "first");
+		fun_config_test_fail_entry_alloc(1,
+										 ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		StringResult failed = fun_config_get_string(&cfg, "second");
+		ConfigIniTestState before = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &before);
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 failed.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 before.failure_code == ERROR_CODE_MEMORY_ALLOCATION_FAILED;
+		ScanLog log;
+		memset(&log, 0, sizeof(log));
+		size_tResult walk =
+			fun_config_for_each_ini_line(&cfg, scan_log_visitor, &log);
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &after);
+		ok = ok && fun_error_is_ok(walk.error) && walk.value == 98 &&
+			 scan_entry_is(&log.recs[0], 1, "first", "one", 0) &&
+			 scan_ignored_is(&log.recs[1], 2, FUN_CONFIG_INI_IGNORED_COMMENT) &&
+			 log.last_line == 98 &&
+			 fun_string_compare(log.last_key, "second") == 0 &&
+			 before.has_stream == after.has_stream &&
+			 before.handle_open == after.handle_open &&
+			 before.has_stamp == after.has_stamp &&
+			 before.complete == after.complete &&
+			 before.absent == after.absent &&
+			 before.input_end == after.input_end &&
+			 before.parsed_bytes == after.parsed_bytes &&
+			 before.failure_code == after.failure_code;
+		StringResult still_sticky = fun_config_get_string(&cfg, "second");
+		StringResult hit = fun_config_get_string(&cfg, "first");
+		ok = ok &&
+			 still_sticky.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 fun_error_is_ok(hit.error) &&
+			 fun_string_compare(hit.value, "one") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	free(content);
+	print_result("test_config_for_each_ini_line_state_isolation", ok);
+
+	/* Retired pointers from an in-place lazy reload stay intact. */
+	const char *old_app = "cfglazylineold";
+	Config old_cfg = { 0 };
+	init_err = (ErrorResult){ 0 };
+	ok = lazy_prepare_app(old_app, "key = oldval\nother = keep\n", &old_cfg,
+						  &init_err);
+	if (ok) {
+		StringResult old_get = fun_config_get_string(&old_cfg, "key");
+		LazyPointerCapture capture = { "key", NULL, NULL };
+		size_tResult walk =
+			fun_config_for_each_ini(&old_cfg, lazy_capture_visitor, &capture);
+		ok = fun_error_is_ok(old_get.error) &&
+			 fun_string_compare(old_get.value, "oldval") == 0 &&
+			 fun_error_is_ok(walk.error) && capture.key_ptr != NULL &&
+			 capture.value_ptr != NULL;
+		ok = ok && lazy_write_fixture_in_place(old_app, "key = newval\n");
+		StringResult updated = fun_config_get_string(&old_cfg, "key");
+		ConfigIniTestState before = { 0 };
+		(void)fun_config_test_get_ini_state(&old_cfg, &before);
+		ScanLog log;
+		memset(&log, 0, sizeof(log));
+		size_tResult scanned =
+			fun_config_for_each_ini_line(&old_cfg, scan_log_visitor, &log);
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&old_cfg, &after);
+		ok = ok && fun_error_is_ok(updated.error) &&
+			 fun_string_compare(updated.value, "newval") == 0 &&
+			 fun_error_is_ok(scanned.error) && scanned.value == 1 &&
+			 scan_entry_is(&log.recs[0], 1, "key", "newval", 0) &&
+			 fun_string_compare(capture.key_ptr, "key") == 0 &&
+			 fun_string_compare(capture.value_ptr, "oldval") == 0 &&
+			 before.parsed_bytes == after.parsed_bytes &&
+			 before.complete == after.complete &&
+			 before.handle_open == after.handle_open &&
+			 before.failure_code == after.failure_code;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&old_cfg);
+	remove_ini_fixture_for(old_app);
+	print_result("test_config_for_each_ini_line_retired_pointers", ok);
+
+	/* Record strings copied in the callback survive later records. */
+	const char *copy_app = "cfglinecopy";
+	ScanCopyCtx copy_ctx;
+	memset(&copy_ctx, 0, sizeof(copy_ctx));
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	int copy_ok = write_ini_fixture_content_for(
+		copy_app, "alpha = first\nbeta = second\n");
+	Config copy_cfg = { 0 };
+	ErrorResult copy_init = { 0 };
+	if (copy_ok) {
+		copy_init = test_config_init(&copy_cfg, copy_app, 0, NULL);
+		copy_ok = fun_error_is_ok(copy_init);
+	}
+	if (copy_ok) {
+		size_tResult copied = fun_config_for_each_ini_line(
+			&copy_cfg, scan_copy_first_entry_visitor, &copy_ctx);
+		copy_ok = fun_error_is_ok(copied.error) && copied.value == 2 &&
+				  copy_ctx.copied &&
+				  fun_string_compare(copy_ctx.key, "alpha") == 0 &&
+				  fun_string_compare(copy_ctx.value, "first") == 0;
+	}
+	if (fun_error_is_ok(copy_init))
+		fun_config_destroy(&copy_cfg);
+	remove_ini_fixture_for(copy_app);
+	print_result("test_config_for_each_ini_line_copied_strings", copy_ok);
+}
+
+static void test_config_for_each_ini_line_seams(void)
+{
+	const char *app = "cfgline";
+	ErrorResult setup_err = fun_error_result(
+		ERROR_CODE_MEMORY_ALLOCATION_FAILED, "seam scan setup");
+	ErrorResult read_err =
+		fun_error_result(ERROR_CODE_PERMISSION_DENIED, "seam scan read");
+	ErrorResult close_err =
+		fun_error_result(ERROR_CODE_FILE_IO_FAILED, "seam scan close");
+	ErrorResult dup0_err = fun_error_result(ERROR_CODE_MEMORY_ALLOCATION_FAILED,
+											"seam scan dup map");
+	ErrorResult dup1_err = fun_error_result(ERROR_CODE_MEMORY_ALLOCATION_FAILED,
+											"seam scan dup key");
+	ErrorResult dup2_err =
+		fun_error_result(ERROR_CODE_HASHMAP_FULL, "seam scan dup put");
+	ScanLog log;
+	size_tResult walk = { 0 };
+	fun_config_test_reset_ini_seams();
+	/* Run seam cases with an explicit Config so state is observable. */
+	remove_ini_fixture_for(app);
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	int ok = write_ini_fixture_content_for(app, "a = 1\nb = 2\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	if (ok) {
+		init_err = test_config_init(&cfg, app, 0, NULL);
+		ok = fun_error_is_ok(init_err);
+	}
+	if (ok) {
+		fun_config_test_fail_scan_setup(1, setup_err);
+		memset(&log, 0, sizeof(log));
+		walk = fun_config_for_each_ini_line(&cfg, scan_log_visitor, &log);
+		ok = walk.error.code == setup_err.code &&
+			 walk.error.message == setup_err.message && walk.value == 0 &&
+			 log.total == 0 && cfg.ini_stream == NULL;
+	}
+	if (ok) {
+		/* Setup error takes precedence over a close seam error. */
+		fun_config_test_fail_scan_setup(1, setup_err);
+		fun_config_test_fail_scan_close(1, close_err);
+		memset(&log, 0, sizeof(log));
+		walk = fun_config_for_each_ini_line(&cfg, scan_log_visitor, &log);
+		ok = walk.error.code == setup_err.code &&
+			 walk.error.message == setup_err.message && walk.value == 0;
+	}
+	fun_test_platform_report("test_config_for_each_ini_line_seam_setup", ok,
+							 &passed, &failed);
+
+	if (ok) {
+		/* Close failure when no earlier error exists. */
+		fun_config_test_reset_ini_seams();
+		fun_config_test_fail_scan_close(1, close_err);
+		memset(&log, 0, sizeof(log));
+		walk = fun_config_for_each_ini_line(&cfg, scan_log_visitor, &log);
+		ok = walk.error.code == close_err.code &&
+			 walk.error.message == close_err.message && walk.value == 2 &&
+			 log.total == 2;
+	}
+	if (ok) {
+		fun_config_test_fail_scan_close(1, close_err);
+		memset(&log, 0, sizeof(log));
+		log.stop_after = 1;
+		walk = fun_config_for_each_ini_line(&cfg, scan_log_visitor, &log);
+		ok = walk.error.code == close_err.code && walk.value == 1 &&
+			 log.total == 1;
+	}
+	fun_test_platform_report("test_config_for_each_ini_line_seam_close", ok,
+							 &passed, &failed);
+
+	/* Read failure on the second chunk: 64 records delivered, handle closed. */
+	size_t chunk_len = 4096;
+	size_t total_len = chunk_len + 32;
+	char *chunked = (char *)malloc(total_len);
+	int read_ok = 0;
+	if (chunked) {
+		size_t pos = 0;
+		const char *first = "first = 1";
+		for (size_t i = 0; first[i]; i++)
+			chunked[pos++] = first[i];
+		while (pos < 63)
+			chunked[pos++] = ' ';
+		chunked[pos++] = '\n';
+		while (pos < chunk_len) {
+			chunked[pos++] = '#';
+			chunked[pos++] = ' ';
+			for (size_t i = 0; i < 61; i++)
+				chunked[pos++] = 'x';
+			chunked[pos++] = '\n';
+		}
+		const char *second = "second = 2\n";
+		for (size_t i = 0; second[i]; i++)
+			chunked[pos++] = second[i];
+		if (ok) {
+			fun_config_test_reset_ini_seams();
+			if (write_file_bytes(cfg.ini_path_buf, chunked, pos)) {
+				fun_config_test_fail_scan_close(1, close_err);
+				memset(&log, 0, sizeof(log));
+				log.arm_read_on_total = 1;
+				log.arm_read_error = read_err;
+				walk =
+					fun_config_for_each_ini_line(&cfg, scan_log_visitor, &log);
+				read_ok = walk.error.code == read_err.code &&
+						  walk.error.message == read_err.message &&
+						  walk.value == 64 && log.total == 64 &&
+						  log.last_line == 64 &&
+						  scan_entry_is(&log.recs[0], 1, "first", "1", 0);
+			}
+		}
+		free(chunked);
+	}
+	fun_test_platform_report("test_config_for_each_ini_line_seam_read", read_ok,
+							 &passed, &failed);
+
+	/* Duplicate-map stages 0/1/2 fail before the first ENTRY is delivered. */
+	const char *dup_names[3] = { "map", "key_alloc", "put" };
+	ErrorResult dup_errs[3] = { dup0_err, dup1_err, dup2_err };
+	const char *dup_fixture = "; c\n\nk = 1\nk = 2\n";
+	for (int stage = 0; stage < 3; stage++) {
+		int stage_ok = fun_error_is_ok(init_err) &&
+					   write_file_bytes(cfg.ini_path_buf, dup_fixture,
+										sizeof("; c\n\nk = 1\nk = 2\n") - 1);
+		if (stage_ok) {
+			fun_config_test_reset_ini_seams();
+			fun_config_test_fail_scan_duplicate(stage, 1, dup_errs[stage]);
+			memset(&log, 0, sizeof(log));
+			walk = fun_config_for_each_ini_line(&cfg, scan_log_visitor, &log);
+			stage_ok = walk.error.code == dup_errs[stage].code &&
+					   walk.error.message == dup_errs[stage].message &&
+					   walk.value == 2 && log.total == 2;
+		}
+		if (stage_ok) {
+			/* Seam consumed: next scan succeeds and frees its map. */
+			memset(&log, 0, sizeof(log));
+			walk = fun_config_for_each_ini_line(&cfg, scan_log_visitor, &log);
+			stage_ok = fun_error_is_ok(walk.error) && walk.value == 4 &&
+					   log.total == 4 &&
+					   scan_entry_is(&log.recs[2], 3, "k", "1", 0) &&
+					   scan_entry_is(&log.recs[3], 4, "k", "2", 1);
+		}
+		char name[96];
+		snprintf(name, sizeof(name),
+				 "test_config_for_each_ini_line_seam_dup_%s", dup_names[stage]);
+		fun_test_platform_report(name, stage_ok, &passed, &failed);
+	}
+	fun_config_test_reset_ini_seams();
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+}
+
+/* ------------------------------------------------------------------
+ * INI validation helper tests
+ * ------------------------------------------------------------------ */
+
+typedef struct {
+	FunConfigIniIssueKind kind;
+	size_t line;
+	int has_key;
+	char key[320];
+} IssueRec;
+
+typedef struct {
+	size_t total;
+	size_t calls;
+	size_t stop_after;
+	size_t arm_read_on_total;
+	ErrorResult arm_read_error;
+	IssueRec recs[16];
+} IssueLog;
+
+static bool issue_log_visitor(const FunConfigIniIssue *issue, void *context)
+{
+	IssueLog *log = (IssueLog *)context;
+	log->calls++;
+	if (!issue)
+		return true;
+	log->total++;
+	if (log->total <= 16) {
+		IssueRec *r = &log->recs[log->total - 1];
+		memset(r, 0, sizeof(*r));
+		r->kind = issue->kind;
+		r->line = issue->line;
+		r->has_key = issue->key != NULL;
+		if (issue->key)
+			scan_copy_str(r->key, sizeof(r->key), issue->key);
+	}
+	if (log->arm_read_on_total > 0 && log->total == log->arm_read_on_total) {
+		log->arm_read_on_total = 0;
+		fun_config_test_fail_scan_read(1, log->arm_read_error);
+	}
+	if (log->stop_after > 0 && log->total >= log->stop_after)
+		return false;
+	return true;
+}
+
+static int validate_fixture_bytes(const char *app, const void *content,
+								  size_t content_len, size_t stop_after,
+								  IssueLog *log, size_tResult *result)
+{
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	char path[INI_FIXTURE_MAX_PATH];
+	if (!ini_fixture_path_for(app, path, sizeof(path)))
+		return 0;
+	(void)remove(path);
+	if (!write_file_bytes(path, content, content_len))
+		return 0;
+	Config cfg = { 0 };
+	ErrorResult init_err = test_config_init(&cfg, app, 0, NULL);
+	if (fun_error_is_error(init_err)) {
+		(void)remove(path);
+		return 0;
+	}
+	memset(log, 0, sizeof(*log));
+	log->stop_after = stop_after;
+	*result = fun_config_validate_ini(&cfg, issue_log_visitor, log);
+	fun_config_destroy(&cfg);
+	(void)remove(path);
+	return 1;
+}
+
+static int validate_fixture_cstr(const char *app, const char *content,
+								 size_t stop_after, IssueLog *log,
+								 size_tResult *result)
+{
+	return validate_fixture_bytes(app, content, fun_string_length(content),
+								  stop_after, log, result);
+}
+
+static void test_config_validate_ini_issues_and_clean(void)
+{
+	const char *app = "cfgvalidate";
+	size_t cap = 12000;
+	char *content = (char *)malloc(cap);
+	if (!content) {
+		print_result("test_config_validate_ini_issues_order", 0);
+		return;
+	}
+	size_t pos = 0;
+#define VALIDATE_APPEND(text)              \
+	do {                                   \
+		for (size_t i = 0; (text)[i]; i++) \
+			content[pos++] = (text)[i];    \
+	} while (0)
+	VALIDATE_APPEND("dup = one\n"); /* line 1 */
+	VALIDATE_APPEND("; c\n"); /* line 2 */
+	VALIDATE_APPEND("\n"); /* line 3 */
+	VALIDATE_APPEND("dup = two\n"); /* line 4 duplicate */
+	VALIDATE_APPEND("malformed line\n"); /* line 5 */
+	VALIDATE_APPEND(" = empty\n"); /* line 6 */
+	for (size_t i = 0; i < (size_t)CONFIG_INI_KEY_MAX + 1; i++)
+		content[pos++] = 'k'; /* line 7 */
+	VALIDATE_APPEND(" = v\n");
+	VALIDATE_APPEND("vlong = "); /* line 8 */
+	for (size_t i = 0; i < (size_t)CONFIG_INI_VALUE_MAX + 1; i++)
+		content[pos++] = 'v';
+	content[pos++] = '\n';
+	for (size_t i = 0; i < (size_t)CONFIG_INI_LINE_MAX + 100; i++)
+		content[pos++] = 'z'; /* line 9 */
+	content[pos++] = '\n';
+	VALIDATE_APPEND("dup = three\n"); /* line 10 duplicate */
+
+	IssueLog log;
+	size_tResult result = { 0 };
+	int ok = validate_fixture_bytes(app, content, pos, 0, &log, &result);
+	ok = ok && fun_error_is_ok(result.error) && result.value == 7 &&
+		 log.total == 7 && log.calls == 7 &&
+		 log.recs[0].kind == FUN_CONFIG_INI_ISSUE_DUPLICATE_KEY &&
+		 log.recs[0].line == 4 && log.recs[0].has_key &&
+		 fun_string_compare(log.recs[0].key, "dup") == 0 &&
+		 log.recs[1].kind == FUN_CONFIG_INI_ISSUE_MALFORMED_LINE &&
+		 log.recs[1].line == 5 && !log.recs[1].has_key &&
+		 log.recs[2].kind == FUN_CONFIG_INI_ISSUE_EMPTY_KEY &&
+		 log.recs[2].line == 6 && !log.recs[2].has_key &&
+		 log.recs[3].kind == FUN_CONFIG_INI_ISSUE_KEY_TOO_LONG &&
+		 log.recs[3].line == 7 && !log.recs[3].has_key &&
+		 log.recs[4].kind == FUN_CONFIG_INI_ISSUE_VALUE_TOO_LONG &&
+		 log.recs[4].line == 8 && !log.recs[4].has_key &&
+		 log.recs[5].kind == FUN_CONFIG_INI_ISSUE_LINE_TOO_LONG &&
+		 log.recs[5].line == 9 && !log.recs[5].has_key &&
+		 log.recs[6].kind == FUN_CONFIG_INI_ISSUE_DUPLICATE_KEY &&
+		 log.recs[6].line == 10 && log.recs[6].has_key &&
+		 fun_string_compare(log.recs[6].key, "dup") == 0;
+	free(content);
+#undef VALIDATE_APPEND
+	print_result("test_config_validate_ini_issues_order", ok);
+
+	/* Cascade reads still keep the first duplicate value. */
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	int cascade_ok =
+		write_ini_fixture_content_for(app, "dup = one\ndup = two\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	if (cascade_ok) {
+		init_err = test_config_init(&cfg, app, 0, NULL);
+		cascade_ok = fun_error_is_ok(init_err);
+	}
+	if (cascade_ok) {
+		StringResult first = fun_config_get_string(&cfg, "dup");
+		cascade_ok = fun_error_is_ok(first.error) &&
+					 fun_string_compare(first.value, "one") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+	print_result("test_config_validate_ini_cascade_first_wins", cascade_ok);
+
+	/* Clean file has zero issues and never invokes the visitor. */
+	IssueLog clean_log;
+	size_tResult clean_res = { 0 };
+	int clean_ok =
+		validate_fixture_cstr(app, "; comment\n\nname = demo\nother = value\n",
+							  0, &clean_log, &clean_res) &&
+		fun_error_is_ok(clean_res.error) && clean_res.value == 0 &&
+		clean_log.total == 0 && clean_log.calls == 0;
+	print_result("test_config_validate_ini_clean_file", clean_ok);
+
+	/* Early stop counts the stopping issue. */
+	IssueLog stop_log;
+	size_tResult stop_res = { 0 };
+	int stop_ok = validate_fixture_cstr(app, "k = 1\nk = 2\nmalformed\n", 1,
+										&stop_log, &stop_res) &&
+				  fun_error_is_ok(stop_res.error) && stop_res.value == 1 &&
+				  stop_log.total == 1 && stop_log.calls == 1 &&
+				  stop_log.recs[0].kind == FUN_CONFIG_INI_ISSUE_DUPLICATE_KEY &&
+				  stop_log.recs[0].line == 2;
+	print_result("test_config_validate_ini_early_stop", stop_ok);
+
+	/* NULL arguments. */
+	Config null_cfg = { 0 };
+	size_tResult null_cfg_res =
+		fun_config_validate_ini(NULL, issue_log_visitor, &clean_log);
+	size_tResult null_fn_res =
+		fun_config_validate_ini(&null_cfg, NULL, &clean_log);
+	int null_ok = null_cfg_res.error.code == ERROR_CODE_NULL_POINTER &&
+				  null_cfg_res.value == 0 &&
+				  null_fn_res.error.code == ERROR_CODE_NULL_POINTER &&
+				  null_fn_res.value == 0;
+	print_result("test_config_validate_ini_null_arguments", null_ok);
+}
+
+static void test_config_validate_ini_absent_and_errors(void)
+{
+	const char *app = "cfgvalabs";
+	IssueLog log;
+	size_tResult result = { 0 };
+
+	/* Uncaptured path. */
+	Config uncaptured = { 0 };
+	memset(&log, 0, sizeof(log));
+	result = fun_config_validate_ini(&uncaptured, issue_log_visitor, &log);
+	int uncaptured_ok = fun_error_is_ok(result.error) && result.value == 0 &&
+						log.total == 0 && log.calls == 0;
+	fun_test_platform_report("test_config_validate_ini_absent_uncaptured",
+							 uncaptured_ok, &passed, &failed);
+
+	/* Missing path. */
+	remove_ini_fixture_for(app);
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	Config missing_cfg = { 0 };
+	ErrorResult init_err = test_config_init(&missing_cfg, app, 0, NULL);
+	memset(&log, 0, sizeof(log));
+	result = fun_config_validate_ini(&missing_cfg, issue_log_visitor, &log);
+	int missing_ok = fun_error_is_ok(init_err) &&
+					 fun_error_is_ok(result.error) && result.value == 0 &&
+					 log.total == 0 && log.calls == 0;
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&missing_cfg);
+	fun_test_platform_report("test_config_validate_ini_absent_missing",
+							 missing_ok, &passed, &failed);
+
+	char dir[CONFIG_PATH_MAX];
+	int dir_ok =
+		fun_test_ini_write_make_scratch_dir("valabs", dir, sizeof(dir));
+	int dir_target_ok = 0;
+	if (dir_ok) {
+		char dpath[CONFIG_PATH_MAX + 64];
+		if (int_join_path(dpath, sizeof(dpath), dir, "dir.ini") &&
+			fun_test_ini_write_make_dir(dpath)) {
+			Config dcfg;
+			memset(&log, 0, sizeof(log));
+			if (int_forge_config(&dcfg, dpath))
+				result =
+					fun_config_validate_ini(&dcfg, issue_log_visitor, &log);
+			dir_target_ok = fun_error_is_ok(result.error) &&
+							result.value == 0 && log.total == 0 &&
+							log.calls == 0 && path_file_exists(dpath);
+		}
+	}
+	fun_test_platform_report("test_config_validate_ini_absent_directory",
+							 dir_target_ok, &passed, &failed);
+
+	if (!fun_test_ini_write_can_fifo()) {
+		print_skip("test_config_validate_ini_absent_fifo "
+				   "(FIFO unsupported on Windows)");
+	} else {
+		int fifo_ok = 0;
+		if (dir_ok) {
+			char fpath[CONFIG_PATH_MAX + 64];
+			if (int_join_path(fpath, sizeof(fpath), dir, "fifo.ini") &&
+				fun_test_ini_write_make_fifo(fpath)) {
+				Config fcfg;
+				memset(&log, 0, sizeof(log));
+				if (int_forge_config(&fcfg, fpath))
+					result =
+						fun_config_validate_ini(&fcfg, issue_log_visitor, &log);
+				fifo_ok = fun_error_is_ok(result.error) && result.value == 0 &&
+						  log.total == 0 && log.calls == 0 &&
+						  path_file_exists(fpath);
+			}
+		}
+		fun_test_platform_report("test_config_validate_ini_absent_fifo",
+								 fifo_ok, &passed, &failed);
+	}
+
+	if (!fun_test_ini_write_can_symlink()) {
+		print_skip("test_config_validate_ini_absent_symlink "
+				   "(symlink privilege unavailable)");
+	} else {
+		int sym_ok = 0;
+		if (dir_ok) {
+			char lpath[CONFIG_PATH_MAX + 64];
+			char vpath[CONFIG_PATH_MAX + 64];
+			if (int_join_path(lpath, sizeof(lpath), dir, "link.ini") &&
+				int_join_path(vpath, sizeof(vpath), dir, "victim.ini") &&
+				int_write_text(vpath, "k = 1\nk = 2\n") &&
+				fun_test_ini_write_make_symlink(vpath, lpath)) {
+				Config scfg;
+				memset(&log, 0, sizeof(log));
+				if (int_forge_config(&scfg, lpath))
+					result =
+						fun_config_validate_ini(&scfg, issue_log_visitor, &log);
+				sym_ok = fun_error_is_ok(result.error) && result.value == 0 &&
+						 log.total == 0 && log.calls == 0 &&
+						 path_file_exists(lpath) &&
+						 int_file_equals_text(vpath, "k = 1\nk = 2\n");
+			}
+		}
+		fun_test_platform_report("test_config_validate_ini_absent_symlink",
+								 sym_ok, &passed, &failed);
+	}
+	if (dir_ok)
+		(void)fun_test_ini_write_remove_tree(dir);
+
+	/* Unreadable open error. */
+	if (fun_test_ini_write_is_privileged()) {
+		print_skip("test_config_validate_ini_unreadable "
+				   "(privileged runner bypasses permissions)");
+	} else {
+		char udir[CONFIG_PATH_MAX];
+		char upath[LAZY_TEST_MAX_PATH];
+		int uok = fun_test_ini_write_make_scratch_dir("valunread", udir,
+													  sizeof(udir)) &&
+				  int_join_path(upath, sizeof(upath), udir, "valunread.ini") &&
+				  int_write_text(upath, "k = 1\nk = 2\n");
+		if (!uok || !fun_test_ini_write_make_unreadable(upath)) {
+			print_skip("test_config_validate_ini_unreadable "
+					   "(fixture unavailable)");
+			(void)fun_test_ini_write_restore_readable(upath);
+			(void)fun_test_ini_write_remove_tree(udir);
+		} else {
+			init_mock_env();
+			fun_arch_set_envp(mock_env);
+			Config ucfg = { 0 };
+			ErrorResult uinit =
+				lazy_init_in_dir(udir, "valunread", 0, NULL, &ucfg);
+			memset(&log, 0, sizeof(log));
+			result = fun_config_validate_ini(&ucfg, issue_log_visitor, &log);
+			uok = fun_error_is_ok(uinit) &&
+				  result.error.code == ERROR_CODE_PERMISSION_DENIED &&
+				  result.value == 0 && log.total == 0 && log.calls == 0;
+			if (fun_error_is_ok(uinit))
+				fun_config_destroy(&ucfg);
+			(void)fun_test_ini_write_restore_readable(upath);
+			(void)fun_test_ini_write_remove_tree(udir);
+			fun_test_platform_report("test_config_validate_ini_unreadable", uok,
+									 &passed, &failed);
+		}
+	}
+}
+
+static void test_config_validate_ini_seams(void)
+{
+	const char *app = "cfgvalseam";
+	ErrorResult setup_err = fun_error_result(
+		ERROR_CODE_MEMORY_ALLOCATION_FAILED, "seam validate setup");
+	ErrorResult read_err =
+		fun_error_result(ERROR_CODE_PERMISSION_DENIED, "seam validate read");
+	ErrorResult close_err =
+		fun_error_result(ERROR_CODE_FILE_IO_FAILED, "seam validate close");
+	IssueLog log;
+	size_tResult result = { 0 };
+	fun_config_test_reset_ini_seams();
+
+	remove_ini_fixture_for(app);
+	init_mock_env();
+	fun_arch_set_envp(mock_env);
+	int ok = write_ini_fixture_content_for(app, "k = 1\nk = 2\nmalformed\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	if (ok) {
+		init_err = test_config_init(&cfg, app, 0, NULL);
+		ok = fun_error_is_ok(init_err);
+	}
+
+	/* Stream setup failure: zero issues, handle closed, lazy state intact. */
+	if (ok) {
+		fun_config_test_fail_scan_setup(1, setup_err);
+		memset(&log, 0, sizeof(log));
+		result = fun_config_validate_ini(&cfg, issue_log_visitor, &log);
+		ok = result.error.code == setup_err.code &&
+			 result.error.message == setup_err.message && result.value == 0 &&
+			 log.calls == 0 && cfg.ini_stream == NULL;
+	}
+	if (ok) {
+		fun_config_test_fail_scan_setup(1, setup_err);
+		fun_config_test_fail_scan_close(1, close_err);
+		memset(&log, 0, sizeof(log));
+		result = fun_config_validate_ini(&cfg, issue_log_visitor, &log);
+		ok = result.error.code == setup_err.code &&
+			 result.error.message == setup_err.message && result.value == 0;
+	}
+	fun_test_platform_report("test_config_validate_ini_seam_setup", ok, &passed,
+							 &failed);
+
+	/* Close failure passes through with issue count, earlier error wins. */
+	if (ok) {
+		fun_config_test_reset_ini_seams();
+		fun_config_test_fail_scan_close(1, close_err);
+		memset(&log, 0, sizeof(log));
+		result = fun_config_validate_ini(&cfg, issue_log_visitor, &log);
+		ok = result.error.code == close_err.code &&
+			 result.error.message == close_err.message && result.value == 2 &&
+			 log.total == 2;
+	}
+	if (ok) {
+		fun_config_test_fail_scan_close(1, close_err);
+		memset(&log, 0, sizeof(log));
+		log.stop_after = 1;
+		result = fun_config_validate_ini(&cfg, issue_log_visitor, &log);
+		ok = result.error.code == close_err.code && result.value == 1 &&
+			 log.total == 1;
+	}
+	fun_test_platform_report("test_config_validate_ini_seam_close", ok, &passed,
+							 &failed);
+
+	/* Read failure after one issue delivered; read beats close error. */
+	size_t chunk_len = 4096;
+	size_t total_len = chunk_len + 32;
+	char *chunked = (char *)malloc(total_len);
+	int read_ok = 0;
+	if (chunked) {
+		size_t pos = 0;
+		const char *l1 = "k = 1\n";
+		const char *l2 = "k = 2\n";
+		for (size_t i = 0; l1[i]; i++)
+			chunked[pos++] = l1[i];
+		for (size_t i = 0; l2[i]; i++)
+			chunked[pos++] = l2[i];
+		while (pos < chunk_len - 52) {
+			chunked[pos++] = '#';
+			chunked[pos++] = ' ';
+			for (size_t i = 0; i < 61; i++)
+				chunked[pos++] = 'x';
+			chunked[pos++] = '\n';
+		}
+		/* Final 52-byte comment row brings chunk to exactly 4096. */
+		chunked[pos++] = '#';
+		chunked[pos++] = ' ';
+		for (size_t i = 0; i < 49; i++)
+			chunked[pos++] = 'y';
+		chunked[pos++] = '\n';
+		const char *tail = "tail = ok\n";
+		for (size_t i = 0; tail[i]; i++)
+			chunked[pos++] = tail[i];
+		if (ok && pos > chunk_len &&
+			write_file_bytes(cfg.ini_path_buf, chunked, pos)) {
+			fun_config_test_reset_ini_seams();
+			fun_config_test_fail_scan_close(1, close_err);
+			memset(&log, 0, sizeof(log));
+			log.arm_read_on_total = 1;
+			log.arm_read_error = read_err;
+			result = fun_config_validate_ini(&cfg, issue_log_visitor, &log);
+			read_ok = result.error.code == read_err.code &&
+					  result.error.message == read_err.message &&
+					  result.value == 1 && log.total == 1 &&
+					  log.recs[0].kind == FUN_CONFIG_INI_ISSUE_DUPLICATE_KEY &&
+					  log.recs[0].line == 2 &&
+					  fun_string_compare(log.recs[0].key, "k") == 0;
+		}
+		free(chunked);
+	}
+	fun_test_platform_report("test_config_validate_ini_seam_read", read_ok,
+							 &passed, &failed);
+
+	/* Duplicate-map stages after one issue delivered (line 1 malformed). */
+	const char *dup_names[3] = { "map", "key_alloc", "put" };
+	ErrorResult dup_errs[3] = {
+		fun_error_result(ERROR_CODE_MEMORY_ALLOCATION_FAILED,
+						 "seam validate dup map"),
+		fun_error_result(ERROR_CODE_MEMORY_ALLOCATION_FAILED,
+						 "seam validate dup key"),
+		fun_error_result(ERROR_CODE_HASHMAP_FULL, "seam validate dup put"),
+	};
+	const char *malformed_fixture = "malformed\nk = 1\nk = 2\n";
+	for (int stage = 0; stage < 3; stage++) {
+		int stage_ok =
+			fun_error_is_ok(init_err) &&
+			write_file_bytes(cfg.ini_path_buf, malformed_fixture,
+							 sizeof("malformed\nk = 1\nk = 2\n") - 1);
+		if (stage_ok) {
+			fun_config_test_reset_ini_seams();
+			fun_config_test_fail_scan_duplicate(stage, 1, dup_errs[stage]);
+			memset(&log, 0, sizeof(log));
+			result = fun_config_validate_ini(&cfg, issue_log_visitor, &log);
+			stage_ok = result.error.code == dup_errs[stage].code &&
+					   result.error.message == dup_errs[stage].message &&
+					   result.value == 1 && log.total == 1 &&
+					   log.recs[0].kind ==
+						   FUN_CONFIG_INI_ISSUE_MALFORMED_LINE &&
+					   log.recs[0].line == 1;
+		}
+		char name[96];
+		snprintf(name, sizeof(name), "test_config_validate_ini_seam_dup_%s",
+				 dup_names[stage]);
+		fun_test_platform_report(name, stage_ok, &passed, &failed);
+	}
+	fun_config_test_reset_ini_seams();
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	remove_ini_fixture_for(app);
+}
+
+static void test_config_validate_ini_isolation_and_lifetime(void)
+{
+	const char *app = "cfglazyvaliso";
+	fun_config_test_reset_ini_seams();
+	char *content = lazy_build_gap_content("first = one\n", 6144,
+										   "second = two\nsecond = three\n");
+	Config cfg = { 0 };
+	ErrorResult init_err = { 0 };
+	int ok = content && lazy_prepare_app(app, content, &cfg, &init_err);
+	if (ok) {
+		StringResult first = fun_config_get_string(&cfg, "first");
+		fun_config_test_fail_entry_alloc(1,
+										 ERROR_RESULT_MEMORY_ALLOCATION_FAILED);
+		StringResult failed = fun_config_get_string(&cfg, "second");
+		ConfigIniTestState before = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &before);
+		ok = fun_error_is_ok(first.error) &&
+			 fun_string_compare(first.value, "one") == 0 &&
+			 failed.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 before.failure_code == ERROR_CODE_MEMORY_ALLOCATION_FAILED;
+		IssueLog log;
+		memset(&log, 0, sizeof(log));
+		size_tResult validated =
+			fun_config_validate_ini(&cfg, issue_log_visitor, &log);
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&cfg, &after);
+		ok = ok && fun_error_is_ok(validated.error) && validated.value == 1 &&
+			 log.total == 1 &&
+			 log.recs[0].kind == FUN_CONFIG_INI_ISSUE_DUPLICATE_KEY &&
+			 log.recs[0].line == 99 &&
+			 fun_string_compare(log.recs[0].key, "second") == 0 &&
+			 before.has_stream == after.has_stream &&
+			 before.handle_open == after.handle_open &&
+			 before.has_stamp == after.has_stamp &&
+			 before.complete == after.complete &&
+			 before.absent == after.absent &&
+			 before.input_end == after.input_end &&
+			 before.parsed_bytes == after.parsed_bytes &&
+			 before.failure_code == after.failure_code;
+		StringResult still_sticky = fun_config_get_string(&cfg, "second");
+		StringResult hit = fun_config_get_string(&cfg, "first");
+		ok = ok &&
+			 still_sticky.error.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
+			 fun_error_is_ok(hit.error) &&
+			 fun_string_compare(hit.value, "one") == 0;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&cfg);
+	fun_config_test_reset_ini_seams();
+	remove_ini_fixture_for(app);
+	free(content);
+	print_result("test_config_validate_ini_state_isolation", ok);
+
+	/* Retired INI pointers stay valid after reload and validation. */
+	const char *old_app = "cfglazyvalold";
+	Config old_cfg = { 0 };
+	init_err = (ErrorResult){ 0 };
+	ok = lazy_prepare_app(old_app, "key = oldval\nother = keep\n", &old_cfg,
+						  &init_err);
+	if (ok) {
+		StringResult old_get = fun_config_get_string(&old_cfg, "key");
+		LazyPointerCapture capture = { "key", NULL, NULL };
+		size_tResult walk =
+			fun_config_for_each_ini(&old_cfg, lazy_capture_visitor, &capture);
+		ok = fun_error_is_ok(old_get.error) &&
+			 fun_string_compare(old_get.value, "oldval") == 0 &&
+			 fun_error_is_ok(walk.error) && capture.key_ptr != NULL &&
+			 capture.value_ptr != NULL;
+		ok = ok && lazy_write_fixture_in_place(old_app, "key = newval\n");
+		StringResult updated = fun_config_get_string(&old_cfg, "key");
+		ConfigIniTestState before = { 0 };
+		(void)fun_config_test_get_ini_state(&old_cfg, &before);
+		IssueLog log;
+		memset(&log, 0, sizeof(log));
+		size_tResult validated =
+			fun_config_validate_ini(&old_cfg, issue_log_visitor, &log);
+		ConfigIniTestState after = { 0 };
+		(void)fun_config_test_get_ini_state(&old_cfg, &after);
+		ok = ok && fun_error_is_ok(updated.error) &&
+			 fun_string_compare(updated.value, "newval") == 0 &&
+			 fun_error_is_ok(validated.error) && validated.value == 0 &&
+			 log.calls == 0 &&
+			 fun_string_compare(capture.key_ptr, "key") == 0 &&
+			 fun_string_compare(capture.value_ptr, "oldval") == 0 &&
+			 before.parsed_bytes == after.parsed_bytes &&
+			 before.complete == after.complete &&
+			 before.handle_open == after.handle_open &&
+			 before.failure_code == after.failure_code;
+	}
+	if (fun_error_is_ok(init_err))
+		fun_config_destroy(&old_cfg);
+	remove_ini_fixture_for(old_app);
+	print_result("test_config_validate_ini_retired_pointers", ok);
+
+	/* Copied issue key survives later issues and callback return. */
+	const char *copy_app = "cfgvalcopy";
+	IssueLog copy_log;
+	size_tResult copy_res = { 0 };
+	int copy_ok = validate_fixture_cstr(copy_app, "dup = 1\ndup = 2\ndup = 3\n",
+										0, &copy_log, &copy_res) &&
+				  fun_error_is_ok(copy_res.error) && copy_res.value == 2 &&
+				  copy_log.total == 2 && copy_log.recs[0].has_key &&
+				  fun_string_compare(copy_log.recs[0].key, "dup") == 0 &&
+				  copy_log.recs[1].has_key &&
+				  fun_string_compare(copy_log.recs[1].key, "dup") == 0 &&
+				  copy_log.recs[0].line == 2 && copy_log.recs[1].line == 3;
+	print_result("test_config_validate_ini_copied_key", copy_ok);
+}
+
+/* ------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------ */
 int main(int argc, char **argv)
@@ -8178,6 +11298,8 @@ int main(int argc, char **argv)
 	test_config_ini_lexer_leading_blanks();
 	test_config_ini_large_file_loaded();
 	test_config_ini_lexer_split_boundaries();
+	test_ini_lexer_record_split_boundaries();
+	test_ini_lexer_record_rules();
 	test_config_global_null_before_init();
 
 	/* Ownership, cascade, identity, path limits and seams */
@@ -8337,6 +11459,29 @@ int main(int argc, char **argv)
 	test_ini_writer_large_past_read_cap();
 	test_ini_writer_near_limit_temp_path();
 
+	/* INI key removal */
+	test_ini_writer_validate_key_unit();
+	test_config_remove_ini_null_and_invalid_key();
+	test_config_remove_ini_existing_key();
+	test_config_remove_ini_all_duplicate_lines();
+	test_config_remove_ini_duplicate_reload_not_found();
+	test_config_remove_ini_only_line_empty_file();
+	test_config_remove_ini_empty_value_lines();
+	test_config_remove_ini_mixed_bytes_preserved();
+	test_config_remove_ini_crlf_no_stray();
+	test_config_remove_ini_unterminated_final_line();
+	test_config_remove_ini_nul_tail_preserved();
+	test_config_remove_ini_only_matching_key_set();
+	test_config_remove_ini_overlong_key_line();
+	test_config_remove_ini_noop_no_temp();
+	test_config_remove_ini_absent_paths();
+	test_config_remove_ini_readonly_dir();
+	test_config_remove_ini_ops_failures();
+	test_config_remove_ini_target_races();
+	test_config_remove_ini_sync_and_source_close();
+	test_config_remove_ini_temp_naming_and_collision();
+	test_config_remove_ini_metadata_preserved();
+
 	/* Lazy INI loading, sticky errors, invalidation, guard and destroy */
 	test_config_lazy_deferred_open_deleted();
 	test_config_lazy_atomic_replace_before_open();
@@ -8361,6 +11506,27 @@ int main(int argc, char **argv)
 	test_config_lazy_post_write_inplace_undetected();
 	test_config_lazy_set_ini_clears_sticky();
 	test_config_lazy_set_ini_close_failure_branches();
+	test_config_lazy_remove_ini_zero_stream_and_stale();
+	test_config_lazy_remove_ini_incomplete_reopen();
+	test_config_lazy_remove_ini_sticky_clear();
+	test_config_lazy_remove_ini_failed_untouched();
+	test_config_lazy_remove_ini_close_failure_branches();
+
+	/* Line-numbered INI scanner */
+	test_config_for_each_ini_line_records_order_and_stop();
+	test_config_for_each_ini_line_duplicates_and_case();
+	test_config_for_each_ini_line_ignored_reasons();
+	test_config_for_each_ini_line_final_edges();
+	test_config_for_each_ini_line_cap();
+	test_config_for_each_ini_line_lazy_and_absence();
+	test_config_for_each_ini_line_isolation_and_copies();
+	test_config_for_each_ini_line_seams();
+
+	/* INI validation helper */
+	test_config_validate_ini_issues_and_clean();
+	test_config_validate_ini_absent_and_errors();
+	test_config_validate_ini_seams();
+	test_config_validate_ini_isolation_and_lifetime();
 	test_config_lazy_guard_inplace_refresh();
 	test_config_lazy_guard_large_shift();
 	test_config_lazy_guard_atomic_replace_snapshot();
