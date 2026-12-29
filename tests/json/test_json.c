@@ -217,25 +217,42 @@ static void test_literals(void)
 
 static void test_string_escapes(void)
 {
+	// Raw-span contract: length is the raw byte count between the quotes,
+	// with escapes intact.
 	char data[] = "\"he\\\"llo\"";
 	FunJsonState state;
 	fun_json_init(&state, data, fun_string_length(data));
 
 	FunJsonToken t;
-	fun_json_next(&state, &t);
-
-	// Non-mutating: value has raw bytes, length counts escaped chars as 1
-	int ok = (t.type == FUN_JSON_STRING && t.length == 6);
+	ErrorResult r = fun_json_next(&state, &t);
+	int ok =
+		(!fun_error_is_error(r) && t.type == FUN_JSON_STRING && t.length == 7 &&
+		 fun_memory_compare((Memory)t.value, (Memory) "he\\\"llo", 7).value ==
+			 0);
 
 	char data2[] = "\"a\\\\b\"";
 	fun_json_init(&state, data2, fun_string_length(data2));
-	fun_json_next(&state, &t);
-	ok = ok && (t.type == FUN_JSON_STRING && t.length == 3);
+	r = fun_json_next(&state, &t);
+	ok = ok && !fun_error_is_error(r) && t.type == FUN_JSON_STRING &&
+		 t.length == 4 &&
+		 fun_memory_compare((Memory)t.value, (Memory) "a\\\\b", 4).value == 0;
 
 	char data3[] = "\"line\\nbreak\"";
 	fun_json_init(&state, data3, fun_string_length(data3));
-	fun_json_next(&state, &t);
-	ok = ok && (t.type == FUN_JSON_STRING && t.length == 10);
+	r = fun_json_next(&state, &t);
+	ok = ok && !fun_error_is_error(r) && t.type == FUN_JSON_STRING &&
+		 t.length == 11 &&
+		 fun_memory_compare((Memory)t.value, (Memory) "line\\nbreak", 11)
+				 .value == 0;
+
+	char data4[] = "\"col1\\tcol2\"";
+	fun_json_init(&state, data4, fun_string_length(data4));
+	r = fun_json_next(&state, &t);
+	ok =
+		ok && !fun_error_is_error(r) && t.type == FUN_JSON_STRING &&
+		t.length == 10 &&
+		fun_memory_compare((Memory)t.value, (Memory) "col1\\tcol2", 10).value ==
+			0;
 
 	print_test_result("fun_json_next string escapes", ok);
 }
@@ -247,9 +264,11 @@ static void test_unicode_escape(void)
 	fun_json_init(&state, data, fun_string_length(data));
 
 	FunJsonToken t;
-	fun_json_next(&state, &t);
+	ErrorResult r = fun_json_next(&state, &t);
 
-	int ok = (t.type == FUN_JSON_STRING && t.length == 1);
+	int ok =
+		(!fun_error_is_error(r) && t.type == FUN_JSON_STRING && t.length == 6 &&
+		 fun_memory_compare((Memory)t.value, (Memory) "\\u0041", 6).value == 0);
 	print_test_result("fun_json_next unicode escape", ok);
 }
 
@@ -1491,7 +1510,7 @@ static void test_fabricated_state_unterminated_string(void)
 	FunJsonState state;
 	uint64_t base = 0;
 	poison_state(&state);
-	ErrorResult path = fun_json_init_at_path(&state, value, 11, "a", &base);
+	ErrorResult path = fun_json_init_at_path(&state, value, 10, "a", &base);
 	ok = ok && !fun_error_is_error(path);
 
 	if (!fun_error_is_error(path)) {
@@ -1761,6 +1780,1627 @@ static void test_init_at_path_guards(void)
 	print_test_result("fun_json_init_at_path boundary guards", ok);
 }
 
+// === Strict string validation and decoding ===
+
+static bool bytes_equal(const char *a, const char *b, uint64_t length)
+{
+	return fun_memory_compare((Memory)a, (Memory)b, (size_t)length).value == 0;
+}
+
+static const char SENTINEL_FILL[17] = "ZZZZZZZZZZZZZZZZ";
+
+static void fill_sentinel(char *buffer, uint64_t size)
+{
+	(void)fun_memory_copy((Memory)SENTINEL_FILL, (Memory)buffer, (size_t)size);
+}
+
+static bool sentinel_intact(const char *buffer, uint64_t size)
+{
+	return fun_memory_compare((Memory)buffer, (Memory)SENTINEL_FILL,
+							  (size_t)size)
+			   .value == 0;
+}
+
+static ErrorResult parse_root_string(const char *document, char *buffer,
+									 uint64_t capacity, FunJsonToken *token)
+{
+	uint64_t len = fun_string_length(document);
+	if (len > capacity)
+		return ERROR_RESULT_BUFFER_TOO_SMALL;
+	stream_copy_bytes(buffer, document, len);
+	FunJsonState state;
+	ErrorResult err = fun_json_init(&state, buffer, len);
+	if (fun_error_is_error(err))
+		return err;
+	return fun_json_next(&state, token);
+}
+
+static ErrorResult decode_document_string(const char *document, char *out,
+										  uint64_t out_size)
+{
+	char buffer[128];
+	FunJsonToken token;
+	ErrorResult err =
+		parse_root_string(document, buffer, sizeof(buffer), &token);
+	if (fun_error_is_error(err))
+		return err;
+	if (token.type != FUN_JSON_STRING)
+		return ERROR_RESULT_JSON_TYPE_MISMATCH;
+	return fun_json_token_copy_string(&token, out, out_size);
+}
+
+static ErrorResult oneshot_drain_error(const char *document, uint64_t length,
+									   StreamLog *log)
+{
+	char buffer[512];
+	if (length > sizeof(buffer))
+		return ERROR_RESULT_BUFFER_TOO_SMALL;
+	stream_copy_bytes(buffer, document, length);
+	FunJsonState state;
+	ErrorResult err = fun_json_init(&state, buffer, length);
+	if (fun_error_is_error(err))
+		return err;
+	StreamLog local;
+	if (log == NULL)
+		log = &local;
+	stream_log_reset(log);
+	FunJsonTokenType stop = FUN_JSON_INCOMPLETE;
+	return stream_drain(&state, log, &stop);
+}
+
+static int oneshot_error_code(const char *document, uint64_t length)
+{
+	StreamLog log;
+	ErrorResult err = oneshot_drain_error(document, length, &log);
+	return fun_error_is_error(err) ? err.code : 0;
+}
+
+static bool root_code_is(const char *document, int expected)
+{
+	return oneshot_error_code(document, fun_string_length(document)) ==
+		   expected;
+}
+
+static int validate_code(const char *document, uint64_t length)
+{
+	ErrorResult err = fun_json_validate(document, length);
+	return fun_error_is_error(err) ? err.code : 0;
+}
+
+static bool validate_string_is(const char *document, int expected)
+{
+	return validate_code(document, fun_string_length(document)) == expected;
+}
+
+static ErrorResult stream_prefix_error_code(const char *prefix,
+											uint64_t prefix_len)
+{
+	char window[256];
+	if (prefix_len > sizeof(window))
+		return ERROR_RESULT_BUFFER_TOO_SMALL;
+	stream_copy_bytes(window, prefix, prefix_len);
+	FunJsonState state;
+	ErrorResult err = fun_json_init(&state, window, 0);
+	if (fun_error_is_error(err))
+		return err;
+	err = fun_json_feed(&state, prefix_len);
+	if (fun_error_is_error(err))
+		return err;
+	StreamLog log;
+	stream_log_reset(&log);
+	FunJsonTokenType stop = FUN_JSON_TOKEN_END;
+	return stream_drain(&state, &log, &stop);
+}
+
+static ErrorResult stream_chunked_error_log(const char *document,
+											uint64_t length, uint64_t chunk,
+											StreamLog *log)
+{
+	char window[512];
+	uint64_t win = 0;
+	FunJsonState state;
+	ErrorResult err = fun_json_init(&state, window, 0);
+	if (fun_error_is_error(err))
+		return err;
+	stream_log_reset(log);
+	for (uint64_t fed = 0; fed < length;) {
+		uint64_t take = length - fed < chunk ? length - fed : chunk;
+		if (win + take > sizeof(window))
+			return ERROR_RESULT_BUFFER_TOO_SMALL;
+		stream_copy_bytes(window + win, document + fed, take);
+		win += take;
+		fed += take;
+		err = fun_json_feed(&state, win);
+		if (fun_error_is_error(err))
+			return err;
+		FunJsonTokenType stop = FUN_JSON_INCOMPLETE;
+		err = stream_drain(&state, log, &stop);
+		if (fun_error_is_error(err))
+			return err;
+		win = fun_json_compact(&state).value;
+	}
+	return ERROR_RESULT_NO_ERROR;
+}
+
+static bool stream_split_matches(const char *document, uint64_t length,
+								 uint64_t split, const StreamLog *base)
+{
+	char window[512];
+	if (length > sizeof(window))
+		return false;
+	stream_copy_bytes(window, document, split);
+	FunJsonState state;
+	if (fun_error_is_error(fun_json_init(&state, window, 0)))
+		return false;
+	if (fun_error_is_error(fun_json_feed(&state, split)))
+		return false;
+	StreamLog log;
+	stream_log_reset(&log);
+	FunJsonTokenType stop = FUN_JSON_TOKEN_END;
+	if (fun_error_is_error(stream_drain(&state, &log, &stop)))
+		return false;
+	if (stop != FUN_JSON_INCOMPLETE)
+		return false;
+	stream_copy_bytes(window + split, document + split, length - split);
+	if (fun_error_is_error(fun_json_feed(&state, length)))
+		return false;
+	if (fun_error_is_error(stream_drain(&state, &log, &stop)))
+		return false;
+	if (stop != FUN_JSON_TOKEN_END)
+		return false;
+	return stream_log_equal(base, &log);
+}
+
+static bool stream_all_splits_match(const char *document, uint64_t length,
+									const uint64_t *splits, uint64_t count)
+{
+	StreamLog base;
+	if (!stream_parse_oneshot(document, length, &base))
+		return false;
+	bool ok = true;
+	for (uint64_t i = 0; i < count; i++) {
+		bool matched = stream_split_matches(document, length, splits[i], &base);
+		if (!matched)
+			ok = false;
+	}
+	return ok;
+}
+
+static void test_strict_string_allowed_and_invalid_escapes(void)
+{
+	static const char allowed[] = "\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\t\\u0041\"";
+	static const char expected_raw[] = "a\\\"b\\\\c\\/d\\b\\f\\n\\r\\t\\u0041";
+	char buffer[128];
+	FunJsonToken t;
+	ErrorResult r = parse_root_string(allowed, buffer, sizeof(buffer), &t);
+	int ok = !fun_error_is_error(r) && t.type == FUN_JSON_STRING &&
+			 t.length == 26 && bytes_equal(t.value, expected_raw, 26);
+
+	ok = ok && root_code_is("\"a\\qb\"", ERROR_CODE_JSON_PARSE_ERROR);
+	ok = ok && root_code_is("\"a\\xb\"", ERROR_CODE_JSON_PARSE_ERROR);
+	print_test_result("strict string allowed and invalid escapes", ok);
+}
+
+static void test_strict_string_unicode_escapes(void)
+{
+	int ok = 1;
+	ok = ok && root_code_is("\"\\u12G4\"", ERROR_CODE_JSON_PARSE_ERROR);
+	ok = ok && root_code_is("\"\\u12\\\"4\"", ERROR_CODE_JSON_PARSE_ERROR);
+	ok = ok && root_code_is("\"\\u12\"", ERROR_CODE_JSON_PARSE_ERROR);
+	ok = ok && oneshot_error_code("\"\\u12", fun_string_length("\"\\u12")) ==
+				   ERROR_CODE_JSON_UNTERMINATED_STRING;
+	ok = ok && root_code_is("\"\\uDC00\"", ERROR_CODE_JSON_PARSE_ERROR);
+	ok = ok && root_code_is("\"\\uD800\"", ERROR_CODE_JSON_PARSE_ERROR);
+	ok = ok && root_code_is("\"\\uD800\\u0041\"", ERROR_CODE_JSON_PARSE_ERROR);
+	ok = ok && root_code_is("\"\\uD800x\"", ERROR_CODE_JSON_PARSE_ERROR);
+
+	char buffer[64];
+	FunJsonToken t;
+	ErrorResult r =
+		parse_root_string("\"\\uD83D\\uDE00\"", buffer, sizeof(buffer), &t);
+	ok = ok && !fun_error_is_error(r) && t.type == FUN_JSON_STRING &&
+		 t.length == 12 && bytes_equal(t.value, "\\uD83D\\uDE00", 12);
+	print_test_result("strict string unicode escapes and surrogates", ok);
+}
+
+static void test_strict_string_control_and_utf8(void)
+{
+	int ok = 1;
+	char c01[] = "\"a\x01"
+				 "b\"";
+	char c09[] = "\"a\tb\"";
+	char c0a[] = "\"a\nb\"";
+	ok = ok && oneshot_error_code(c01, sizeof(c01) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && oneshot_error_code(c09, sizeof(c09) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && oneshot_error_code(c0a, sizeof(c0a) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+
+	char u80[] = "\"a\x80"
+				 "b\"";
+	char uff[] = "\"a\xFF"
+				 "b\"";
+	char overlong[] = "\"\xC0\xAF\"";
+	char surrogate[] = "\"\xED\xA0\x80\"";
+	char too_high[] = "\"\xF4\x90\x80\x80\"";
+	char truncated[] = "\"\xC3\"";
+	ok = ok && oneshot_error_code(u80, sizeof(u80) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && oneshot_error_code(uff, sizeof(uff) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && oneshot_error_code(overlong, sizeof(overlong) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && oneshot_error_code(surrogate, sizeof(surrogate) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && oneshot_error_code(too_high, sizeof(too_high) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && oneshot_error_code(truncated, sizeof(truncated) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+
+	char buffer[64];
+	FunJsonToken t;
+	char hello_utf[] = "\"h\xC3\xA9"
+					   "llo\"";
+	ErrorResult r = parse_root_string(hello_utf, buffer, sizeof(buffer), &t);
+	ok = ok && !fun_error_is_error(r) && t.type == FUN_JSON_STRING &&
+		 t.length == 6 &&
+		 bytes_equal(t.value,
+					 "h\xC3\xA9"
+					 "llo",
+					 6);
+
+	char euro[] = "\"\xE2\x82\xAC\"";
+	r = parse_root_string(euro, buffer, sizeof(buffer), &t);
+	ok = ok && !fun_error_is_error(r) && t.type == FUN_JSON_STRING &&
+		 t.length == 3 && bytes_equal(t.value, "\xE2\x82\xAC", 3);
+
+	char emoji[] = "\"\xF0\x9F\x98\x80\"";
+	r = parse_root_string(emoji, buffer, sizeof(buffer), &t);
+	ok = ok && !fun_error_is_error(r) && t.type == FUN_JSON_STRING &&
+		 t.length == 4 && bytes_equal(t.value, "\xF0\x9F\x98\x80", 4);
+
+	print_test_result("strict string control bytes and UTF-8", ok);
+}
+
+static void test_strict_string_keys(void)
+{
+	int ok = 1;
+	char key_control[] = "{\"a\x01"
+						 "b\":1}";
+	char key_utf[] = "{\"\xFF\":1}";
+	ok = ok && root_code_is("{\"a\\q\":1}", ERROR_CODE_JSON_PARSE_ERROR);
+	ok = ok && oneshot_error_code(key_control, sizeof(key_control) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && oneshot_error_code(key_utf, sizeof(key_utf) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	print_test_result("strict KEY validation", ok);
+}
+
+static void test_unterminated_invalid_byte_wins(void)
+{
+	char value[] = "{\"a\":[1,\"x";
+	uint64_t invalid_length = sizeof(value);
+	StreamLog log;
+	ErrorResult err = oneshot_drain_error(value, invalid_length, &log);
+	int ok = fun_error_is_error(err) && err.code == ERROR_CODE_JSON_PARSE_ERROR;
+	ErrorResult valid_prefix = fun_json_validate(value, invalid_length - 1);
+	ok = ok && fun_error_is_error(valid_prefix) &&
+		 valid_prefix.code == ERROR_CODE_JSON_UNTERMINATED_STRING;
+	ErrorResult invalid = fun_json_validate(value, invalid_length);
+	ok = ok && fun_error_is_error(invalid) &&
+		 invalid.code == ERROR_CODE_JSON_PARSE_ERROR;
+
+	FunJsonState state;
+	uint64_t base = 0;
+	poison_state(&state);
+	ErrorResult path =
+		fun_json_init_at_path(&state, value, invalid_length, "a", &base);
+	ok = ok && !fun_error_is_error(path);
+	if (!fun_error_is_error(path)) {
+		StreamLog path_log;
+		stream_log_reset(&path_log);
+		FunJsonTokenType stop = FUN_JSON_INCOMPLETE;
+		ErrorResult path_err = stream_drain(&state, &path_log, &stop);
+		ok = ok && fun_error_is_error(path_err) &&
+			 path_err.code == ERROR_CODE_JSON_PARSE_ERROR;
+	}
+
+	char control[] = "\"a\x01"
+					 "b";
+	ok = ok && oneshot_error_code(control, sizeof(control) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	print_test_result("unterminated string invalid byte wins", ok);
+}
+
+static const char ESCAPED_STREAM_DOC[] =
+	"{\"esc\":\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\t\\u0041\","
+	"\"pair\":\"\\uD83D\\uDE00\","
+	"\"utf\":\"h\xC3\xA9llo\xE2\x82\xAC\xF0\x9F\x98\x80\"}";
+
+static void test_stream_string_escaped_equivalence(void)
+{
+	uint64_t length = sizeof(ESCAPED_STREAM_DOC) - 1;
+	StreamLog base;
+	StreamLog chunked;
+	static const uint64_t stream_sizes[] = { 1, 2, 3, 5, 7 };
+	static const uint64_t compact_sizes[] = { 4, 8 };
+	int ok = stream_parse_oneshot(ESCAPED_STREAM_DOC, length, &base) ? 1 : 0;
+
+	for (uint64_t i = 0; i < sizeof(stream_sizes) / sizeof(stream_sizes[0]);
+		 i++) {
+		bool matched = stream_parse_chunked(ESCAPED_STREAM_DOC, length,
+											stream_sizes[i], length, false,
+											&chunked, NULL);
+		if (matched)
+			matched = stream_log_equal(&base, &chunked);
+		if (!matched)
+			ok = 0;
+	}
+	for (uint64_t i = 0; i < sizeof(compact_sizes) / sizeof(compact_sizes[0]);
+		 i++) {
+		bool matched = stream_parse_chunked(ESCAPED_STREAM_DOC, length,
+											compact_sizes[i], length, true,
+											&chunked, NULL);
+		if (matched)
+			matched = stream_log_equal(&base, &chunked);
+		if (!matched)
+			ok = 0;
+	}
+	print_test_result("streaming escaped strings match one-shot", ok);
+}
+
+static void test_stream_string_split_positions(void)
+{
+	int ok = 1;
+	static const char simple_escape[] = "\"a\\nb\"";
+	static const uint64_t simple_splits[] = { 2, 3, 4, 5 };
+	ok = ok && stream_all_splits_match(simple_escape, sizeof(simple_escape) - 1,
+									   simple_splits, 4);
+
+	static const char unicode_escape[] = "\"\\u0041\"";
+	static const uint64_t unicode_splits[] = { 2, 3, 5, 6 };
+	ok = ok &&
+		 stream_all_splits_match(unicode_escape, sizeof(unicode_escape) - 1,
+								 unicode_splits, 4);
+
+	static const char surrogate_pair[] = "\"\\uD83D\\uDE00\"";
+	static const uint64_t surrogate_splits[] = { 2, 6, 7, 8, 9, 11 };
+	ok = ok &&
+		 stream_all_splits_match(surrogate_pair, sizeof(surrogate_pair) - 1,
+								 surrogate_splits, 6);
+
+	static const char utf8_two[] = "\"\xC3\xA9\"";
+	static const uint64_t two_splits[] = { 2 };
+	ok = ok &&
+		 stream_all_splits_match(utf8_two, sizeof(utf8_two) - 1, two_splits, 1);
+
+	static const char utf8_three[] = "\"\xE2\x82\xAC\"";
+	static const uint64_t three_splits[] = { 2, 3 };
+	ok = ok && stream_all_splits_match(utf8_three, sizeof(utf8_three) - 1,
+									   three_splits, 2);
+
+	static const char utf8_four[] = "\"\xF0\x9F\x98\x80\"";
+	static const uint64_t four_splits[] = { 2, 3, 4 };
+	ok = ok && stream_all_splits_match(utf8_four, sizeof(utf8_four) - 1,
+									   four_splits, 3);
+
+	print_test_result("streaming string splits yield incomplete", ok);
+}
+
+static void test_stream_string_unterminated_and_invalid(void)
+{
+	static const char prefix[] = "{\"a\":\"abc";
+	uint64_t prefix_len = sizeof(prefix) - 1;
+	char window[32];
+	stream_copy_bytes(window, prefix, prefix_len);
+	FunJsonState state;
+	ErrorResult err = fun_json_init(&state, window, 0);
+	int ok = !fun_error_is_error(err);
+	err = fun_json_feed(&state, prefix_len);
+	ok = ok && !fun_error_is_error(err);
+
+	FunJsonToken token;
+	err = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(err) && token.type == FUN_JSON_OBJECT_START;
+	err = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(err) && token.type == FUN_JSON_KEY;
+	err = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(err) && token.type == FUN_JSON_INCOMPLETE &&
+		 state._pending;
+	for (int i = 0; i < 3; i++) {
+		err = fun_json_next(&state, &token);
+		ok = ok && !fun_error_is_error(err) &&
+			 token.type == FUN_JSON_INCOMPLETE && state._pending;
+	}
+
+	stream_copy_bytes(window + prefix_len, "\"}", 2);
+	err = fun_json_feed(&state, prefix_len + 2);
+	ok = ok && !fun_error_is_error(err);
+	StreamLog log;
+	stream_log_reset(&log);
+	FunJsonTokenType stop = FUN_JSON_INCOMPLETE;
+	err = stream_drain(&state, &log, &stop);
+	ok = ok && !fun_error_is_error(err) && stop == FUN_JSON_TOKEN_END &&
+		 log.count == 2 && log.type[0] == FUN_JSON_STRING &&
+		 log.length[0] == 3 && bytes_equal(log.value[0], "abc", 3) &&
+		 log.type[1] == FUN_JSON_OBJECT_END;
+
+	char invalid_escape_prefix[] = "[\"a\\q";
+	ErrorResult invalid_escape = stream_prefix_error_code(
+		invalid_escape_prefix, sizeof(invalid_escape_prefix) - 1);
+	ok = ok && fun_error_is_error(invalid_escape) &&
+		 invalid_escape.code == ERROR_CODE_JSON_PARSE_ERROR;
+
+	char invalid_control_prefix[] = "[\"a\x01";
+	ErrorResult invalid_control = stream_prefix_error_code(
+		invalid_control_prefix, sizeof(invalid_control_prefix) - 1);
+	ok = ok && fun_error_is_error(invalid_control) &&
+		 invalid_control.code == ERROR_CODE_JSON_PARSE_ERROR;
+
+	char invalid_unicode_prefix[] = "[\"\\u12G4";
+	ErrorResult invalid_unicode = stream_prefix_error_code(
+		invalid_unicode_prefix, sizeof(invalid_unicode_prefix) - 1);
+	ok = ok && fun_error_is_error(invalid_unicode) &&
+		 invalid_unicode.code == ERROR_CODE_JSON_PARSE_ERROR;
+
+	static const char malformed_doc[] = "[\"a\\q\"]";
+	uint64_t malformed_len = sizeof(malformed_doc) - 1;
+	ErrorResult oneshot =
+		oneshot_drain_error(malformed_doc, malformed_len, NULL);
+	ok = ok && fun_error_is_error(oneshot) &&
+		 oneshot.code == ERROR_CODE_JSON_PARSE_ERROR;
+	for (uint64_t chunk = 1; chunk <= malformed_len; chunk++) {
+		StreamLog chunk_log;
+		ErrorResult chunked = stream_chunked_error_log(
+			malformed_doc, malformed_len, chunk, &chunk_log);
+		ok = ok && fun_error_is_error(chunked) &&
+			 chunked.code == ERROR_CODE_JSON_PARSE_ERROR;
+	}
+
+	print_test_result("streaming unterminated and invalid strings", ok);
+}
+
+static void test_decoded_copy_escapes(void)
+{
+	char out[32];
+	int ok = 1;
+	ErrorResult r;
+
+	r = decode_document_string("\"he\\\"llo\"", out, sizeof(out));
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, "he\"llo", 7);
+
+	r = decode_document_string("\"a\\\\b\"", out, sizeof(out));
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, "a\\b", 4);
+
+	r = decode_document_string("\"line\\nbreak\"", out, sizeof(out));
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, "line\nbreak", 11);
+
+	r = decode_document_string("\"col1\\tcol2\"", out, sizeof(out));
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, "col1\tcol2", 10);
+
+	r = decode_document_string("\"\\u0041\"", out, sizeof(out));
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, "A", 2);
+
+	r = decode_document_string("\"v1.0\\\"rc\\\"\\u002d1\"", out, sizeof(out));
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, "v1.0\"rc\"-1", 11);
+
+	static const char expected_surrogate[] = { (char)0xF0, (char)0x9F,
+											   (char)0x98, (char)0x80, 0 };
+	r = decode_document_string("\"\\uD83D\\uDE00\"", out, sizeof(out));
+	ok = ok && !fun_error_is_error(r) &&
+		 bytes_equal(out, expected_surrogate, 5);
+
+	static const char expected_slash[] = { '/', 0x08, 0x0C, 0x0D, 0 };
+	r = decode_document_string("\"\\/\\b\\f\\r\"", out, sizeof(out));
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, expected_slash, 5);
+
+	print_test_result("decoded copy escapes", ok);
+}
+
+static void test_decoded_copy_utf8_and_key(void)
+{
+	char out[32];
+	int ok = 1;
+	ErrorResult r;
+
+	r = decode_document_string("\"h\xC3\xA9"
+							   "llo\"",
+							   out, sizeof(out));
+	ok = ok && !fun_error_is_error(r) &&
+		 bytes_equal(out,
+					 "h\xC3\xA9"
+					 "llo",
+					 7);
+
+	static const char euro_bytes[] = { (char)0xE2, (char)0x82, (char)0xAC, 0 };
+	r = decode_document_string("\"\xE2\x82\xAC\"", out, sizeof(out));
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, euro_bytes, 4);
+
+	static const char emoji_bytes[] = { (char)0xF0, (char)0x9F, (char)0x98,
+										(char)0x80, 0 };
+	r = decode_document_string("\"\xF0\x9F\x98\x80\"", out, sizeof(out));
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, emoji_bytes, 5);
+
+	char data[] = "{\"a\\u0062\":1}";
+	FunJsonState state;
+	fun_json_init(&state, data, sizeof(data) - 1);
+	FunJsonToken token;
+	r = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(r) && token.type == FUN_JSON_OBJECT_START;
+	r = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(r) && token.type == FUN_JSON_KEY &&
+		 token.length == 7;
+	if (!fun_error_is_error(r)) {
+		r = fun_json_token_copy_string(&token, out, sizeof(out));
+		ok = ok && !fun_error_is_error(r) && bytes_equal(out, "ab", 3);
+	}
+
+	print_test_result("decoded copy UTF-8 and KEY token", ok);
+}
+
+static void test_decoded_copy_buffer_fit_and_nul(void)
+{
+	int ok = 1;
+	char buffer[64];
+	FunJsonToken token;
+
+	ErrorResult r =
+		parse_root_string("\"\\u0041\"", buffer, sizeof(buffer), &token);
+	ok = ok && !fun_error_is_error(r) && token.length == 6;
+
+	char out[16];
+	fill_sentinel(out, sizeof(out));
+	r = decode_document_string("\"\\u0041\"", out, 2);
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, "A", 2);
+	fill_sentinel(out, sizeof(out));
+	r = decode_document_string("\"\\u0041\"", out, 1);
+	ok = ok && fun_error_is_error(r) && r.code == ERROR_CODE_BUFFER_TOO_SMALL &&
+		 sentinel_intact(out, sizeof(out));
+
+	r = parse_root_string("\"\\uD83D\\uDE00\"", buffer, sizeof(buffer), &token);
+	ok = ok && !fun_error_is_error(r) && token.length == 12;
+	static const char pair_bytes[] = { (char)0xF0, (char)0x9F, (char)0x98,
+									   (char)0x80, 0 };
+	fill_sentinel(out, sizeof(out));
+	r = decode_document_string("\"\\uD83D\\uDE00\"", out, 5);
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, pair_bytes, 5);
+	fill_sentinel(out, sizeof(out));
+	r = decode_document_string("\"\\uD83D\\uDE00\"", out, 4);
+	ok = ok && fun_error_is_error(r) && r.code == ERROR_CODE_BUFFER_TOO_SMALL &&
+		 sentinel_intact(out, sizeof(out));
+
+	static const char nul_bytes[] = { 0x61, 0x00, 0x62, 0x00 };
+	fill_sentinel(out, sizeof(out));
+	r = decode_document_string("\"a\\u0000b\"", out, 4);
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, nul_bytes, 4);
+	fill_sentinel(out, sizeof(out));
+	r = decode_document_string("\"a\\u0000b\"", out, 3);
+	ok = ok && fun_error_is_error(r) && r.code == ERROR_CODE_BUFFER_TOO_SMALL &&
+		 sentinel_intact(out, sizeof(out));
+
+	print_test_result("decoded copy buffer fit and embedded NUL", ok);
+}
+
+static void test_query_string_decodes(void)
+{
+	static const char mixed_doc[] = "{\"tag\":\"v1.0\\\"rc\\\"\\u002d1\"}";
+	char out[16];
+	fill_sentinel(out, sizeof(out));
+	ErrorResult r = fun_json_query_string(
+		mixed_doc, fun_string_length(mixed_doc), "tag", out, 11);
+	int ok = !fun_error_is_error(r) && bytes_equal(out, "v1.0\"rc\"-1", 11);
+
+	fill_sentinel(out, sizeof(out));
+	r = fun_json_query_string(mixed_doc, fun_string_length(mixed_doc), "tag",
+							  out, 10);
+	ok = ok && fun_error_is_error(r) && r.code == ERROR_CODE_BUFFER_TOO_SMALL &&
+		 sentinel_intact(out, sizeof(out));
+
+	static const char unicode_doc[] = "{\"s\":\"\\u0041\"}";
+	fill_sentinel(out, sizeof(out));
+	r = fun_json_query_string(unicode_doc, fun_string_length(unicode_doc), "s",
+							  out, 2);
+	ok = ok && !fun_error_is_error(r) && bytes_equal(out, "A", 2);
+	fill_sentinel(out, sizeof(out));
+	r = fun_json_query_string(unicode_doc, fun_string_length(unicode_doc), "s",
+							  out, 1);
+	ok = ok && fun_error_is_error(r) && r.code == ERROR_CODE_BUFFER_TOO_SMALL &&
+		 sentinel_intact(out, sizeof(out));
+
+	print_test_result("fun_json_query_string decodes and checks size", ok);
+}
+
+static void test_query_string_array_decodes_and_fits(void)
+{
+	int ok = 1;
+	char buf[16];
+	uint64_tResult r;
+
+	static const char escaped_doc[] = "{\"hosts\":[\"a\\nb\",\"\\u0041\"]}";
+	static const char escaped_bytes[] = { 0x61, 0x0A, 0x62, 0x00, 0x41, 0x00 };
+	r = fun_json_query_string_array(escaped_doc, fun_string_length(escaped_doc),
+									"hosts", buf, sizeof(buf));
+	ok = ok && !fun_error_is_error(r.error) && r.value == 2 &&
+		 bytes_equal(buf, escaped_bytes, 6);
+
+	static const char nul_doc[] = "{\"hosts\":[\"a\\u0000b\",\"c\"]}";
+	static const char nul_bytes[] = { 0x61, 0x00, 0x62, 0x00, 0x63, 0x00 };
+	r = fun_json_query_string_array(nul_doc, fun_string_length(nul_doc),
+									"hosts", buf, sizeof(buf));
+	ok = ok && !fun_error_is_error(r.error) && r.value == 2 &&
+		 bytes_equal(buf, nul_bytes, 6);
+
+	static const char fit_doc[] = "{\"hosts\":[\"ab\",\"cd\"]}";
+	fill_sentinel(buf, sizeof(buf));
+	r = fun_json_query_string_array(fit_doc, fun_string_length(fit_doc),
+									"hosts", buf, 3);
+	static const char ab_nul[] = { 0x61, 0x62, 0x00 };
+	ok = ok && !fun_error_is_error(r.error) && r.value == 1 &&
+		 bytes_equal(buf, ab_nul, 3) && sentinel_intact(buf + 3, 13);
+
+	static const char stop_doc[] = "{\"hosts\":[\"abcdef\",\"x\"]}";
+	char small[16];
+	fill_sentinel(small, sizeof(small));
+	r = fun_json_query_string_array(stop_doc, fun_string_length(stop_doc),
+									"hosts", small, 4);
+	ok = ok && !fun_error_is_error(r.error) && r.value == 0 &&
+		 sentinel_intact(small, sizeof(small));
+
+	static const char stop_later_doc[] = "{\"hosts\":[\"ab\",\"cdef\",\"x\"]}";
+	char later[16];
+	fill_sentinel(later, sizeof(later));
+	r = fun_json_query_string_array(
+		stop_later_doc, fun_string_length(stop_later_doc), "hosts", later, 6);
+	ok = ok && !fun_error_is_error(r.error) && r.value == 1 &&
+		 bytes_equal(later, ab_nul, 3) && sentinel_intact(later + 3, 13);
+
+	static const char empty_doc[] = "{\"hosts\":[]}";
+	fill_sentinel(small, sizeof(small));
+	r = fun_json_query_string_array(empty_doc, fun_string_length(empty_doc),
+									"hosts", small, sizeof(small));
+	ok = ok && !fun_error_is_error(r.error) && r.value == 0 &&
+		 sentinel_intact(small, sizeof(small));
+
+	print_test_result("fun_json_query_string_array decodes and fits", ok);
+}
+
+// === Whole-document validation ===
+
+static void test_validate_valid_documents(void)
+{
+	static const char *const docs[] = {
+		"{\"a\":[1,true,null,\"x\"]}",
+		" \t\n\r{\"a\":[1,true,null,\"x\"]} \n",
+		"42",
+		" 42 ",
+		"\"x\"",
+		" \t\"x\"\n",
+		"true",
+		" true\r\n",
+		"false",
+		" false ",
+		"null",
+		" null\t",
+	};
+	int ok = 1;
+	for (uint64_t i = 0; i < sizeof(docs) / sizeof(docs[0]); i++) {
+		uint64_t len = fun_string_length(docs[i]);
+		if (validate_code(docs[i], len) != 0)
+			ok = 0;
+		if (validate_code(docs[i], len) != 0)
+			ok = 0;
+	}
+	print_test_result("validation accepts valid documents idempotently", ok);
+}
+
+static void test_validate_and_iterate_nested_after_comma(void)
+{
+	static const char *const docs[] = {
+		"[[1,2],[3]]",
+		"{\"a\":[1],\"b\":[2]}",
+		"{\"a\":1,\"b\":{}}",
+	};
+	int ok = 1;
+	for (uint64_t i = 0; i < sizeof(docs) / sizeof(docs[0]); i++) {
+		uint64_t len = fun_string_length(docs[i]);
+		if (validate_code(docs[i], len) != 0)
+			ok = 0;
+		StreamLog base;
+		ErrorResult err = oneshot_drain_error(docs[i], len, &base);
+		if (fun_error_is_error(err))
+			ok = 0;
+		for (uint64_t chunk = 1; chunk <= 4; chunk++) {
+			StreamLog chunked;
+			bool matched = stream_parse_chunked(docs[i], len, chunk, len, false,
+												&chunked, NULL);
+			if (matched)
+				matched = stream_log_equal(&base, &chunked);
+			if (!matched)
+				ok = 0;
+		}
+	}
+	print_test_result("nested containers after comma accepted", ok);
+}
+
+static void test_validate_nulls_empty_and_bounds(void)
+{
+	int ok = 1;
+	ErrorResult r = fun_json_validate(NULL, 0);
+	ok = ok && fun_error_is_error(r) && r.code == ERROR_CODE_NULL_POINTER;
+	r = fun_json_validate(NULL, 5);
+	ok = ok && fun_error_is_error(r) && r.code == ERROR_CODE_NULL_POINTER;
+
+	char data[] = "x";
+	ok = ok && validate_code(data, 0) == ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && validate_string_is("", ERROR_CODE_JSON_PARSE_ERROR);
+	ok = ok && validate_string_is("   ", ERROR_CODE_JSON_PARSE_ERROR);
+	ok = ok && validate_string_is(" \t\n\r ", ERROR_CODE_JSON_PARSE_ERROR);
+
+	ok = ok && validate_code("42junk", 2) == 0;
+	ok = ok && validate_code("\"x\"garbage", 3) == 0;
+	print_test_result("validation null, empty and bounded length", ok);
+}
+
+static void test_validate_trailing_and_unclosed(void)
+{
+	static const char *const trailing[] = {
+		"1 2", "{} []", "1]", "1:2", "true:",
+	};
+	static const char *const unclosed[] = {
+		"{\"a\":1",
+		"[1,2",
+		"{\"a\"",
+	};
+	int ok = 1;
+	for (uint64_t i = 0; i < sizeof(trailing) / sizeof(trailing[0]); i++)
+		ok = ok && validate_string_is(trailing[i], ERROR_CODE_JSON_PARSE_ERROR);
+	for (uint64_t i = 0; i < sizeof(unclosed) / sizeof(unclosed[0]); i++)
+		ok = ok && validate_string_is(unclosed[i], ERROR_CODE_JSON_PARSE_ERROR);
+	print_test_result("validation rejects trailing and unclosed content", ok);
+}
+
+static void test_validate_structural_errors(void)
+{
+	static const struct {
+		const char *doc;
+		int code;
+	} cases[] = {
+		{ "{\"a\":1]", ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[1}", ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[,1]", ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[1,,2]", ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[1,]", ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "{\"a\":1,}", ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "{\"a\":1,,\"b\":2}", ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[1 2]", ERROR_CODE_JSON_MISSING_COMMA },
+		{ "{\"a\":1 \"b\":2}", ERROR_CODE_JSON_MISSING_COMMA },
+		{ "{\"a\" 1}", ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"x\"\"v\"}", ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"a\"}", ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"a\",1}", ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"a\" ,1}", ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"a\",}", ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"a\":1,\"b\",2}", ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"a\":1:2}", ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "{\"a\"::1}", ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[1::2]", ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[1 ::2]", ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+	};
+	int ok = 1;
+	for (uint64_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		uint64_t len = fun_string_length(cases[i].doc);
+		if (validate_code(cases[i].doc, len) != cases[i].code)
+			ok = 0;
+	}
+	print_test_result("validation structural errors", ok);
+}
+
+static void test_validate_literals_numbers_strings(void)
+{
+	static const char *const bad_numbers[] = {
+		"01", "1.", "1e", "-", "1x", "1.2.3", "1{", "1[", "1\"",
+	};
+	static const char *const bad_literals[] = {
+		"tru",	 "nul",	   "truex", "falsehood", "true{",
+		"true[", "true\"", "+1",	".5",
+	};
+	int ok = 1;
+	for (uint64_t i = 0; i < sizeof(bad_numbers) / sizeof(bad_numbers[0]); i++)
+		ok = ok &&
+			 validate_string_is(bad_numbers[i], ERROR_CODE_JSON_INVALID_NUMBER);
+	for (uint64_t i = 0; i < sizeof(bad_literals) / sizeof(bad_literals[0]);
+		 i++)
+		ok = ok && validate_string_is(bad_literals[i],
+									  ERROR_CODE_JSON_UNEXPECTED_TOKEN);
+
+	ok = ok &&
+		 validate_string_is("{\"a\":\"\\q\"}", ERROR_CODE_JSON_PARSE_ERROR);
+	char control[] = "{\"a\":\"x\x01"
+					 "y\"}";
+	char invalid_utf8[] = "{\"a\":\"\xFF\"}";
+	ok = ok && validate_code(control, sizeof(control) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && validate_code(invalid_utf8, sizeof(invalid_utf8) - 1) ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && validate_string_is("\"abc", ERROR_CODE_JSON_UNTERMINATED_STRING);
+	print_test_result("validation literals, numbers and strings", ok);
+}
+
+static void test_validate_nesting_limit(void)
+{
+	int ok = 1;
+	static const char OBJECT_OPEN[] = "{\"a\":";
+	uint64_t max = (uint64_t)FUN_JSON_MAX_DEPTH;
+
+	char arrays[2 * (FUN_JSON_MAX_DEPTH + 2)];
+	for (uint64_t depth = max; depth <= max + 1; depth++) {
+		for (uint64_t i = 0; i < depth; i++) {
+			arrays[i] = '[';
+			arrays[depth + i] = ']';
+		}
+		int code = validate_code(arrays, depth * 2);
+		if (depth == max) {
+			if (code != 0)
+				ok = 0;
+		} else {
+			if (code != ERROR_CODE_JSON_NESTING_TOO_DEEP)
+				ok = 0;
+		}
+	}
+
+	char objects[8 * (FUN_JSON_MAX_DEPTH + 2)];
+	for (uint64_t depth = max; depth <= max + 1; depth++) {
+		uint64_t pos = 0;
+		for (uint64_t i = 0; i < depth; i++) {
+			stream_copy_bytes(objects + pos, OBJECT_OPEN, 5);
+			pos += 5;
+		}
+		objects[pos++] = '1';
+		for (uint64_t i = 0; i < depth; i++)
+			objects[pos++] = '}';
+		int code = validate_code(objects, pos);
+		if (depth == max) {
+			if (code != 0)
+				ok = 0;
+		} else {
+			if (code != ERROR_CODE_JSON_NESTING_TOO_DEEP)
+				ok = 0;
+		}
+	}
+	print_test_result("validation nesting limit", ok);
+}
+
+static void test_validate_non_mutation(void)
+{
+	static const char valid_doc[] = "{\"a\":[1,2]}";
+	static const char malformed_doc[] = "{\"a\":1,]";
+	char valid_copy[32];
+	char malformed_copy[32];
+	uint64_t valid_len = sizeof(valid_doc) - 1;
+	uint64_t malformed_len = sizeof(malformed_doc) - 1;
+	stream_copy_bytes(valid_copy, valid_doc, valid_len);
+	stream_copy_bytes(malformed_copy, malformed_doc, malformed_len);
+
+	int ok = 1;
+	if (fun_error_is_error(fun_json_validate(valid_copy, valid_len)))
+		ok = 0;
+	if (fun_error_is_error(fun_json_validate(valid_copy, valid_len)))
+		ok = 0;
+	if (!bytes_equal(valid_copy, valid_doc, valid_len))
+		ok = 0;
+
+	ErrorResult err = fun_json_validate(malformed_copy, malformed_len);
+	if (!fun_error_is_error(err))
+		ok = 0;
+	ErrorResult again = fun_json_validate(malformed_copy, malformed_len);
+	if (!fun_error_is_error(again) || again.code != err.code)
+		ok = 0;
+	if (!bytes_equal(malformed_copy, malformed_doc, malformed_len))
+		ok = 0;
+
+	char token_copy[32];
+	stream_copy_bytes(token_copy, valid_doc, valid_len);
+	FunJsonState state;
+	if (fun_error_is_error(fun_json_init(&state, token_copy, valid_len)))
+		ok = 0;
+	StreamLog log;
+	stream_log_reset(&log);
+	FunJsonTokenType stop = FUN_JSON_INCOMPLETE;
+	err = stream_drain(&state, &log, &stop);
+	if (fun_error_is_error(err) || stop != FUN_JSON_TOKEN_END ||
+		!bytes_equal(token_copy, valid_doc, valid_len))
+		ok = 0;
+
+	stream_copy_bytes(token_copy, malformed_doc, malformed_len);
+	if (fun_error_is_error(fun_json_init(&state, token_copy, malformed_len)))
+		ok = 0;
+	stream_log_reset(&log);
+	stop = FUN_JSON_INCOMPLETE;
+	err = stream_drain(&state, &log, &stop);
+	if (!fun_error_is_error(err) ||
+		!bytes_equal(token_copy, malformed_doc, malformed_len))
+		ok = 0;
+
+	print_test_result("validation and tokenization do not mutate input", ok);
+}
+
+// === Strict grammar tokenization ===
+
+static void test_next_strict_structural_oneshot_chunked(void)
+{
+	static const struct {
+		const char *doc;
+		int next_code;
+		int validation_code;
+	} cases[] = {
+		{ "{\"a\":1]", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[1}", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[,1]", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[1,,2]", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[1,]", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "{\"a\":1,}", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "{\"a\":1,,\"b\":2}", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "{\"a\"::1}", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "{\"a\" 1}", ERROR_CODE_JSON_MISSING_COLON,
+		  ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"x\"\"v\"}", ERROR_CODE_JSON_MISSING_COLON,
+		  ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"a\"}", ERROR_CODE_JSON_MISSING_COLON,
+		  ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"a\",1}", ERROR_CODE_JSON_MISSING_COLON,
+		  ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"a\" ,1}", ERROR_CODE_JSON_MISSING_COLON,
+		  ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"a\",}", ERROR_CODE_JSON_MISSING_COLON,
+		  ERROR_CODE_JSON_MISSING_COLON },
+		{ "{\"a\":1,\"b\",2}", ERROR_CODE_JSON_MISSING_COLON,
+		  ERROR_CODE_JSON_MISSING_COLON },
+		{ "[1 2]", ERROR_CODE_JSON_MISSING_COMMA,
+		  ERROR_CODE_JSON_MISSING_COMMA },
+		{ "{\"a\":1 \"b\":2}", ERROR_CODE_JSON_MISSING_COMMA,
+		  ERROR_CODE_JSON_MISSING_COMMA },
+		{ "1:2", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_PARSE_ERROR },
+		{ "true:", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_PARSE_ERROR },
+		{ "{\"a\":1:2}", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[1::2]", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+		{ "[1 ::2]", ERROR_CODE_JSON_UNEXPECTED_TOKEN,
+		  ERROR_CODE_JSON_UNEXPECTED_TOKEN },
+	};
+	static const uint64_t chunks[] = { 1, 2, 3, 5 };
+	int ok = 1;
+	for (uint64_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		uint64_t len = fun_string_length(cases[i].doc);
+		if (validate_code(cases[i].doc, len) != cases[i].validation_code)
+			ok = 0;
+		StreamLog base;
+		ErrorResult err = oneshot_drain_error(cases[i].doc, len, &base);
+		if (!fun_error_is_error(err) || err.code != cases[i].next_code)
+			ok = 0;
+		for (uint64_t c = 0; c < sizeof(chunks) / sizeof(chunks[0]); c++) {
+			StreamLog chunk_log;
+			ErrorResult chunk_err = stream_chunked_error_log(
+				cases[i].doc, len, chunks[c], &chunk_log);
+			if (!fun_error_is_error(chunk_err) ||
+				chunk_err.code != cases[i].next_code)
+				ok = 0;
+			if (!stream_log_equal(&base, &chunk_log))
+				ok = 0;
+		}
+	}
+
+	StreamLog log;
+	ErrorResult err = oneshot_drain_error("1:2", 3, &log);
+	ok = ok && fun_error_is_error(err) && log.count == 1 &&
+		 log.type[0] == FUN_JSON_NUMBER;
+	err = oneshot_drain_error("true:", 5, &log);
+	ok = ok && fun_error_is_error(err) && log.count == 1 &&
+		 log.type[0] == FUN_JSON_BOOL;
+	err = oneshot_drain_error("[1::2]", 6, &log);
+	ok = ok && fun_error_is_error(err) && log.count == 2 &&
+		 log.type[0] == FUN_JSON_ARRAY_START && log.type[1] == FUN_JSON_NUMBER;
+
+	print_test_result("strict structural errors agree one-shot and chunked",
+					  ok);
+}
+
+static void test_next_key_without_colon_eof(void)
+{
+	char doc[] = "{\"a\"";
+	uint64_t len = sizeof(doc) - 1;
+	FunJsonState state;
+	FunJsonToken token;
+	ErrorResult err = fun_json_init(&state, doc, len);
+	int ok = !fun_error_is_error(err);
+	err = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(err) && token.type == FUN_JSON_OBJECT_START;
+	err = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(err) && token.type == FUN_JSON_KEY &&
+		 token.length == 1 && bytes_equal(token.value, "a", 1);
+	err = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(err) && token.type == FUN_JSON_TOKEN_END;
+
+	char window[32];
+	stream_copy_bytes(window, doc, len);
+	FunJsonState streaming;
+	err = fun_json_init(&streaming, window, 0);
+	ok = ok && !fun_error_is_error(err);
+	err = fun_json_feed(&streaming, len);
+	ok = ok && !fun_error_is_error(err);
+	StreamLog log;
+	stream_log_reset(&log);
+	FunJsonTokenType stop = FUN_JSON_INCOMPLETE;
+	err = stream_drain(&streaming, &log, &stop);
+	ok = ok && !fun_error_is_error(err) && stop == FUN_JSON_TOKEN_END &&
+		 log.count == 2 && log.type[0] == FUN_JSON_OBJECT_START &&
+		 log.type[1] == FUN_JSON_KEY;
+
+	stream_copy_bytes(window + len, ":1}", 3);
+	err = fun_json_feed(&streaming, len + 3);
+	ok = ok && !fun_error_is_error(err);
+	err = stream_drain(&streaming, &log, &stop);
+	ok = ok && !fun_error_is_error(err) && stop == FUN_JSON_TOKEN_END &&
+		 log.count == 4 && log.type[2] == FUN_JSON_NUMBER &&
+		 log.length[2] == 1 && bytes_equal(log.value[2], "1", 1) &&
+		 log.type[3] == FUN_JSON_OBJECT_END;
+	print_test_result("key without colon yields token end then resumes", ok);
+}
+
+static void test_next_trailing_comma_chunked_determinism(void)
+{
+	static const char *const docs[] = {
+		"{\"a\":1,\"b\":2,}",
+		"[1,2,]",
+	};
+	static const uint64_t doc1_chunks[] = { 1, 2, 4, 11, 12 };
+	static const uint64_t doc2_chunks[] = { 1, 2, 4, 5, 6 };
+	int ok = 1;
+	for (uint64_t i = 0; i < sizeof(docs) / sizeof(docs[0]); i++) {
+		uint64_t len = fun_string_length(docs[i]);
+		StreamLog base;
+		ErrorResult err = oneshot_drain_error(docs[i], len, &base);
+		if (!fun_error_is_error(err) ||
+			err.code != ERROR_CODE_JSON_UNEXPECTED_TOKEN)
+			ok = 0;
+
+		char data[32];
+		stream_copy_bytes(data, docs[i], len);
+		FunJsonState poisoned;
+		poison_state(&poisoned);
+		err = fun_json_init(&poisoned, data, len);
+		if (fun_error_is_error(err))
+			ok = 0;
+		StreamLog poison_log;
+		stream_log_reset(&poison_log);
+		FunJsonTokenType stop = FUN_JSON_INCOMPLETE;
+		err = stream_drain(&poisoned, &poison_log, &stop);
+		if (!fun_error_is_error(err) ||
+			err.code != ERROR_CODE_JSON_UNEXPECTED_TOKEN)
+			ok = 0;
+		if (!stream_log_equal(&base, &poison_log))
+			ok = 0;
+
+		const uint64_t *sizes = i == 0 ? doc1_chunks : doc2_chunks;
+		uint64_t count = i == 0 ? sizeof(doc1_chunks) / sizeof(doc1_chunks[0]) :
+								  sizeof(doc2_chunks) / sizeof(doc2_chunks[0]);
+		for (uint64_t c = 0; c < count; c++) {
+			StreamLog chunk_log;
+			ErrorResult chunk_err =
+				stream_chunked_error_log(docs[i], len, sizes[c], &chunk_log);
+			if (!fun_error_is_error(chunk_err) ||
+				chunk_err.code != ERROR_CODE_JSON_UNEXPECTED_TOKEN)
+				ok = 0;
+			if (!stream_log_equal(&base, &chunk_log))
+				ok = 0;
+		}
+	}
+	print_test_result("trailing comma determinism with poisoned state", ok);
+}
+
+// === Streaming scalar and number/literal boundaries ===
+
+static void test_stream_root_scalar_window_end(void)
+{
+	static const char *const scalars[] = { "42", "true", "false", "null" };
+	static const FunJsonTokenType types[] = { FUN_JSON_NUMBER, FUN_JSON_BOOL,
+											  FUN_JSON_BOOL, FUN_JSON_NULL };
+	static const uint64_t lengths[] = { 2, 0, 0, 0 };
+	int ok = 1;
+	for (uint64_t i = 0; i < sizeof(scalars) / sizeof(scalars[0]); i++) {
+		uint64_t len = fun_string_length(scalars[i]);
+		StreamLog base;
+		if (!stream_parse_oneshot(scalars[i], len, &base) || base.count != 1 ||
+			base.type[0] != types[i] || base.length[0] != lengths[i])
+			ok = 0;
+		if (types[i] == FUN_JSON_NUMBER) {
+			if (!bytes_equal(base.value[0], "42", 2))
+				ok = 0;
+		} else if (base.value[0][0] != '\0') {
+			ok = 0;
+		}
+
+		char window[16];
+		stream_copy_bytes(window, scalars[i], len);
+		FunJsonState state;
+		fun_json_init(&state, window, 0);
+		fun_json_feed(&state, len);
+		StreamLog log;
+		stream_log_reset(&log);
+		FunJsonTokenType stop = FUN_JSON_TOKEN_END;
+		ErrorResult err = stream_drain(&state, &log, &stop);
+		if (fun_error_is_error(err) || stop != FUN_JSON_INCOMPLETE ||
+			log.count != 0 || !state._pending)
+			ok = 0;
+		for (int r = 0; r < 2; r++) {
+			FunJsonToken token;
+			err = fun_json_next(&state, &token);
+			if (fun_error_is_error(err) || token.type != FUN_JSON_INCOMPLETE)
+				ok = 0;
+		}
+		window[len] = ' ';
+		err = fun_json_feed(&state, len + 1);
+		if (fun_error_is_error(err))
+			ok = 0;
+		err = stream_drain(&state, &log, &stop);
+		if (fun_error_is_error(err) || stop != FUN_JSON_TOKEN_END ||
+			log.count != 1 || log.type[0] != types[i] ||
+			log.length[0] != lengths[i])
+			ok = 0;
+		if (types[i] == FUN_JSON_NUMBER) {
+			if (!bytes_equal(log.value[0], "42", 2))
+				ok = 0;
+		} else if (log.value[0][0] != '\0') {
+			ok = 0;
+		}
+	}
+	print_test_result("root scalars at a window end stay incomplete", ok);
+}
+
+static void test_stream_number_literal_boundaries(void)
+{
+	int ok = 1;
+	static const char *const number_boundaries[] = {
+		"42 ",
+		"42\t",
+		"42\n",
+		"42\r",
+	};
+	static const char *const literal_boundaries[] = {
+		"true ",
+		"true\t",
+		"true\n",
+		"true\r",
+	};
+	for (uint64_t i = 0;
+		 i < sizeof(number_boundaries) / sizeof(number_boundaries[0]); i++) {
+		StreamLog log;
+		ErrorResult err =
+			oneshot_drain_error(number_boundaries[i],
+								fun_string_length(number_boundaries[i]), &log);
+		if (fun_error_is_error(err) || log.count != 1 ||
+			log.type[0] != FUN_JSON_NUMBER || log.length[0] != 2 ||
+			!bytes_equal(log.value[0], "42", 2))
+			ok = 0;
+	}
+	for (uint64_t i = 0;
+		 i < sizeof(literal_boundaries) / sizeof(literal_boundaries[0]); i++) {
+		StreamLog log;
+		ErrorResult err =
+			oneshot_drain_error(literal_boundaries[i],
+								fun_string_length(literal_boundaries[i]), &log);
+		if (fun_error_is_error(err) || log.count != 1 ||
+			log.type[0] != FUN_JSON_BOOL || log.length[0] != 0 ||
+			log.value[0][0] != '\0')
+			ok = 0;
+	}
+
+	StreamLog log;
+	ErrorResult err = oneshot_drain_error("[42,0]", 6, &log);
+	ok = ok && !fun_error_is_error(err) && log.count == 4 &&
+		 log.type[1] == FUN_JSON_NUMBER && log.length[1] == 2 &&
+		 bytes_equal(log.value[1], "42", 2) && log.type[2] == FUN_JSON_NUMBER &&
+		 log.length[2] == 1 && bytes_equal(log.value[2], "0", 1) &&
+		 log.type[3] == FUN_JSON_ARRAY_END && log.length[3] == 0;
+	err = oneshot_drain_error("[42]", 4, &log);
+	ok = ok && !fun_error_is_error(err) && log.count == 3 &&
+		 log.type[1] == FUN_JSON_NUMBER && log.length[1] == 2 &&
+		 bytes_equal(log.value[1], "42", 2) &&
+		 log.type[2] == FUN_JSON_ARRAY_END && log.length[2] == 0 &&
+		 log.value[2][0] == '\0';
+	err = oneshot_drain_error("{\"a\":42}", 8, &log);
+	ok = ok && !fun_error_is_error(err) && log.count == 4 &&
+		 log.type[2] == FUN_JSON_NUMBER && log.length[2] == 2 &&
+		 bytes_equal(log.value[2], "42", 2) &&
+		 log.type[3] == FUN_JSON_OBJECT_END && log.length[3] == 0 &&
+		 log.value[3][0] == '\0';
+	err = oneshot_drain_error("[42::2]", 7, &log);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN && log.count == 2 &&
+		 log.type[0] == FUN_JSON_ARRAY_START &&
+		 log.type[1] == FUN_JSON_NUMBER && log.length[1] == 2 &&
+		 bytes_equal(log.value[1], "42", 2);
+
+	err = oneshot_drain_error("[true,false]", 12, &log);
+	ok = ok && !fun_error_is_error(err) && log.count == 4 &&
+		 log.type[1] == FUN_JSON_BOOL && log.length[1] == 0 &&
+		 log.value[1][0] == '\0' && log.type[2] == FUN_JSON_BOOL &&
+		 log.length[2] == 0 && log.value[2][0] == '\0';
+	err = oneshot_drain_error("[false,null]", 12, &log);
+	ok = ok && !fun_error_is_error(err) && log.count == 4 &&
+		 log.type[0] == FUN_JSON_ARRAY_START && log.type[1] == FUN_JSON_BOOL &&
+		 log.length[1] == 0 && log.value[1][0] == '\0' &&
+		 log.type[2] == FUN_JSON_NULL && log.length[2] == 0 &&
+		 log.value[2][0] == '\0' && log.type[3] == FUN_JSON_ARRAY_END &&
+		 log.length[3] == 0;
+	err = oneshot_drain_error("[true]", 6, &log);
+	ok = ok && !fun_error_is_error(err) && log.count == 3 &&
+		 log.type[1] == FUN_JSON_BOOL && log.length[1] == 0 &&
+		 log.value[1][0] == '\0' && log.type[2] == FUN_JSON_ARRAY_END &&
+		 log.length[2] == 0;
+	err = oneshot_drain_error("{\"a\":true}", 10, &log);
+	ok = ok && !fun_error_is_error(err) && log.count == 4 &&
+		 log.type[2] == FUN_JSON_BOOL && log.length[2] == 0 &&
+		 log.value[2][0] == '\0' && log.type[3] == FUN_JSON_OBJECT_END &&
+		 log.length[3] == 0;
+	err = oneshot_drain_error("[true::2]", 9, &log);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN && log.count == 2 &&
+		 log.type[0] == FUN_JSON_ARRAY_START && log.type[1] == FUN_JSON_BOOL &&
+		 log.length[1] == 0 && log.value[1][0] == '\0';
+
+	// Chunked [1::2] matches one-shot: NUMBER 1 then 276.
+	err = oneshot_drain_error("[1::2]", 6, &log);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN && log.count == 2 &&
+		 log.type[1] == FUN_JSON_NUMBER && log.length[1] == 1 &&
+		 bytes_equal(log.value[1], "1", 1);
+	StreamLog base = log;
+	for (uint64_t chunk = 1; chunk <= 6; chunk++) {
+		StreamLog chunk_log;
+		ErrorResult chunk_err =
+			stream_chunked_error_log("[1::2]", 6, chunk, &chunk_log);
+		if (!fun_error_is_error(chunk_err) ||
+			chunk_err.code != ERROR_CODE_JSON_UNEXPECTED_TOKEN)
+			ok = 0;
+		if (!stream_log_equal(&base, &chunk_log))
+			ok = 0;
+	}
+
+	// Attached non-boundaries are invalid suffixes, one-shot and chunked,
+	// with no NUMBER/BOOL token emitted.
+	static const char *const bad_numbers[] = { "1{", "1[", "1\"", "1x" };
+	for (uint64_t i = 0; i < sizeof(bad_numbers) / sizeof(bad_numbers[0]);
+		 i++) {
+		uint64_t len = fun_string_length(bad_numbers[i]);
+		err = oneshot_drain_error(bad_numbers[i], len, &log);
+		if (!fun_error_is_error(err) ||
+			err.code != ERROR_CODE_JSON_INVALID_NUMBER || log.count != 0)
+			ok = 0;
+		for (uint64_t chunk = 1; chunk <= len; chunk++) {
+			StreamLog chunk_log;
+			ErrorResult chunk_err = stream_chunked_error_log(
+				bad_numbers[i], len, chunk, &chunk_log);
+			if (!fun_error_is_error(chunk_err) ||
+				chunk_err.code != ERROR_CODE_JSON_INVALID_NUMBER ||
+				chunk_log.count != 0)
+				ok = 0;
+		}
+	}
+	static const char *const bad_literals[] = {
+		"true{",
+		"true[",
+		"true\"",
+		"truex",
+	};
+	for (uint64_t i = 0; i < sizeof(bad_literals) / sizeof(bad_literals[0]);
+		 i++) {
+		uint64_t len = fun_string_length(bad_literals[i]);
+		err = oneshot_drain_error(bad_literals[i], len, &log);
+		if (!fun_error_is_error(err) ||
+			err.code != ERROR_CODE_JSON_UNEXPECTED_TOKEN || log.count != 0)
+			ok = 0;
+		for (uint64_t chunk = 1; chunk <= len; chunk++) {
+			StreamLog chunk_log;
+			ErrorResult chunk_err = stream_chunked_error_log(
+				bad_literals[i], len, chunk, &chunk_log);
+			if (!fun_error_is_error(chunk_err) ||
+				chunk_err.code != ERROR_CODE_JSON_UNEXPECTED_TOKEN ||
+				chunk_log.count != 0)
+				ok = 0;
+		}
+	}
+
+	// truex split as "true" then "x": INCOMPLETE then 276, no BOOL token.
+	char window[16];
+	stream_copy_bytes(window, "true", 4);
+	FunJsonState state;
+	fun_json_init(&state, window, 0);
+	fun_json_feed(&state, 4);
+	stream_log_reset(&log);
+	FunJsonTokenType stop = FUN_JSON_TOKEN_END;
+	err = stream_drain(&state, &log, &stop);
+	ok = ok && !fun_error_is_error(err) && stop == FUN_JSON_INCOMPLETE &&
+		 log.count == 0;
+	window[4] = 'x';
+	fun_json_feed(&state, 5);
+	err = stream_drain(&state, &log, &stop);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN && log.count == 0;
+
+	// [1x] and [truex] at chunk boundaries: no NUMBER/BOOL token.
+	static const char *const array_docs[] = { "[1x]", "[truex]" };
+	static const int array_codes[] = { ERROR_CODE_JSON_INVALID_NUMBER,
+									   ERROR_CODE_JSON_UNEXPECTED_TOKEN };
+	for (uint64_t i = 0; i < sizeof(array_docs) / sizeof(array_docs[0]); i++) {
+		uint64_t len = fun_string_length(array_docs[i]);
+		err = oneshot_drain_error(array_docs[i], len, &log);
+		if (!fun_error_is_error(err) || err.code != array_codes[i] ||
+			log.count != 1 || log.type[0] != FUN_JSON_ARRAY_START)
+			ok = 0;
+		for (uint64_t chunk = 1; chunk <= len; chunk++) {
+			StreamLog chunk_log;
+			ErrorResult chunk_err =
+				stream_chunked_error_log(array_docs[i], len, chunk, &chunk_log);
+			if (!fun_error_is_error(chunk_err) ||
+				chunk_err.code != array_codes[i] || chunk_log.count != 1 ||
+				chunk_log.type[0] != FUN_JSON_ARRAY_START)
+				ok = 0;
+		}
+	}
+	print_test_result("number and literal boundaries and suffixes", ok);
+}
+
+// === Query validation and decoded key matching ===
+
+static void test_query_validates_whole_document(void)
+{
+	int ok = 1;
+	FunJsonToken token;
+	char out[32];
+	int64_t ints[4];
+	double doubles[4];
+	char strings[32];
+	int64_t count = 0;
+
+	static const char trailing[] =
+		"{\"n\":1,\"s\":\"x\",\"d\":1.5,\"b\":true,"
+		"\"ia\":[1],\"da\":[1.0],\"sa\":[\"a\"]} trailing";
+	uint64_t tl = fun_string_length(trailing);
+	ErrorResult err = fun_json_query(trailing, tl, "n", &token);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_PARSE_ERROR;
+	err = fun_json_query_string(trailing, tl, "s", out, sizeof(out));
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && fun_json_query_int(trailing, tl, "n").error.code ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && fun_json_query_double(trailing, tl, "d").error.code ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && fun_json_query_bool(trailing, tl, "b").error.code ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok &&
+		 fun_json_query_int_array(trailing, tl, "ia", ints, 4).error.code ==
+			 ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && fun_json_query_double_array(trailing, tl, "da", doubles, 4)
+					   .error.code == ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && fun_json_query_string_array(trailing, tl, "sa", strings,
+										   sizeof(strings))
+					   .error.code == ERROR_CODE_JSON_PARSE_ERROR;
+	count = 0;
+	err = fun_json_for_each(trailing, tl, "ia", count_objects, &count);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_PARSE_ERROR && count == 0;
+
+	// Malformed content after the matched path -> 276 across entry points.
+	err = fun_json_query("{\"a\":1,\"bad\":}", 14, "a", &token);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN;
+	err = fun_json_query_string("{\"s\":\"x\",\"bad\":}", 16, "s", out,
+								sizeof(out));
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN;
+	ok = ok && fun_json_query_int("{\"a\":1,\"bad\":}", 14, "a").error.code ==
+				   ERROR_CODE_JSON_UNEXPECTED_TOKEN;
+	ok = ok &&
+		 fun_json_query_double("{\"d\":1.5,\"bad\":}", 16, "d").error.code ==
+			 ERROR_CODE_JSON_UNEXPECTED_TOKEN;
+	ok = ok &&
+		 fun_json_query_bool("{\"b\":true,\"bad\":}", 17, "b").error.code ==
+			 ERROR_CODE_JSON_UNEXPECTED_TOKEN;
+	ok = ok &&
+		 fun_json_query_int_array("{\"a\":[1],\"bad\":}", 16, "a", ints, 4)
+				 .error.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN;
+	ok = ok && fun_json_query_double_array("{\"a\":[1.0],\"bad\":}", 18, "a",
+										   doubles, 4)
+					   .error.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN;
+	ok = ok && fun_json_query_string_array("{\"a\":[\"x\"],\"bad\":}", 18, "a",
+										   strings, sizeof(strings))
+					   .error.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN;
+	ok = ok && fun_json_query_string_array("{\"a\":[1],\"bad\":}", 16, "a",
+										   strings, sizeof(strings))
+					   .error.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN;
+	count = 0;
+	err = fun_json_for_each("{\"items\":[1],\"bad\":}", 20, "items",
+							count_objects, &count);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN && count == 0;
+
+	// Valid document with a missing path still reports PATH_NOT_FOUND.
+	static const char valid_missing[] = "{\"a\":1}";
+	uint64_t vm = fun_string_length(valid_missing);
+	err = fun_json_query(valid_missing, vm, "missing", &token);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_PATH_NOT_FOUND;
+	err = fun_json_query_string(valid_missing, vm, "missing", out, sizeof(out));
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_PATH_NOT_FOUND;
+	ok = ok && fun_json_query_int(valid_missing, vm, "missing").error.code ==
+				   ERROR_CODE_JSON_PATH_NOT_FOUND;
+	ok = ok && fun_json_query_double(valid_missing, vm, "missing").error.code ==
+				   ERROR_CODE_JSON_PATH_NOT_FOUND;
+	ok = ok && fun_json_query_bool(valid_missing, vm, "missing").error.code ==
+				   ERROR_CODE_JSON_PATH_NOT_FOUND;
+	ok = ok && fun_json_query_int_array(valid_missing, vm, "missing", ints, 4)
+					   .error.code == ERROR_CODE_JSON_PATH_NOT_FOUND;
+	ok = ok &&
+		 fun_json_query_double_array(valid_missing, vm, "missing", doubles, 4)
+				 .error.code == ERROR_CODE_JSON_PATH_NOT_FOUND;
+	ok = ok && fun_json_query_string_array(valid_missing, vm, "missing",
+										   strings, sizeof(strings))
+					   .error.code == ERROR_CODE_JSON_PATH_NOT_FOUND;
+	count = 0;
+	err =
+		fun_json_for_each(valid_missing, vm, "missing", count_objects, &count);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_PATH_NOT_FOUND && count == 0;
+
+	// Malformed document with a missing path -> validation error first.
+	static const char malformed_missing[] = "{\"a\":1,}";
+	uint64_t mm = fun_string_length(malformed_missing);
+	err = fun_json_query(malformed_missing, mm, "missing", &token);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_UNEXPECTED_TOKEN;
+	ok = ok &&
+		 fun_json_query_int(malformed_missing, mm, "missing").error.code ==
+			 ERROR_CODE_JSON_UNEXPECTED_TOKEN;
+
+	// Malformed content before the path.
+	static const char bad_before[] = "{\"bad\":\"\\q\",\"a\":1}";
+	uint64_t bb = fun_string_length(bad_before);
+	err = fun_json_query(bad_before, bb, "a", &token);
+	ok = ok && fun_error_is_error(err) &&
+		 err.code == ERROR_CODE_JSON_PARSE_ERROR;
+	ok = ok && fun_json_query_int(bad_before, bb, "a").error.code ==
+				   ERROR_CODE_JSON_PARSE_ERROR;
+
+	print_test_result("queries validate the whole document", ok);
+}
+
+static void test_query_decoded_keys(void)
+{
+	int ok = 1;
+	FunJsonToken token;
+
+	char escaped_key_doc[] = "{\"a\\u0062\":42}";
+	uint64_t ekl = sizeof(escaped_key_doc) - 1;
+	FunJsonState state;
+	fun_json_init(&state, escaped_key_doc, ekl);
+	ErrorResult r = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(r) && token.type == FUN_JSON_OBJECT_START;
+	r = fun_json_find_key(&state, 1, "ab", &token);
+	ok = ok && !fun_error_is_error(r) && token.type == FUN_JSON_NUMBER &&
+		 token.length == 2 && bytes_equal(token.value, "42", 2);
+
+	r = fun_json_query(escaped_key_doc, ekl, "ab", &token);
+	ok = ok && !fun_error_is_error(r) && token.type == FUN_JSON_NUMBER &&
+		 token.length == 2 && bytes_equal(token.value, "42", 2);
+	r = fun_json_query(escaped_key_doc, ekl, "ac", &token);
+	ok = ok && fun_error_is_error(r) &&
+		 r.code == ERROR_CODE_JSON_PATH_NOT_FOUND;
+
+	static const char nested_doc[] = "{\"outer\":{\"a\\u0062\":\"v\"}}";
+	r = fun_json_query(nested_doc, fun_string_length(nested_doc), "outer.ab",
+					   &token);
+	ok = ok && !fun_error_is_error(r) && token.type == FUN_JSON_STRING &&
+		 token.length == 1 && bytes_equal(token.value, "v", 1);
+
+	char path_doc[] = "{\"a\\u0062\":{\"x\":1}}";
+	uint64_t path_len = sizeof(path_doc) - 1;
+	FunJsonState at_path;
+	uint64_t base = 0;
+	r = fun_json_init_at_path(&at_path, path_doc, path_len, "ab", &base);
+	ok = ok && !fun_error_is_error(r) && base > 0;
+	if (!fun_error_is_error(r)) {
+		r = fun_json_next(&at_path, &token);
+		ok = ok && !fun_error_is_error(r) &&
+			 token.type == FUN_JSON_OBJECT_START;
+	}
+
+	static const char plain_doc[] = "{\"ab\":1}";
+	uint64_t pl = fun_string_length(plain_doc);
+	r = fun_json_query(plain_doc, pl, "a\\u0062", &token);
+	ok = ok && fun_error_is_error(r) &&
+		 r.code == ERROR_CODE_JSON_PATH_NOT_FOUND;
+	char plain_copy[16];
+	stream_copy_bytes(plain_copy, plain_doc, pl);
+	r = fun_json_init_at_path(&at_path, plain_copy, pl, "a\\u0062", &base);
+	ok = ok && fun_error_is_error(r) &&
+		 r.code == ERROR_CODE_JSON_PATH_NOT_FOUND;
+
+	char nul_key_doc[] = "{\"a\\u0000b\":1}";
+	uint64_t nkl = sizeof(nul_key_doc) - 1;
+	r = fun_json_query(nul_key_doc, nkl, "ab", &token);
+	ok = ok && fun_error_is_error(r) &&
+		 r.code == ERROR_CODE_JSON_PATH_NOT_FOUND;
+	fun_json_init(&state, nul_key_doc, nkl);
+	r = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(r);
+	r = fun_json_find_key(&state, 1, "ab", &token);
+	ok = ok && fun_error_is_error(r) &&
+		 r.code == ERROR_CODE_JSON_PATH_NOT_FOUND;
+	r = fun_json_init_at_path(&at_path, nul_key_doc, nkl, "ab", &base);
+	ok = ok && fun_error_is_error(r) &&
+		 r.code == ERROR_CODE_JSON_PATH_NOT_FOUND;
+
+	print_test_result("decoded key matching in query and paths", ok);
+}
+
+static void test_token_value_equals_decoded(void)
+{
+	int ok = 1;
+	char buffer[64];
+	FunJsonToken token;
+
+	ErrorResult r =
+		parse_root_string("\"a\\u0062\"", buffer, sizeof(buffer), &token);
+	ok = ok && !fun_error_is_error(r) &&
+		 fun_json_token_value_equals(&token, "ab") &&
+		 !fun_json_token_value_equals(&token, "a\\u0062");
+
+	r = parse_root_string("\"v1.0\\\"rc\\\"\\u002d1\"", buffer, sizeof(buffer),
+						  &token);
+	ok = ok && !fun_error_is_error(r) &&
+		 fun_json_token_value_equals(&token, "v1.0\"rc\"-1");
+
+	r = parse_root_string("42", buffer, sizeof(buffer), &token);
+	ok = ok && !fun_error_is_error(r) &&
+		 fun_json_token_value_equals(&token, "42") &&
+		 !fun_json_token_value_equals(&token, "43") &&
+		 !fun_json_token_value_equals(&token, "420") &&
+		 !fun_json_token_value_equals(&token, "4");
+
+	r = parse_root_string("\"\\u0000\"", buffer, sizeof(buffer), &token);
+	ok = ok && !fun_error_is_error(r) &&
+		 !fun_json_token_value_equals(&token, "");
+	r = parse_root_string("\"a\\u0000b\"", buffer, sizeof(buffer), &token);
+	ok = ok && !fun_error_is_error(r) &&
+		 !fun_json_token_value_equals(&token, "ab");
+
+	char key_doc[] = "{\"a\\u0062\":1}";
+	FunJsonState state;
+	fun_json_init(&state, key_doc, sizeof(key_doc) - 1);
+	r = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(r) && token.type == FUN_JSON_OBJECT_START;
+	r = fun_json_next(&state, &token);
+	ok = ok && !fun_error_is_error(r) && token.type == FUN_JSON_KEY &&
+		 fun_json_token_value_equals(&token, "ab") &&
+		 !fun_json_token_value_equals(&token, "a\\u0062");
+
+	print_test_result("decoded token value equality", ok);
+}
+
 int main(void)
 {
 	fun_console_write_line("=== JSON Module Tests ===");
@@ -1822,6 +3462,35 @@ int main(void)
 	test_object_array_index_is_zero();
 	test_nesting_depth_limit();
 	test_init_at_path_guards();
+	test_strict_string_allowed_and_invalid_escapes();
+	test_strict_string_unicode_escapes();
+	test_strict_string_control_and_utf8();
+	test_strict_string_keys();
+	test_unterminated_invalid_byte_wins();
+	test_stream_string_escaped_equivalence();
+	test_stream_string_split_positions();
+	test_stream_string_unterminated_and_invalid();
+	test_decoded_copy_escapes();
+	test_decoded_copy_utf8_and_key();
+	test_decoded_copy_buffer_fit_and_nul();
+	test_query_string_decodes();
+	test_query_string_array_decodes_and_fits();
+	test_validate_valid_documents();
+	test_validate_and_iterate_nested_after_comma();
+	test_validate_nulls_empty_and_bounds();
+	test_validate_trailing_and_unclosed();
+	test_validate_structural_errors();
+	test_validate_literals_numbers_strings();
+	test_validate_nesting_limit();
+	test_validate_non_mutation();
+	test_next_strict_structural_oneshot_chunked();
+	test_next_key_without_colon_eof();
+	test_next_trailing_comma_chunked_determinism();
+	test_stream_root_scalar_window_end();
+	test_stream_number_literal_boundaries();
+	test_query_validates_whole_document();
+	test_query_decoded_keys();
+	test_token_value_equals_decoded();
 
 	fun_console_write_line("");
 	fun_console_write("Results: ");
