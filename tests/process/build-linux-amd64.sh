@@ -1,5 +1,22 @@
 #!/bin/bash
 
+set -e
+
+# Compile helper child
+gcc \
+    --std=c17 -Os \
+    -I ../../include \
+    argv_child.c \
+    ../../arch/memory/linux-amd64/memory.c \
+    ../../src/string/stringOperations.c \
+    ../../src/string/stringConversion.c \
+    ../../src/console/console.c \
+    ../../arch/console/linux-amd64/console.c \
+    -o argv_child
+
+strip --strip-unneeded argv_child
+
+# Compile
 gcc \
     --std=c17 -Os \
     -I ../../include \

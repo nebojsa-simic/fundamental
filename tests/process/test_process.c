@@ -1,6 +1,8 @@
 #include "fundamental/async/async.h"
 #include "fundamental/console/console.h"
+#include "fundamental/memory/memory.h"
 #include "fundamental/process/process.h"
+#include "fundamental/string/string.h"
 
 #include "test_process_seam.h"
 
@@ -165,6 +167,198 @@ static void test_process_buffer_truncation(void)
 	print_test_result("test_process_buffer_truncation", passed);
 }
 
+static int append_text(char *buffer, size_t capacity, const char *text)
+{
+	size_t used = (size_t)fun_string_length(buffer);
+	size_t text_length = (size_t)fun_string_length(text);
+	if (used + text_length + 1 > capacity)
+		return 0;
+	return fun_error_is_ok(
+			   fun_string_copy(text, buffer + used, capacity - used).error) ?
+			   1 :
+			   0;
+}
+
+static int build_helper_transcript(const char **args, char *out,
+								   size_t capacity)
+{
+	if (capacity == 0)
+		return 0;
+	out[0] = '\0';
+
+	int count = 0;
+	if (args != NULL) {
+		while (args[count + 1] != NULL)
+			count++;
+	}
+	char count_text[16];
+	if (fun_error_is_error(fun_string_from_int((int64_t)count, 10, count_text,
+											   sizeof(count_text))
+							   .error))
+		return 0;
+
+	if (!append_text(out, capacity, "argc=") ||
+		!append_text(out, capacity, count_text) ||
+		!append_text(out, capacity, "\n"))
+		return 0;
+	for (int i = 1; args != NULL && args[i] != NULL; i++) {
+		if (!append_text(out, capacity, "arg=") ||
+			!append_text(out, capacity, args[i]) ||
+			!append_text(out, capacity, "\n"))
+			return 0;
+	}
+	return 1;
+}
+
+static int run_helper_and_compare(const char *helper, const char **args,
+								  char *out_buf, size_t out_capacity)
+{
+	char err_buf[256];
+	ProcessResult proc = { .stdout_data = out_buf,
+						   .stdout_capacity = out_capacity,
+						   .stderr_data = err_buf,
+						   .stderr_capacity = sizeof(err_buf) };
+
+	AsyncResult ar = fun_process_spawn(helper, args, NULL, &proc);
+	if (!fun_error_is_ok(ar.error) || ar.status != ASYNC_PENDING)
+		return 0;
+
+	fun_async_await(&ar, -1);
+	int passed = 0;
+	if (ar.status == ASYNC_COMPLETED && proc.exit_code == 0) {
+		char expected[2048];
+		if (build_helper_transcript(args, expected, sizeof(expected))) {
+			size_t expected_length = (size_t)fun_string_length(expected);
+			passed =
+				proc.stdout_length == expected_length &&
+				fun_memory_compare(out_buf, expected, expected_length).value ==
+					0;
+		}
+	}
+	fun_process_free(&proc);
+	return passed;
+}
+
+static void test_process_argv_corpus(void)
+{
+	char helper[1024];
+	int passed = 0;
+	if (test_process_argv_child_path(helper, sizeof(helper))) {
+		const char *corpus[] = { helper,
+								 "hello world",
+								 "tab\there",
+								 "say \"hi\"",
+								 "a"
+								 "\\"
+								 "\"b",
+								 "a"
+								 "\\"
+								 "\\"
+								 "\\"
+								 "\"b",
+								 "a"
+								 "\\\\"
+								 "b c",
+								 "a"
+								 "\\\\"
+								 "\\\\"
+								 "b c",
+								 "C:\\dir with space\\",
+								 "",
+								 "a@b=c&d;e(f)g",
+								 NULL };
+		char out_buf[4096];
+		passed =
+			run_helper_and_compare(helper, corpus, out_buf, sizeof(out_buf));
+	}
+	print_test_result("test_process_argv_corpus", passed);
+}
+
+static void test_process_empty_argument(void)
+{
+	char helper[1024];
+	int passed = 0;
+	if (test_process_argv_child_path(helper, sizeof(helper))) {
+		const char *args[] = { helper, "", NULL };
+		char out_buf[256];
+		passed = run_helper_and_compare(helper, args, out_buf, sizeof(out_buf));
+	}
+	print_test_result("test_process_empty_argument", passed);
+}
+
+static void test_process_metacharacter_argument(void)
+{
+	char helper[1024];
+	int passed = 0;
+	if (test_process_argv_child_path(helper, sizeof(helper))) {
+		const char *args[] = { helper, "a@b=c&d;e(f)g", NULL };
+		char out_buf[256];
+		passed = run_helper_and_compare(helper, args, out_buf, sizeof(out_buf));
+	}
+	print_test_result("test_process_metacharacter_argument", passed);
+}
+
+static void test_process_null_args(void)
+{
+	char helper[1024];
+	int passed = 0;
+	if (test_process_argv_child_path(helper, sizeof(helper))) {
+		char out_buf[256];
+		passed = run_helper_and_compare(helper, NULL, out_buf, sizeof(out_buf));
+	}
+	print_test_result("test_process_null_args", passed);
+}
+
+static void test_process_failed_spawn_handle_cleared(void)
+{
+	char out_buf[256], err_buf[256];
+	int sentinel = 0;
+	int passed = 1;
+
+	ProcessResult proc = { .stdout_data = out_buf,
+						   .stdout_capacity = sizeof(out_buf),
+						   .stderr_data = err_buf,
+						   .stderr_capacity = sizeof(err_buf) };
+
+	proc._handle = &sentinel;
+	AsyncResult ar = fun_process_spawn(NULL, NULL, NULL, &proc);
+	if (ar.status != ASYNC_ERROR || ar.error.code != ERROR_CODE_NULL_POINTER ||
+		proc._handle != NULL)
+		passed = 0;
+
+	proc._handle = &sentinel;
+	const char *not_found_args[] = { "nonexistent_executable_xyz123", NULL };
+	ar = fun_process_spawn("nonexistent_executable_xyz123", not_found_args,
+						   NULL, &proc);
+	if (ar.status != ASYNC_ERROR ||
+		ar.error.code != ERROR_CODE_PROCESS_NOT_FOUND || proc._handle != NULL)
+		passed = 0;
+
+	print_test_result("test_process_failed_spawn_handle_cleared", passed);
+}
+
+static void test_process_spawn_failure_handle_leak(void)
+{
+	int passed = 1;
+	if (test_process_command_line_limit_applies())
+		passed = test_process_spawn_failure_handle_check();
+	print_test_result("test_process_spawn_failure_handle_leak", passed);
+}
+
+static void test_process_command_line_boundary(void)
+{
+	int passed = 1;
+	if (test_process_command_line_limit_applies())
+		passed = test_process_command_line_boundary_check();
+	print_test_result("test_process_command_line_boundary", passed);
+}
+
+static void test_process_argv_executable_space(void)
+{
+	print_test_result("test_process_argv_executable_space",
+					  test_process_argv_executable_space_check());
+}
+
 int main(void)
 {
 	fun_console_write_line("Running process module tests:");
@@ -176,6 +370,14 @@ int main(void)
 	test_process_exit_code();
 	test_process_terminate();
 	test_process_buffer_truncation();
+	test_process_argv_corpus();
+	test_process_empty_argument();
+	test_process_metacharacter_argument();
+	test_process_null_args();
+	test_process_failed_spawn_handle_cleared();
+	test_process_spawn_failure_handle_leak();
+	test_process_command_line_boundary();
+	test_process_argv_executable_space();
 
 	if (g_failures == 0)
 		fun_console_write_line("All process module tests passed.");
