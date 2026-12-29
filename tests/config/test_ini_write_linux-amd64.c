@@ -38,9 +38,103 @@ static int plat_join3(char *out, size_t out_size, const char *a, const char *b,
 	return plat_join2(out, out_size, temp, c);
 }
 
+static int plat_linux_component_is_dot(const char *start, size_t len)
+{
+	return (len == 1 && start[0] == '.') ||
+		   (len == 2 && start[0] == '.' && start[1] == '.');
+}
+
+static int plat_linux_components_safe(const char *path, size_t start,
+									  size_t len, size_t min_components)
+{
+	if (start >= len)
+		return 0;
+	size_t count = 0;
+	size_t i = start;
+	while (i < len) {
+		size_t comp_start = i;
+		while (i < len && path[i] != '/')
+			i++;
+		size_t comp_len = i - comp_start;
+		if (comp_len == 0 ||
+			plat_linux_component_is_dot(path + comp_start, comp_len))
+			return 0;
+		count++;
+		if (i < len) {
+			i++;
+			if (i >= len)
+				return 0;
+		}
+	}
+	return count >= min_components;
+}
+
+static int plat_linux_path_safe(const char *path, int want_target)
+{
+	if (path == NULL || path[0] == '\0')
+		return 0;
+	size_t len = (size_t)fun_string_length(path);
+	size_t min_components = want_target ? 2 : 1;
+	if (path[0] == '/') {
+		if (len >= 2 && path[1] == '/')
+			return 0;
+		return plat_linux_components_safe(path, 1, len, min_components);
+	}
+	return plat_linux_components_safe(path, 0, len, min_components);
+}
+
+static int plat_dir_is_safe(const char *dir)
+{
+	return plat_linux_path_safe(dir, 0);
+}
+
+static int plat_target_is_safe(const char *path)
+{
+	return plat_linux_path_safe(path, 1);
+}
+
+static int plat_linux_leaf_is_valid(const char *leaf)
+{
+	if (leaf == NULL || leaf[0] == '\0' || leaf[0] != '/')
+		return 0;
+	const char *name = leaf + 1;
+	if (name[0] == '\0')
+		return 0;
+	size_t name_len = (size_t)fun_string_length(name);
+	for (size_t i = 0; i < name_len; i++) {
+		if (name[i] == '/')
+			return 0;
+	}
+	if (plat_linux_component_is_dot(name, name_len))
+		return 0;
+	return 1;
+}
+
+static int plat_make_target(char *out, size_t out_size, const char *dir,
+							const char *leaf)
+{
+	if (out != NULL && out_size > 0)
+		out[0] = '\0';
+	if (out == NULL || out_size == 0)
+		return 0;
+	if (!plat_dir_is_safe(dir) || !plat_linux_leaf_is_valid(leaf))
+		return 0;
+	if (!plat_join2(out, out_size, dir, leaf))
+		return 0;
+	if (!plat_target_is_safe(out)) {
+		out[0] = '\0';
+		return 0;
+	}
+	return 1;
+}
+
 static int plat_forge_config(Config *cfg, const char *path)
 {
+	if (cfg == NULL)
+		return 0;
 	*cfg = (Config){ 0 };
+	if (!plat_target_is_safe(path))
+		return 0;
 	size_t len = (size_t)fun_string_length(path);
 	if (len >= CONFIG_PATH_MAX)
 		return 0;
@@ -73,6 +167,8 @@ static int plat_identity_for_path(const char *path, FileHandleIdentity *id)
 
 static int plat_write_text(const char *path, const char *text)
 {
+	if (!plat_target_is_safe(path))
+		return 0;
 	FileHandle handle = { 0 };
 	if (fun_error_is_error(fun_async_await_result(
 			fun_file_open(&handle, path,
@@ -90,7 +186,7 @@ static int plat_write_text(const char *path, const char *text)
 
 static int plat_read_text(const char *path, char *out, size_t out_size)
 {
-	if (out_size == 0)
+	if (!plat_target_is_safe(path) || out == NULL || out_size == 0)
 		return 0;
 	FileHandle handle = { 0 };
 	if (fun_error_is_error(fun_async_await_result(
@@ -120,28 +216,52 @@ static int plat_no_candidate_leftover(const char *target)
 		char candidate[1024];
 		if (!fun_test_ini_write_candidate_path(target, attempt, candidate,
 											   sizeof(candidate)))
-			continue;
+			return 0;
 		if (plat_file_exists(candidate))
 			return 0;
 	}
 	return 1;
 }
 
-static void plat_make_tmpdir(char *out, size_t out_size, const char *name)
+static int plat_build_tmpdir_path(const char *name, char *out, size_t out_size)
 {
-	char pid_text[32];
-	char part[512];
-	char part2[512];
+	if (out != NULL && out_size > 0)
+		out[0] = '\0';
+	if (out == NULL || out_size == 0 || name == NULL || name[0] == '\0')
+		return 0;
+	char pid_text[32] = { 0 };
+	char part[512] = { 0 };
+	char part2[512] = { 0 };
 	if (fun_error_is_error(fun_string_from_int((int64_t)getpid(), 10, pid_text,
 											   sizeof(pid_text))
 							   .error))
-		return;
+		return 0;
 	if (!plat_join2(part, sizeof(part), "/tmp/funi_ini_", name) ||
 		!plat_join2(part2, sizeof(part2), part, "_") ||
 		!plat_join2(out, out_size, part2, pid_text))
-		return;
-	(void)fun_test_ini_write_remove_tree(out);
-	(void)fun_test_ini_write_make_dir(out);
+		return 0;
+	if (out[0] == '\0')
+		return 0;
+	return 1;
+}
+
+static int plat_make_tmpdir(char *out, size_t out_size, const char *name)
+{
+	if (out != NULL && out_size > 0)
+		out[0] = '\0';
+	if (out == NULL || out_size == 0 || name == NULL || name[0] == '\0')
+		return 0;
+	if (!plat_build_tmpdir_path(name, out, out_size))
+		return 0;
+	if (!fun_test_ini_write_remove_tree(out)) {
+		out[0] = '\0';
+		return 0;
+	}
+	if (!fun_test_ini_write_make_dir(out)) {
+		out[0] = '\0';
+		return 0;
+	}
+	return 1;
 }
 
 static void test_platform_classifier(int *passed, int *failed)
@@ -162,25 +282,26 @@ static void test_platform_classifier(int *passed, int *failed)
 
 static void test_platform_owner_seam(int *passed, int *failed, int *skipped)
 {
-	char dir[256];
-	char target[512];
-	plat_make_tmpdir(dir, sizeof(dir), "owner");
-	plat_join2(target, sizeof(target), dir, "/app.ini");
-	(void)plat_write_text(target, "k = v\n");
+	char dir[256] = { 0 };
+	char target[512] = { 0 };
+	int created = plat_make_tmpdir(dir, sizeof(dir), "owner");
+	int path_ok = created && plat_dir_is_safe(dir) &&
+				  plat_make_target(target, sizeof(target), dir, "/app.ini");
+	int ok = path_ok && plat_write_text(target, "k = v\n");
 
 	const FunIniWriterOps *ops = fun_ini_platform_default_ops();
 	FunIniTemp temp = { 0 };
 	FileHandle source_handle = { 0 };
-	int source_ok = plat_open_source(target, &source_handle);
+	int source_ok = ok && plat_open_source(target, &source_handle);
 	ErrorResult create_err =
-		ops->create_temp(&source_handle, target, NULL, &temp);
+		source_ok ? ops->create_temp(&source_handle, target, NULL, &temp) :
+					ERROR_RESULT_NULL_POINTER;
 	FunIniSourceInfo source = { 0 };
 	source.has_posix_metadata = true;
 	source.uid = (uint32_t)getuid();
 	source.gid = (uint32_t)getgid();
 
-	int ok = source_ok && fun_error_is_ok(create_err) && temp.open &&
-			 temp.created;
+	ok = source_ok && fun_error_is_ok(create_err) && temp.open && temp.created;
 
 	if (ok) {
 		/* Unprivileged fchown failure: mode still applied, request captured. */
@@ -255,26 +376,31 @@ static void test_platform_owner_seam(int *passed, int *failed, int *skipped)
 		ops->remove_temp(&temp, NULL);
 	if (source_ok)
 		plat_close_source(&source_handle);
-	(void)fun_test_ini_write_remove_tree(dir);
+	if (created && plat_dir_is_safe(dir))
+		(void)fun_test_ini_write_remove_tree(dir);
 	fun_test_platform_report("test_ini_write_linux_owner_seam", ok, passed,
 							 failed);
 }
 
 static void test_platform_naming_collision_symlink(int *passed, int *failed)
 {
-	char dir[256];
-	char target[512];
-	plat_make_tmpdir(dir, sizeof(dir), "names");
-	plat_join2(target, sizeof(target), dir, "/app.ini");
-	(void)plat_write_text(target, "k = v1\n");
+	char dir[256] = { 0 };
+	char target[512] = { 0 };
+	int created = plat_make_tmpdir(dir, sizeof(dir), "names");
+	int path_ok = created && plat_dir_is_safe(dir) &&
+				  plat_make_target(target, sizeof(target), dir, "/app.ini");
+	int ok = path_ok && plat_write_text(target, "k = v1\n");
 
-	char cand0[512];
-	char cand1[512];
-	int ok =
+	char cand0[512] = { 0 };
+	char cand1[512] = { 0 };
+	int cand_ok =
+		path_ok &&
 		fun_test_ini_write_candidate_path(target, 0, cand0, sizeof(cand0)) &&
 		fun_test_ini_write_candidate_path(target, 1, cand1, sizeof(cand1)) &&
-		fun_test_ini_write_candidate_len(target, 0) ==
-			(size_t)fun_string_length(cand0);
+		plat_target_is_safe(cand0) && plat_target_is_safe(cand1);
+	ok = ok && cand_ok &&
+		 fun_test_ini_write_candidate_len(target, 0) ==
+			 (size_t)fun_string_length(cand0);
 
 	/* Exact basename shape and formula. */
 	if (ok) {
@@ -291,7 +417,7 @@ static void test_platform_naming_collision_symlink(int *passed, int *failed)
 						   .is_absolute = false,
 						   .capacity = 1,
 						   .root = NULL };
-		char base[128];
+		char base[128] = { 0 };
 		ok = fun_error_is_ok(fun_path_from_cstr(
 				 cand0, path_scratch, sizeof path_scratch, &cand_path)) &&
 			 fun_error_is_ok(fun_path_get_filename(cand_path, &name_path));
@@ -299,12 +425,15 @@ static void test_platform_naming_collision_symlink(int *passed, int *failed)
 		name_path.root = NULL;
 		ok = ok &&
 			 fun_error_is_ok(fun_path_to_string(name_path, base, sizeof base));
-		char expected[128];
-		char pid_text[32];
-		char part[128];
-		fun_string_from_int((int64_t)getpid(), 10, pid_text, sizeof(pid_text));
-		plat_join2(part, sizeof(part), ".funi-", pid_text);
-		plat_join2(expected, sizeof(expected), part, "-0.tmp");
+		char expected[128] = { 0 };
+		char pid_text[32] = { 0 };
+		char part[128] = { 0 };
+		ok = ok &&
+			 fun_error_is_ok(fun_string_from_int((int64_t)getpid(), 10,
+												 pid_text, sizeof(pid_text))
+								 .error) &&
+			 plat_join2(part, sizeof(part), ".funi-", pid_text) &&
+			 plat_join2(expected, sizeof(expected), part, "-0.tmp");
 		ok = ok && fun_string_compare(base, expected) == 0 &&
 			 fun_test_ini_write_candidate_len(target, 10) ==
 				 fun_test_ini_write_candidate_len(target, 0) + 1;
@@ -313,41 +442,48 @@ static void test_platform_naming_collision_symlink(int *passed, int *failed)
 	/* Sentinel at candidate 0 is preserved and full write retries to 1. */
 	if (ok) {
 		(void)plat_write_text(cand0, "SENTINEL");
-		Config cfg;
+		Config cfg = { 0 };
 		ok = plat_forge_config(&cfg, target);
 		boolResult set = fun_config_set_ini(&cfg, "k", "v2");
-		char buf[64];
+		char buf[64] = { 0 };
 		ok = ok && fun_error_is_ok(set.error) && set.value &&
 			 plat_read_text(target, buf, sizeof(buf)) &&
 			 fun_string_compare(buf, "k = v2\n") == 0 &&
 			 plat_read_text(cand0, buf, sizeof(buf)) &&
 			 fun_string_compare(buf, "SENTINEL") == 0 &&
 			 !plat_file_exists(cand1);
-		unlink(cand0);
 	}
+	if (cand_ok && plat_target_is_safe(cand0))
+		unlink(cand0);
 
-	(void)fun_test_ini_write_remove_tree(dir);
+	if (created && plat_dir_is_safe(dir))
+		(void)fun_test_ini_write_remove_tree(dir);
 	fun_test_platform_report("test_ini_write_linux_naming_collision", ok,
 							 passed, failed);
 }
 
 static void test_platform_symlink_and_exhaustion(int *passed, int *failed)
 {
-	char dir[256];
-	char target[512];
-	plat_make_tmpdir(dir, sizeof(dir), "sym");
-	plat_join2(target, sizeof(target), dir, "/app.ini");
-	(void)plat_write_text(target, "k = v1\n");
+	char dir[256] = { 0 };
+	char target[512] = { 0 };
+	int created = plat_make_tmpdir(dir, sizeof(dir), "sym");
+	int path_ok = created && plat_dir_is_safe(dir) &&
+				  plat_make_target(target, sizeof(target), dir, "/app.ini");
 
 	const FunIniWriterOps *ops = fun_ini_platform_default_ops();
-	char cand0[512];
-	char victim[512];
-	char buf[64];
-	plat_join2(victim, sizeof(victim), dir, "/victim.ini");
-	int ok =
+	char cand0[512] = { 0 };
+	char victim[512] = { 0 };
+	char buf[64] = { 0 };
+	int victim_ok =
+		path_ok && plat_make_target(victim, sizeof(victim), dir, "/victim.ini");
+	int cand_ok =
+		path_ok &&
 		fun_test_ini_write_candidate_path(target, 0, cand0, sizeof(cand0)) &&
-		plat_write_text(victim, "VICTIM-DATA") &&
-		fun_test_ini_write_make_symlink(victim, cand0);
+		plat_target_is_safe(cand0);
+	int ok = path_ok && victim_ok && cand_ok &&
+			 plat_write_text(target, "k = v1\n") &&
+			 plat_write_text(victim, "VICTIM-DATA") &&
+			 fun_test_ini_write_make_symlink(victim, cand0);
 
 	if (ok) {
 		/* Direct create_temp skips the symlink candidate. */
@@ -355,11 +491,13 @@ static void test_platform_symlink_and_exhaustion(int *passed, int *failed)
 		FileHandle source_handle = { 0 };
 		int source_ok = plat_open_source(target, &source_handle);
 		ErrorResult create_err =
-			ops->create_temp(&source_handle, target, NULL, &temp);
-		char expected1[512];
+			source_ok ? ops->create_temp(&source_handle, target, NULL, &temp) :
+						ERROR_RESULT_NULL_POINTER;
+		char expected1[512] = { 0 };
 		ok = source_ok && fun_error_is_ok(create_err) && temp.created &&
 			 fun_test_ini_write_candidate_path(target, 1, expected1,
 											   sizeof(expected1)) &&
+			 plat_target_is_safe(expected1) &&
 			 fun_string_compare(temp.path, expected1) == 0;
 		if (source_ok)
 			plat_close_source(&source_handle);
@@ -373,12 +511,13 @@ static void test_platform_symlink_and_exhaustion(int *passed, int *failed)
 				 plat_file_exists(cand0);
 		}
 	}
-	unlink(cand0);
+	if (cand_ok && plat_target_is_safe(cand0))
+		unlink(cand0);
 
 	/* Full write succeeds using another candidate and preserves victim. */
 	if (ok) {
 		int ok_sym = fun_test_ini_write_make_symlink(victim, cand0);
-		Config cfg;
+		Config cfg = { 0 };
 		ok = ok_sym && plat_forge_config(&cfg, target);
 		if (ok) {
 			boolResult set = fun_config_set_ini(&cfg, "k", "v2");
@@ -389,7 +528,8 @@ static void test_platform_symlink_and_exhaustion(int *passed, int *failed)
 				 fun_string_compare(buf, "VICTIM-DATA") == 0 &&
 				 plat_file_exists(cand0);
 		}
-		unlink(cand0);
+		if (cand_ok && plat_target_is_safe(cand0))
+			unlink(cand0);
 	}
 
 	/* 64 collisions fail cleanly without touching any candidate. */
@@ -426,24 +566,26 @@ static void test_platform_symlink_and_exhaustion(int *passed, int *failed)
 			}
 		}
 		for (unsigned attempt = 0; attempt < 64; attempt++) {
-			char p[512];
+			char p[512] = { 0 };
 			if (fun_test_ini_write_candidate_path(target, attempt, p,
-												  sizeof(p)))
+												  sizeof(p)) &&
+				plat_target_is_safe(p))
 				unlink(p);
 		}
 	}
 
-	(void)fun_test_ini_write_remove_tree(dir);
+	if (created && plat_dir_is_safe(dir))
+		(void)fun_test_ini_write_remove_tree(dir);
 	fun_test_platform_report("test_ini_write_linux_symlink_exhaustion", ok,
 							 passed, failed);
 }
 
 static void test_platform_path_limit(int *passed, int *failed)
 {
-	char base[256];
-	char dir[1024];
-	char target[1200];
-	plat_make_tmpdir(base, sizeof(base), "limit");
+	char base[256] = { 0 };
+	char dir[1024] = { 0 };
+	char target[1200] = { 0 };
+	int created = plat_make_tmpdir(base, sizeof(base), "limit");
 
 	uint64_t pid = fun_test_ini_write_current_pid();
 	size_t digits = 1;
@@ -452,10 +594,11 @@ static void test_platform_path_limit(int *passed, int *failed)
 	/* (dir_len + 1) + digits(pid) + digits(0) + 11 == 259 */
 	size_t dir_len = 259 - 13 - digits;
 	int ok =
+		created && plat_dir_is_safe(base) &&
 		fun_test_ini_write_make_near_limit_dir(base, dir_len, dir, sizeof(dir));
 	if (ok) {
-		plat_join2(target, sizeof(target), dir, "/app.ini");
-		ok = (size_t)fun_string_length(target) < CONFIG_PATH_MAX &&
+		ok = plat_make_target(target, sizeof(target), dir, "/app.ini") &&
+			 (size_t)fun_string_length(target) < CONFIG_PATH_MAX &&
 			 fun_test_ini_write_candidate_len(target, 0) == 259 &&
 			 fun_test_ini_write_candidate_len(target, 10) == 260 &&
 			 plat_write_text(target, "k = v1\n");
@@ -467,7 +610,8 @@ static void test_platform_path_limit(int *passed, int *failed)
 		FileHandle source_handle = { 0 };
 		int source_ok = plat_open_source(target, &source_handle);
 		ErrorResult create_err =
-			ops->create_temp(&source_handle, target, NULL, &temp);
+			source_ok ? ops->create_temp(&source_handle, target, NULL, &temp) :
+						ERROR_RESULT_NULL_POINTER;
 		ok = source_ok && fun_error_is_ok(create_err) && temp.created;
 		if (temp.open)
 			(void)ops->close_temp(&temp, NULL);
@@ -477,10 +621,10 @@ static void test_platform_path_limit(int *passed, int *failed)
 			plat_close_source(&source_handle);
 	}
 	if (ok) {
-		Config cfg;
+		Config cfg = { 0 };
 		ok = plat_forge_config(&cfg, target);
 		boolResult set = fun_config_set_ini(&cfg, "k", "v2");
-		char buf[64];
+		char buf[64] = { 0 };
 		ok = ok && fun_error_is_ok(set.error) && set.value &&
 			 plat_read_text(target, buf, sizeof(buf)) &&
 			 fun_string_compare(buf, "k = v2\n") == 0;
@@ -500,26 +644,28 @@ static void test_platform_path_limit(int *passed, int *failed)
 		ok = all;
 		if (ok) {
 			(void)plat_write_text(target, "k = v3\n");
-			Config cfg;
+			Config cfg = { 0 };
 			ok = plat_forge_config(&cfg, target);
 			boolResult set = fun_config_set_ini(&cfg, "k", "v4");
-			char buf[64];
-			char tenth[1024];
+			char buf[64] = { 0 };
+			char tenth[1024] = { 0 };
 			ok = ok && set.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
 				 plat_read_text(target, buf, sizeof(buf)) &&
 				 fun_string_compare(buf, "k = v3\n") == 0 &&
 				 fun_test_ini_write_candidate_path(target, 10, tenth,
 												   sizeof(tenth)) &&
-				 !plat_file_exists(tenth);
+				 plat_target_is_safe(tenth) && !plat_file_exists(tenth);
 		}
 		for (unsigned attempt = 0; attempt < 10; attempt++) {
-			char p[1024];
+			char p[1024] = { 0 };
 			if (fun_test_ini_write_candidate_path(target, attempt, p,
-												  sizeof(p)))
+												  sizeof(p)) &&
+				plat_target_is_safe(p))
 				unlink(p);
 		}
 	}
-	(void)fun_test_ini_write_remove_tree(base);
+	if (created && plat_dir_is_safe(base))
+		(void)fun_test_ini_write_remove_tree(base);
 	fun_test_platform_report("test_ini_write_linux_path_limit_per_attempt", ok,
 							 passed, failed);
 }
@@ -527,19 +673,20 @@ static void test_platform_path_limit(int *passed, int *failed)
 static void test_platform_mode_and_special_bits(int *passed, int *failed,
 												int *skipped)
 {
-	char dir[256];
-	char target[512];
-	plat_make_tmpdir(dir, sizeof(dir), "mode");
-	plat_join2(target, sizeof(target), dir, "/app.ini");
-	(void)plat_write_text(target, "k = v1\n");
-	int ok = fun_test_ini_write_set_mode(target, 0640);
+	char dir[256] = { 0 };
+	char target[512] = { 0 };
+	int created = plat_make_tmpdir(dir, sizeof(dir), "mode");
+	int path_ok = created && plat_dir_is_safe(dir) &&
+				  plat_make_target(target, sizeof(target), dir, "/app.ini");
+	int ok = path_ok && plat_write_text(target, "k = v1\n") &&
+			 fun_test_ini_write_set_mode(target, 0640);
 
 	if (ok) {
-		Config cfg;
+		Config cfg = { 0 };
 		ok = plat_forge_config(&cfg, target);
 		boolResult set = fun_config_set_ini(&cfg, "k", "v2");
 		uint32_t mode = 0;
-		char buf[64];
+		char buf[64] = { 0 };
 		ok = ok && fun_error_is_ok(set.error) &&
 			 fun_test_ini_write_get_mode(target, &mode) && mode == 0640 &&
 			 plat_read_text(target, buf, sizeof(buf)) &&
@@ -548,11 +695,11 @@ static void test_platform_mode_and_special_bits(int *passed, int *failed,
 	if (ok) {
 		ok = fun_test_ini_write_set_mode(target, 04740);
 		if (ok) {
-			Config cfg;
+			Config cfg = { 0 };
 			ok = plat_forge_config(&cfg, target);
 			boolResult set = fun_config_set_ini(&cfg, "k", "v3");
 			uint32_t mode = 0;
-			char buf[64];
+			char buf[64] = { 0 };
 			ok = ok && fun_error_is_ok(set.error) &&
 				 fun_test_ini_write_get_mode(target, &mode) && mode == 04740 &&
 				 plat_read_text(target, buf, sizeof(buf)) &&
@@ -563,42 +710,45 @@ static void test_platform_mode_and_special_bits(int *passed, int *failed,
 							 passed, failed);
 
 	/* Optional end-to-end foreign-owner fixture. */
-	if (ok) {
-		if (!fun_test_ini_write_can_foreign_owner()) {
-			fun_test_platform_skip(
-				"test_ini_write_linux_foreign_owner (seam tests ran)", skipped);
-		} else {
-			int fok = fun_test_ini_write_set_owner(target, 65534, 65534);
-			uint32_t uid = 0, gid = 0, mode = 0;
-			if (fok) {
-				Config cfg;
-				fok = plat_forge_config(&cfg, target);
-				boolResult set = fun_config_set_ini(&cfg, "k", "v4");
-				fok = fok && fun_error_is_ok(set.error) &&
-					  fun_test_ini_write_get_owner(target, &uid, &gid) &&
-					  uid == 65534 && gid == 65534 &&
-					  fun_test_ini_write_get_mode(target, &mode) &&
-					  mode == 04740;
-			}
-			fun_test_platform_report(
-				"test_ini_write_linux_foreign_owner_preserved", fok, passed,
-				failed);
+	if (!path_ok || !ok) {
+		fun_test_platform_report("test_ini_write_linux_foreign_owner_preserved",
+								 0, passed, failed);
+	} else if (!fun_test_ini_write_can_foreign_owner()) {
+		fun_test_platform_skip("test_ini_write_linux_foreign_owner "
+							   "(seam tests ran)",
+							   skipped);
+	} else {
+		int fok = fun_test_ini_write_set_owner(target, 65534, 65534);
+		uint32_t uid = 0, gid = 0, mode = 0;
+		if (fok) {
+			Config cfg = { 0 };
+			fok = plat_forge_config(&cfg, target);
+			boolResult set = fun_config_set_ini(&cfg, "k", "v4");
+			fok = fok && fun_error_is_ok(set.error) &&
+				  fun_test_ini_write_get_owner(target, &uid, &gid) &&
+				  uid == 65534 && gid == 65534 &&
+				  fun_test_ini_write_get_mode(target, &mode) && mode == 04740;
 		}
+		fun_test_platform_report("test_ini_write_linux_foreign_owner_preserved",
+								 fok, passed, failed);
 	}
-	(void)fun_test_ini_write_remove_tree(dir);
+	if (created && plat_dir_is_safe(dir))
+		(void)fun_test_ini_write_remove_tree(dir);
 }
 
 static void test_platform_non_regular_refusal(int *passed, int *failed)
 {
-	char dir[256];
-	char path[512];
-	plat_make_tmpdir(dir, sizeof(dir), "nonreg");
+	char dir[256] = { 0 };
+	char path[512] = { 0 };
+	int created = plat_make_tmpdir(dir, sizeof(dir), "nonreg");
+	int setup = created && plat_dir_is_safe(dir);
 
 	/* Directory target. */
-	plat_join2(path, sizeof(path), dir, "/dir.ini");
-	int ok = fun_test_ini_write_make_dir(path);
+	int path_ok = setup &&
+				  plat_make_target(path, sizeof(path), dir, "/dir.ini");
+	int ok = path_ok && fun_test_ini_write_make_dir(path);
 	if (ok) {
-		Config cfg;
+		Config cfg = { 0 };
 		ok = plat_forge_config(&cfg, path);
 		boolResult set = fun_config_set_ini(&cfg, "k", "v");
 		struct stat st;
@@ -609,10 +759,11 @@ static void test_platform_non_regular_refusal(int *passed, int *failed)
 							 passed, failed);
 
 	/* FIFO target does not block and is rejected. */
-	plat_join2(path, sizeof(path), dir, "/fifo.ini");
-	ok = fun_test_ini_write_can_fifo() && fun_test_ini_write_make_fifo(path);
+	path_ok = setup && plat_make_target(path, sizeof(path), dir, "/fifo.ini");
+	ok = path_ok && fun_test_ini_write_can_fifo() &&
+		 fun_test_ini_write_make_fifo(path);
 	if (ok) {
-		Config cfg;
+		Config cfg = { 0 };
 		ok = plat_forge_config(&cfg, path);
 		boolResult set = fun_config_set_ini(&cfg, "k", "v");
 		struct stat st;
@@ -621,17 +772,19 @@ static void test_platform_non_regular_refusal(int *passed, int *failed)
 	}
 	fun_test_platform_report("test_ini_write_linux_refuses_fifo", ok, passed,
 							 failed);
-	unlink(path);
+	if (path_ok && plat_target_is_safe(path))
+		unlink(path);
 
 	/* Symlink target is refused without touching victim or link. */
-	plat_join2(path, sizeof(path), dir, "/link.ini");
-	char victim[512];
-	char buf[64];
-	plat_join2(victim, sizeof(victim), dir, "/victim.ini");
-	ok = plat_write_text(victim, "v = old\n") &&
+	path_ok = setup && plat_make_target(path, sizeof(path), dir, "/link.ini");
+	char victim[512] = { 0 };
+	char buf[64] = { 0 };
+	int victim_ok =
+		setup && plat_make_target(victim, sizeof(victim), dir, "/victim.ini");
+	ok = path_ok && victim_ok && plat_write_text(victim, "v = old\n") &&
 		 fun_test_ini_write_make_symlink(victim, path);
 	if (ok) {
-		Config cfg;
+		Config cfg = { 0 };
 		ok = plat_forge_config(&cfg, path);
 		boolResult set = fun_config_set_ini(&cfg, "k", "v");
 		struct stat st;
@@ -644,9 +797,12 @@ static void test_platform_non_regular_refusal(int *passed, int *failed)
 							 failed);
 
 	/* Missing target is never created. */
-	plat_join2(path, sizeof(path), dir, "/missing.ini");
-	Config cfg;
-	ok = plat_forge_config(&cfg, path);
+	path_ok = setup &&
+			  plat_make_target(path, sizeof(path), dir, "/missing.ini");
+	ok = path_ok;
+	Config cfg = { 0 };
+	if (ok)
+		ok = plat_forge_config(&cfg, path);
 	if (ok) {
 		boolResult set = fun_config_set_ini(&cfg, "k", "v");
 		ok = set.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
@@ -655,7 +811,8 @@ static void test_platform_non_regular_refusal(int *passed, int *failed)
 	fun_test_platform_report("test_ini_write_linux_missing_not_created", ok,
 							 passed, failed);
 
-	(void)fun_test_ini_write_remove_tree(dir);
+	if (created && plat_dir_is_safe(dir))
+		(void)fun_test_ini_write_remove_tree(dir);
 }
 
 typedef struct {
@@ -674,22 +831,23 @@ static FunIniDirSyncStatus plat_sync_hook(const char *target_path,
 
 static void test_platform_post_rename_sync_failed(int *passed, int *failed)
 {
-	char dir[256];
-	char target[512];
-	plat_make_tmpdir(dir, sizeof(dir), "sync");
-	plat_join2(target, sizeof(target), dir, "/app.ini");
-	int ok = plat_write_text(target, "k = v1\n");
+	char dir[256] = { 0 };
+	char target[512] = { 0 };
+	int created = plat_make_tmpdir(dir, sizeof(dir), "sync");
+	int path_ok = created && plat_dir_is_safe(dir) &&
+				  plat_make_target(target, sizeof(target), dir, "/app.ini");
+	int ok = path_ok && plat_write_text(target, "k = v1\n");
 
 	SyncHook hook = { .status = FUN_INI_DIR_SYNC_FAILED, .calls = 0 };
 	FunIniWriterOps ops = *fun_ini_platform_default_ops();
 	ops.context = &hook;
 	ops.sync_directory = plat_sync_hook;
-	Config cfg;
+	Config cfg = { 0 };
 	ok = ok && plat_forge_config(&cfg, target);
 
 	if (ok) {
 		boolResult set = fun_config_set_ini_with_ops(&cfg, "k", "v2", &ops);
-		char buf[64];
+		char buf[64] = { 0 };
 		ok = set.error.code == ERROR_CODE_CONFIG_INI_WRITE_FAILED &&
 			 hook.calls == 1 && plat_read_text(target, buf, sizeof(buf)) &&
 			 fun_string_compare(buf, "k = v2\n") == 0 &&
@@ -697,7 +855,7 @@ static void test_platform_post_rename_sync_failed(int *passed, int *failed)
 	}
 	if (ok) {
 		boolResult retry = fun_config_set_ini_with_ops(&cfg, "k", "v2", &ops);
-		char buf[64];
+		char buf[64] = { 0 };
 		ok = fun_error_is_ok(retry.error) && retry.value && hook.calls == 1 &&
 			 plat_read_text(target, buf, sizeof(buf)) &&
 			 fun_string_compare(buf, "k = v2\n") == 0 &&
@@ -705,20 +863,22 @@ static void test_platform_post_rename_sync_failed(int *passed, int *failed)
 	}
 	fun_test_platform_report("test_ini_write_linux_sync_failed_after_rename",
 							 ok, passed, failed);
-	(void)fun_test_ini_write_remove_tree(dir);
+	if (created && plat_dir_is_safe(dir))
+		(void)fun_test_ini_write_remove_tree(dir);
 }
 
 static void test_platform_file_handle_identity(int *passed, int *failed)
 {
-	char dir[256];
-	char target[512];
-	char subdir[512];
-	char fifo_path[512];
-	plat_make_tmpdir(dir, sizeof(dir), "ident");
-	plat_join2(target, sizeof(target), dir, "/app.ini");
-	plat_join2(subdir, sizeof(subdir), dir, "/sub");
-	plat_join2(fifo_path, sizeof(fifo_path), dir, "/fifo");
-	int ok = plat_write_text(target, "k = v1\n") &&
+	char dir[256] = { 0 };
+	char target[512] = { 0 };
+	char subdir[512] = { 0 };
+	char fifo_path[512] = { 0 };
+	int created = plat_make_tmpdir(dir, sizeof(dir), "ident");
+	int paths_ok = created && plat_dir_is_safe(dir) &&
+				   plat_make_target(target, sizeof(target), dir, "/app.ini") &&
+				   plat_make_target(subdir, sizeof(subdir), dir, "/sub") &&
+				   plat_make_target(fifo_path, sizeof(fifo_path), dir, "/fifo");
+	int ok = paths_ok && plat_write_text(target, "k = v1\n") &&
 			 fun_test_ini_write_set_mode(target, 0640) &&
 			 fun_test_ini_write_make_dir(subdir) &&
 			 fun_test_ini_write_make_fifo(fifo_path);
@@ -751,10 +911,13 @@ static void test_platform_file_handle_identity(int *passed, int *failed)
 		 info.has_posix_metadata == id.has_posix_metadata;
 
 	FileHandle dir_handle = { 0 };
-	ErrorResult dir_open = fun_async_await_result(
-		fun_file_open(&dir_handle, subdir,
-					  FUN_FILE_READ | FUN_FILE_FOLLOW_LINKS, FILE_MODE_AUTO),
-		-1);
+	ErrorResult dir_open =
+		paths_ok ? fun_async_await_result(
+					   fun_file_open(&dir_handle, subdir,
+									 FUN_FILE_READ | FUN_FILE_FOLLOW_LINKS,
+									 FILE_MODE_AUTO),
+					   -1) :
+				   ERROR_RESULT_NULL_POINTER;
 	FileHandleIdentity dir_id = { 0 };
 	ErrorResult dir_err = fun_error_is_ok(dir_open) ?
 							  file_handle_identity(&dir_handle, &dir_id) :
@@ -764,10 +927,13 @@ static void test_platform_file_handle_identity(int *passed, int *failed)
 	ok = ok && dir_err.code == ERROR_CODE_FILE_NOT_REGULAR;
 
 	FileHandle fifo_handle = { 0 };
-	ErrorResult fifo_open = fun_async_await_result(
-		fun_file_open(&fifo_handle, fifo_path,
-					  FUN_FILE_READ | FUN_FILE_FOLLOW_LINKS, FILE_MODE_AUTO),
-		-1);
+	ErrorResult fifo_open =
+		paths_ok ? fun_async_await_result(
+					   fun_file_open(&fifo_handle, fifo_path,
+									 FUN_FILE_READ | FUN_FILE_FOLLOW_LINKS,
+									 FILE_MODE_AUTO),
+					   -1) :
+				   ERROR_RESULT_NULL_POINTER;
 	FileHandleIdentity fifo_id = { 0 };
 	ErrorResult fifo_err = fun_error_is_ok(fifo_open) ?
 							   file_handle_identity(&fifo_handle, &fifo_id) :
@@ -778,7 +944,8 @@ static void test_platform_file_handle_identity(int *passed, int *failed)
 
 	if (handle.is_open)
 		plat_close_source(&handle);
-	(void)fun_test_ini_write_remove_tree(dir);
+	if (created && plat_dir_is_safe(dir))
+		(void)fun_test_ini_write_remove_tree(dir);
 	fun_test_platform_report("test_ini_write_linux_file_handle_identity", ok,
 							 passed, failed);
 }
@@ -804,21 +971,22 @@ static void replace_identity_on_before(const FunIniTemp *temp,
 
 static void test_platform_replacement_identity(int *passed, int *failed)
 {
-	char dir[256];
-	char target[512];
-	plat_make_tmpdir(dir, sizeof(dir), "ident_replace");
-	plat_join2(target, sizeof(target), dir, "/app.ini");
-	int ok = plat_write_text(target, "k = v1\n");
+	char dir[256] = { 0 };
+	char target[512] = { 0 };
+	int created = plat_make_tmpdir(dir, sizeof(dir), "ident_replace");
+	int path_ok = created && plat_dir_is_safe(dir) &&
+				  plat_make_target(target, sizeof(target), dir, "/app.ini");
+	int ok = path_ok && plat_write_text(target, "k = v1\n");
 	FileHandleIdentity original = { 0 };
 	ok = ok && plat_identity_for_path(target, &original);
 	ReplaceIdentityHook hook = { 0 };
 	FunIniWriterOps ops = *fun_ini_platform_default_ops();
 	ops.context = &hook;
 	ops.on_before_replace = replace_identity_on_before;
-	Config cfg;
+	Config cfg = { 0 };
 	ok = ok && plat_forge_config(&cfg, target);
 	FileHandleIdentity after = { 0 };
-	char buf[64];
+	char buf[64] = { 0 };
 	if (ok) {
 		boolResult set = fun_config_set_ini_with_ops(&cfg, "k", "v2", &ops);
 		ok = fun_error_is_ok(set.error) && set.value && hook.called == 1 &&
@@ -831,7 +999,8 @@ static void test_platform_replacement_identity(int *passed, int *failed)
 			 fun_string_compare(buf, "k = v2\n") == 0 &&
 			 plat_no_candidate_leftover(target);
 	}
-	(void)fun_test_ini_write_remove_tree(dir);
+	if (created && plat_dir_is_safe(dir))
+		(void)fun_test_ini_write_remove_tree(dir);
 	fun_test_platform_report("test_ini_write_linux_replacement_identity", ok,
 							 passed, failed);
 }
@@ -865,11 +1034,12 @@ static ErrorResult order_flush_temp(FunIniTemp *temp, void *context)
 
 static void test_platform_metadata_before_flush(int *passed, int *failed)
 {
-	char dir[256];
-	char target[512];
-	plat_make_tmpdir(dir, sizeof(dir), "order");
-	plat_join2(target, sizeof(target), dir, "/app.ini");
-	int ok = plat_write_text(target, "k = v1\n");
+	char dir[256] = { 0 };
+	char target[512] = { 0 };
+	int created = plat_make_tmpdir(dir, sizeof(dir), "order");
+	int path_ok = created && plat_dir_is_safe(dir) &&
+				  plat_make_target(target, sizeof(target), dir, "/app.ini");
+	int ok = path_ok && plat_write_text(target, "k = v1\n");
 	MetadataOrderHook hook = {
 		.base = fun_ini_platform_default_ops(),
 		.step = 0,
@@ -880,31 +1050,33 @@ static void test_platform_metadata_before_flush(int *passed, int *failed)
 	ops.context = &hook;
 	ops.apply_metadata = order_apply_metadata;
 	ops.flush_temp = order_flush_temp;
-	Config cfg;
+	Config cfg = { 0 };
 	ok = ok && plat_forge_config(&cfg, target);
 	if (ok) {
 		boolResult set = fun_config_set_ini_with_ops(&cfg, "k", "v2", &ops);
-		char buf[64];
+		char buf[64] = { 0 };
 		ok = fun_error_is_ok(set.error) && set.value &&
 			 hook.metadata_step > 0 && hook.flush_step > hook.metadata_step &&
 			 plat_read_text(target, buf, sizeof(buf)) &&
 			 fun_string_compare(buf, "k = v2\n") == 0 &&
 			 plat_no_candidate_leftover(target);
 	}
-	(void)fun_test_ini_write_remove_tree(dir);
+	if (created && plat_dir_is_safe(dir))
+		(void)fun_test_ini_write_remove_tree(dir);
 	fun_test_platform_report("test_ini_write_linux_metadata_before_flush", ok,
 							 passed, failed);
 }
 
 static void test_platform_create_temp_no_separator(int *passed, int *failed)
 {
-	char dir[256];
-	char target[512];
-	plat_make_tmpdir(dir, sizeof(dir), "nosep");
-	plat_join2(target, sizeof(target), dir, "/app.ini");
-	int ok = plat_write_text(target, "k = v1\n");
+	char dir[256] = { 0 };
+	char target[512] = { 0 };
+	int created = plat_make_tmpdir(dir, sizeof(dir), "nosep");
+	int path_ok = created && plat_dir_is_safe(dir) &&
+				  plat_make_target(target, sizeof(target), dir, "/app.ini");
+	int ok = path_ok && plat_write_text(target, "k = v1\n");
 	FileHandle source_handle = { 0 };
-	int source_ok = plat_open_source(target, &source_handle);
+	int source_ok = ok && plat_open_source(target, &source_handle);
 	FunIniTemp temp = { 0 };
 	ErrorResult err = source_ok ?
 						  fun_ini_platform_default_ops()->create_temp(
@@ -912,35 +1084,41 @@ static void test_platform_create_temp_no_separator(int *passed, int *failed)
 						  ERROR_RESULT_NULL_POINTER;
 	if (source_ok)
 		plat_close_source(&source_handle);
-	ok = ok && source_ok && err.code == ERROR_CODE_FILE_IO_FAILED &&
-		 !temp.open && !temp.created;
-	(void)fun_test_ini_write_remove_tree(dir);
+	ok = source_ok && err.code == ERROR_CODE_FILE_IO_FAILED && !temp.open &&
+		 !temp.created;
+	if (created && plat_dir_is_safe(dir))
+		(void)fun_test_ini_write_remove_tree(dir);
 	fun_test_platform_report("test_ini_write_linux_create_temp_no_separator",
 							 ok, passed, failed);
 }
 
 static void test_platform_stale_temp(int *passed, int *failed)
 {
-	char dir[256];
-	char target[512];
-	plat_make_tmpdir(dir, sizeof(dir), "stale");
-	plat_join2(target, sizeof(target), dir, "/app.ini");
-	int ok = plat_write_text(target, "k = v1\n");
-	char stale[1024];
-	char dir_prefix[512];
-	char pid_text[32];
-	char stale_part[1024];
-	plat_join2(dir_prefix, sizeof(dir_prefix), dir, "/");
-	fun_string_from_int((int64_t)(getpid() + 777), 10, pid_text,
-						sizeof(pid_text));
-	plat_join3(stale_part, sizeof(stale_part), dir_prefix, ".funi-", pid_text);
-	plat_join2(stale, sizeof(stale), stale_part, "-0.tmp");
-	ok = ok && plat_write_text(stale, "STALE");
+	char dir[256] = { 0 };
+	char target[512] = { 0 };
+	int created = plat_make_tmpdir(dir, sizeof(dir), "stale");
+	int path_ok = created && plat_dir_is_safe(dir) &&
+				  plat_make_target(target, sizeof(target), dir, "/app.ini");
+	char stale[1024] = { 0 };
+	char dir_prefix[512] = { 0 };
+	char pid_text[32] = { 0 };
+	char stale_part[1024] = { 0 };
+	int stale_ok =
+		path_ok && plat_join2(dir_prefix, sizeof(dir_prefix), dir, "/") &&
+		fun_error_is_ok(fun_string_from_int((int64_t)(getpid() + 777), 10,
+											pid_text, sizeof(pid_text))
+							.error) &&
+		plat_join3(stale_part, sizeof(stale_part), dir_prefix, ".funi-",
+				   pid_text) &&
+		plat_join2(stale, sizeof(stale), stale_part, "-0.tmp") &&
+		plat_target_is_safe(stale);
+	int ok = path_ok && stale_ok && plat_write_text(target, "k = v1\n") &&
+			 plat_write_text(stale, "STALE");
 	if (ok) {
-		Config cfg;
+		Config cfg = { 0 };
 		ok = plat_forge_config(&cfg, target);
 		boolResult set = fun_config_set_ini(&cfg, "k", "v2");
-		char buf[64];
+		char buf[64] = { 0 };
 		ok = ok && fun_error_is_ok(set.error) && set.value &&
 			 plat_read_text(target, buf, sizeof(buf)) &&
 			 fun_string_compare(buf, "k = v2\n") == 0 &&
@@ -948,14 +1126,146 @@ static void test_platform_stale_temp(int *passed, int *failed)
 			 fun_string_compare(buf, "STALE") == 0 &&
 			 plat_no_candidate_leftover(target);
 	}
-	unlink(stale);
-	(void)fun_test_ini_write_remove_tree(dir);
+	if (stale_ok && plat_target_is_safe(stale))
+		unlink(stale);
+	if (created && plat_dir_is_safe(dir))
+		(void)fun_test_ini_write_remove_tree(dir);
 	fun_test_platform_report("test_ini_write_linux_stale_temp", ok, passed,
 							 failed);
 }
 
+static void plat_probe_expect(int *ok, int condition)
+{
+	if (!condition)
+		*ok = 0;
+}
+
+static void test_ini_write_linux_tmpdir_setup_guard_probe(int *passed,
+														  int *failed)
+{
+	int ok = 1;
+	char name300[301];
+	for (size_t i = 0; i < 300; i++)
+		name300[i] = 'n';
+	name300[300] = '\0';
+	char name1200[1201];
+	for (size_t i = 0; i < 1200; i++)
+		name1200[i] = 'n';
+	name1200[1200] = '\0';
+	const char *long_names[2] = { name300, name1200 };
+	char out[256] = { 0 };
+	for (size_t n = 0; n < 2; n++) {
+		out[0] = 'X';
+		plat_probe_expect(&ok, !plat_build_tmpdir_path(long_names[n], out,
+													   sizeof(out)) &&
+								   out[0] == '\0');
+		out[0] = 'X';
+		plat_probe_expect(&ok,
+						  !plat_make_tmpdir(out, sizeof(out), long_names[n]) &&
+							  out[0] == '\0');
+	}
+
+	out[0] = 'X';
+	plat_probe_expect(&ok, !plat_build_tmpdir_path(NULL, out, sizeof(out)) &&
+							   out[0] == '\0');
+	out[0] = 'X';
+	plat_probe_expect(&ok, !plat_build_tmpdir_path("", out, sizeof(out)) &&
+							   out[0] == '\0');
+	plat_probe_expect(&ok, !plat_build_tmpdir_path("probe", NULL, sizeof(out)));
+	out[0] = 'X';
+	plat_probe_expect(&ok, !plat_build_tmpdir_path("probe", out, 0) &&
+							   out[0] == 'X');
+	plat_probe_expect(&ok, !plat_make_tmpdir(NULL, sizeof(out), "probe"));
+	out[0] = 'X';
+	plat_probe_expect(&ok, !plat_make_tmpdir(out, 0, "probe") && out[0] == 'X');
+	out[0] = 'X';
+	plat_probe_expect(&ok, !plat_make_tmpdir(out, sizeof(out), NULL) &&
+							   out[0] == '\0');
+	out[0] = 'X';
+	plat_probe_expect(&ok, !plat_make_tmpdir(out, sizeof(out), "") &&
+							   out[0] == '\0');
+
+	plat_probe_expect(&ok, !plat_no_candidate_leftover(""));
+	plat_probe_expect(&ok,
+					  !plat_make_target(NULL, sizeof(out),
+										"/tmp/funi_ini_probe", "/app.ini"));
+	out[0] = 'X';
+	plat_probe_expect(&ok, !plat_make_target(out, 0, "/tmp/funi_ini_probe",
+											 "/app.ini") &&
+							   out[0] == 'X');
+
+	const char *invalid_leaves[] = { NULL,	   "",	   "app.ini", ".",	"..",
+									 "\\a\\b", "/a/b", "/.",	  "/.." };
+	for (size_t i = 0; i < sizeof(invalid_leaves) / sizeof(invalid_leaves[0]);
+		 i++) {
+		out[0] = 'X';
+		plat_probe_expect(&ok, !plat_make_target(out, sizeof(out),
+												 "/tmp/funi_ini_probe",
+												 invalid_leaves[i]) &&
+								   out[0] == '\0');
+	}
+	const char *invalid_dirs[] = { NULL, "", "/", ".", "..", "/tmp/.." };
+	for (size_t i = 0; i < sizeof(invalid_dirs) / sizeof(invalid_dirs[0]);
+		 i++) {
+		out[0] = 'X';
+		plat_probe_expect(&ok, !plat_make_target(out, sizeof(out),
+												 invalid_dirs[i], "/app.ini") &&
+								   out[0] == '\0');
+	}
+	const char *unsafe_targets[] = {
+		"",
+		"/",
+		"/app.ini",
+		"app.ini",
+		"/tmp/../app.ini",
+		"/tmp/.",
+		"/tmp/..",
+		"//tmp/app.ini",
+		"scratch\\run\\app.ini",
+	};
+	for (size_t i = 0; i < sizeof(unsafe_targets) / sizeof(unsafe_targets[0]);
+		 i++)
+		plat_probe_expect(&ok, !plat_target_is_safe(unsafe_targets[i]));
+	const char *safe_targets[] = {
+		"/tmp/funi_ini_probe/app.ini",
+		"scratch/run/app.ini",
+	};
+	for (size_t i = 0; i < sizeof(safe_targets) / sizeof(safe_targets[0]); i++)
+		plat_probe_expect(&ok, plat_target_is_safe(safe_targets[i]));
+
+	Config cfg = { 0 };
+	cfg.app_name_buf[0] = 'a';
+	cfg.ini_path_buf[0] = 'p';
+	cfg.ini_path_valid = true;
+	cfg.cli_map_valid = true;
+	cfg.ini_map_valid = true;
+	cfg.env_map_valid = true;
+	cfg.ini_stream = (struct ConfigIniStream *)&cfg;
+	plat_probe_expect(&ok, !plat_forge_config(&cfg, "/app.ini"));
+	plat_probe_expect(&ok, !cfg.ini_path_valid && cfg.ini_path_buf[0] == '\0' &&
+							   cfg.app_name_buf[0] == '\0' &&
+							   cfg.ini_stream == NULL && !cfg.cli_map_valid &&
+							   !cfg.ini_map_valid && !cfg.env_map_valid);
+
+	char target[512] = { 0 };
+	plat_probe_expect(&ok, plat_dir_is_safe("scratch/run"));
+	plat_probe_expect(
+		&ok,
+		plat_make_target(target, sizeof(target), "scratch/run", "/app.ini") &&
+			target[0] != '\0' && plat_target_is_safe(target) &&
+			fun_string_compare(target, "scratch/run/app.ini") == 0);
+	plat_probe_expect(&ok,
+					  plat_make_target(target, sizeof(target),
+									   "/tmp/funi_ini_probe", "/app.ini") &&
+						  target[0] != '\0' && plat_target_is_safe(target));
+
+	fun_test_platform_report("test_ini_write_linux_tmpdir_setup_guard_probe",
+							 ok, passed, failed);
+}
+
 void fun_test_ini_write_platform_run(int *passed, int *failed, int *skipped)
 {
+	test_ini_write_linux_tmpdir_setup_guard_probe(passed, failed);
 	test_platform_classifier(passed, failed);
 	test_platform_owner_seam(passed, failed, skipped);
 	test_platform_naming_collision_symlink(passed, failed);
