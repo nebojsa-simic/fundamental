@@ -12,14 +12,14 @@
 
 #include "fundamental/console/console.h"
 #include "fundamental/gguf/gguf.h"
+#include "fundamental/memory/memory.h"
 #include "fundamental/string/string.h"
 
+#include "test_gguf_fixture_seam.h"
 #include "test_gguf_suites.h"
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <string.h>
 
 #define GREEN_CHECK "\033[0;32m\u2713\033[0m"
 #define FIXTURE_PATH "gguf_malformed_fixture.tmp"
@@ -47,6 +47,8 @@ typedef struct {
 	size_t len;
 	bool overflowed;
 } Fixture;
+
+static const uint8_t kZeroFixture[FIXTURE_CAP] = { 0 };
 
 static bool reserve(Fixture *fx, size_t n)
 {
@@ -77,7 +79,7 @@ static void put_bytes(Fixture *fx, const void *data, size_t n)
 {
 	if (!reserve(fx, n))
 		return;
-	memcpy(fx->bytes + fx->len, data, n);
+	fun_memory_copy((Memory)data, (Memory)(fx->bytes + fx->len), n);
 	fx->len += n;
 }
 
@@ -85,20 +87,20 @@ static void put_zero(Fixture *fx, size_t n)
 {
 	if (!reserve(fx, n))
 		return;
-	memset(fx->bytes + fx->len, 0, n);
+	fun_memory_copy((Memory)kZeroFixture, (Memory)(fx->bytes + fx->len), n);
 	fx->len += n;
 }
 
 static void put_key(Fixture *fx, const char *key)
 {
-	size_t n = strlen(key);
+	size_t n = (size_t)fun_string_length(key);
 	put_u64(fx, (uint64_t)n);
 	put_bytes(fx, key, n);
 }
 
 static void begin_fixture(Fixture *fx, uint64_t tensor_count, uint64_t kv_count)
 {
-	memset(fx, 0, sizeof(*fx));
+	*fx = (Fixture){ 0 };
 	put_u32(fx, GGUF_MAGIC);
 	put_u32(fx, 3);
 	put_u64(fx, tensor_count);
@@ -131,7 +133,7 @@ static void add_kv_tokens(Fixture *fx, const char *const *tokens,
 	put_u32(fx, 8); /* of strings */
 	put_u64(fx, count);
 	for (uint64_t i = 0; i < count; i++) {
-		size_t n = strlen(tokens[i]);
+		size_t n = (size_t)fun_string_length(tokens[i]);
 		put_u64(fx, (uint64_t)n);
 		put_bytes(fx, tokens[i], n);
 	}
@@ -140,7 +142,7 @@ static void add_kv_tokens(Fixture *fx, const char *const *tokens,
 static void add_tensor(Fixture *fx, const char *name, uint32_t ndims,
 					   const uint64_t *dims, uint32_t type, uint64_t offset)
 {
-	size_t n = strlen(name);
+	size_t n = (size_t)fun_string_length(name);
 	put_u64(fx, (uint64_t)n);
 	put_bytes(fx, name, n);
 	put_u32(fx, ndims);
@@ -154,17 +156,12 @@ static bool write_fixture(const Fixture *fx)
 {
 	if (fx->overflowed)
 		return false;
-	FILE *file = fopen(FIXTURE_PATH, "wb");
-	if (!file)
-		return false;
-	size_t written = fwrite(fx->bytes, 1, fx->len, file);
-	int closed = fclose(file);
-	return written == fx->len && closed == 0;
+	return test_gguf_write_fixture(FIXTURE_PATH, fx->bytes, fx->len);
 }
 
 static void cleanup_fixture(void)
 {
-	remove(FIXTURE_PATH);
+	test_gguf_remove_fixture(FIXTURE_PATH);
 }
 
 static void open_fails(const Fixture *fx, int expected_code, const char *name)
@@ -319,8 +316,14 @@ static void test_256_byte_tensor_name(void)
 {
 	Fixture fx;
 	begin_fixture(&fx, 1, 0);
-	char name[257];
-	memset(name, 'a', 256);
+	MemoryResult name_mem = fun_memory_allocate(257);
+	if (fun_error_is_error(name_mem.error) || name_mem.value == NULL) {
+		expect(false, "256-byte tensor name fixture allocates");
+		return;
+	}
+	Memory name_memory = name_mem.value;
+	char *name = (char *)name_memory;
+	(void)fun_memory_fill(name, 256, (uint64_t)'a' * 0x0101010101010101ULL);
 	name[256] = '\0';
 	uint64_t dims[1] = { 4 };
 	add_tensor(&fx, name, 1, dims, GGUF_TYPE_F32, 0);
@@ -329,6 +332,7 @@ static void test_256_byte_tensor_name(void)
 	GGufFileHandle f = open_written(&fx);
 	if (!f) {
 		expect(false, "256-byte tensor name fixture opens");
+		(void)fun_memory_free(&name_memory);
 		return;
 	}
 	uint64_tResult offset = fun_gguf_get_tensor_offset(f, name);
@@ -341,6 +345,7 @@ static void test_256_byte_tensor_name(void)
 	expect(fun_error_is_ok(type.error) && type.value == GGUF_TYPE_F32,
 		   "256-byte tensor name reports its type");
 	fun_gguf_close(f);
+	(void)fun_memory_free(&name_memory);
 	cleanup_fixture();
 }
 
@@ -483,14 +488,17 @@ static void test_metadata_string_ends_at_mapping(void)
 	uint64_t len = 0;
 	StringResult value = fun_gguf_get_metadata_string(f, "last.key", &len);
 	expect(fun_error_is_ok(value.error) && len == 3 &&
-			   memcmp(value.value, "abc", 3) == 0,
+			   fun_memory_compare((Memory)(value.value), (Memory)("abc"), 3)
+					   .value == 0,
 		   "string value ending at the mapping end returns bytes and length");
 
 	uint64_t ignored = 123;
 	StringResult without_len =
 		fun_gguf_get_metadata_string(f, "last.key", NULL);
 	expect(fun_error_is_ok(without_len.error) && ignored == 123 &&
-			   memcmp(without_len.value, "abc", 3) == 0,
+			   fun_memory_compare((Memory)(without_len.value), (Memory)("abc"),
+								  3)
+					   .value == 0,
 		   "NULL length out parameter skips the length write");
 
 	fun_gguf_close(f);
@@ -513,7 +521,8 @@ static void test_metadata_string_followed_by_field(void)
 	StringResult value = fun_gguf_get_metadata_string(f, "first.key", &len);
 	uint32_tResult after = fun_gguf_get_metadata_u32(f, "after.key");
 	expect(fun_error_is_ok(value.error) && len == 3 &&
-			   memcmp(value.value, "abc", 3) == 0,
+			   fun_memory_compare((Memory)(value.value), (Memory)("abc"), 3)
+					   .value == 0,
 		   "string value before another kv returns its exact bytes");
 	expect(fun_error_is_ok(after.error) && after.value == 7,
 		   "the kv after a string value is still readable");
@@ -693,8 +702,7 @@ static void test_mxfp4_range_intra_block(void)
 	size_t pad = (32 - (fx.len % 32)) % 32;
 	put_zero(&fx, pad);
 
-	uint8_t data[34];
-	memset(data, 0, sizeof(data));
+	uint8_t data[34] = { 0 };
 	data[0] = 127; /* E8M0 scale 2^0 = 1.0 */
 	data[1] =
 		0x42; /* element 0 = kvalues[2] = 1.0, element 16 = kvalues[4] = 2.0 */
@@ -812,14 +820,17 @@ static void test_token_string_queries(void)
 	uint64_t len = 0;
 	StringResult second = fun_gguf_get_token_string(f, 1, &len);
 	expect(fun_error_is_ok(second.error) && len == 2 &&
-			   memcmp(second.value, "bc", 2) == 0,
+			   fun_memory_compare((Memory)(second.value), (Memory)("bc"), 2)
+					   .value == 0,
 		   "token index 1 returns its bytes");
 
 	len = 0;
 	StringResult first = fun_gguf_get_token_string(f, 0, &len);
-	expect(fun_error_is_ok(first.error) && len == 1 &&
-			   memcmp(first.value, "a", 1) == 0,
-		   "rewinding to token index 0 returns its bytes");
+	expect(
+		fun_error_is_ok(first.error) && len == 1 &&
+			fun_memory_compare((Memory)(first.value), (Memory)("a"), 1).value ==
+				0,
+		"rewinding to token index 0 returns its bytes");
 
 	expect(fun_gguf_get_token_string(f, 2, NULL).error.code ==
 			   ERROR_CODE_GGUF_PARSE_ERROR,
@@ -847,7 +858,9 @@ static void test_token_cache_is_per_file(void)
 	uint64_t len = 0;
 	StringResult ta = fun_gguf_get_token_string(a, 0, &len);
 	expect(fun_error_is_ok(ta.error) && len == 11 &&
-			   memcmp(ta.value, "first-token", 11) == 0,
+			   fun_memory_compare((Memory)(ta.value), (Memory)("first-token"),
+								  11)
+					   .value == 0,
 		   "first file returns its token");
 	fun_gguf_close(a);
 	cleanup_fixture();
@@ -867,7 +880,8 @@ static void test_token_cache_is_per_file(void)
 	len = 0;
 	StringResult tb = fun_gguf_get_token_string(b, 0, &len);
 	expect(fun_error_is_ok(tb.error) && len == 6 &&
-			   memcmp(tb.value, "second", 6) == 0,
+			   fun_memory_compare((Memory)(tb.value), (Memory)("second"), 6)
+					   .value == 0,
 		   "second file returns its own token after the first is closed");
 	fun_gguf_close(b);
 	cleanup_fixture();

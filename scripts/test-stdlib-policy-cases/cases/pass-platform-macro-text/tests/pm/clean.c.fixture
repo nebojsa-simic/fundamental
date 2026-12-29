@@ -1,0 +1,5 @@
+/* _WIN32 __linux__ __unix__ */
+#define MY_MACRO _WIN32
+static const char *s = "WIN32 WIN64 __MINGW32__";
+int linux = 1;
+int unix_value(void) { return linux; }

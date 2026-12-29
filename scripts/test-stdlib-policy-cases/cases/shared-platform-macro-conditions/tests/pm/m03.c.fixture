@@ -1,0 +1,2 @@
+#ifndef WIN64
+#endif

@@ -2,35 +2,483 @@
 
 ## Purpose
 Ensuring test files use only library primitives rather than the C standard library, for portability.
+
 ## Requirements
+
 ### Requirement: Test files use library primitives only
-Test source files SHALL NOT include or call functions from `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<assert.h>`, or `<math.h>`. Test output SHALL use `fun_console_write` / `fun_console_write_line`, memory operations SHALL use `fun_memory_allocate` / `fun_memory_free` / `fun_memory_copy` / `fun_memory_fill`, string operations SHALL use `fun_string_compare` / `fun_string_length` / `fun_string_template`, validation SHALL use the `check_int` pattern, file I/O verification SHALL use `fun_read_file_in_memory`, and floating-point reference math SHALL use `fun_math_*` functions.
+
+Suite-built test sources SHALL NOT include or call functions/macros/objects
+from `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<assert.h>`, `<math.h>`,
+`<ctype.h>` or `<time.h>`. Tests SHALL use `fun_console_write`/
+`fun_console_write_line` for output, `fun_memory_*` for memory, `fun_string_*`
+plus `fun_string_from_hex` for strings, `check_int` or error-check macros for
+validation, `fun_read_file_in_memory` for file reads, `fun_math_*` for math,
+and `fun_timing_*`/`fun_async_await*` for time/waits.
 
 #### Scenario: No stdio includes remain
-- **WHEN** any test `.c` file in `tests/*/` is inspected (excluding `tests/math/tools/generate_golden.c`)
-- **THEN** it includes only `"fundamental/..."` headers and `<stdint.h>` / `<stddef.h>` / `<stdbool.h>` for type definitions
+
+- **WHEN** any suite-built test `.c` or `.h` file in `tests/` is inspected (excluding the host-only exempt tools)
+- **THEN** it includes no `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<assert.h>`, `<math.h>`, `<ctype.h>` or `<time.h>`
+- **AND** a shared source includes only the clarified shared allow-list (fundamental headers, repository-local test helper headers, library-internal headers under `src/`, and `<stdint.h>` / `<stddef.h>` / `<stdbool.h>` for type definitions)
 
 #### Scenario: Console output uses library
+
 - **WHEN** any test prints a result or status message
 - **THEN** it calls `fun_console_write` or `fun_console_write_line`
 
 #### Scenario: Memory operations use library
-- **WHEN** any test allocates, frees, copies, or fills memory
-- **THEN** it calls `fun_memory_allocate`, `fun_memory_free`, `fun_memory_copy`, or `fun_memory_fill`
+
+- **WHEN** any test allocates, frees, copies, fills or compares memory
+- **THEN** it calls `fun_memory_allocate`, `fun_memory_free`, `fun_memory_copy`, `fun_memory_fill` or `fun_memory_compare`
 
 #### Scenario: String comparison uses library
-- **WHEN** any test compares strings
-- **THEN** it calls `fun_string_compare` instead of `strcmp`
+
+- **WHEN** any test compares or measures strings
+- **THEN** it calls `fun_string_compare`, `fun_string_length`, `fun_string_copy`, `fun_string_template` or another `fun_string_*` helper instead of `strcmp`, `strlen` or `strcpy`
+
+#### Scenario: Hex decoding uses library
+
+- **WHEN** a test decodes hexadecimal text into bytes
+- **THEN** it calls `fun_string_from_hex` instead of `sscanf` or manual `strtol` conversion
+
+#### Scenario: Character classification and timing use library primitives
+
+- **WHEN** a test classifies characters or measures time
+- **THEN** it uses explicit byte comparisons or library string helpers instead of `<ctype.h>`, and `fun_timing_now_ns` / `fun_timing_now_unix` / `fun_async_await*` instead of `<time.h>`
 
 #### Scenario: File I/O verification uses library read
+
 - **WHEN** a file-related test verifies written content
 - **THEN** it calls `fun_read_file_in_memory` instead of `fopen` / `fread` / `fclose`
 
 #### Scenario: File fixtures are pre-created
+
 - **WHEN** a file-related test needs an existing file on disk
-- **THEN** the file is checked into the repository as a fixture rather than created with `fopen` / `fwrite` at test time
+- **THEN** the file is checked into the repository as a fixture or created through the test-only fixture seam rather than with `fopen` / `fwrite` at test time
 
 #### Scenario: Validation uses check_int pattern
+
 - **WHEN** a test validates a condition
 - **THEN** it uses a `check_int` wrapper or error-check macro rather than the `assert()` macro from `<assert.h>`
 
+#### Scenario: Floating-point reference math uses library
+
+- **WHEN** a test computes reference floating-point values
+- **THEN** it calls `fun_math_*` functions or compares against checked-in golden data instead of `<math.h>` functions
+
+### Requirement: Shared test sources stay platform-neutral
+
+Shared test source and header files (any scanned `.c`/`.h` file whose basename
+does not contain `_linux` or `_windows`) SHALL include only fundamental,
+repository-local test helper, and library-internal `src/` project headers in
+quoted `"..."` form, plus `<stdint.h>`, `<stddef.h>`, `<stdbool.h>` in angle
+form. They SHALL NOT include C stdlib or OS/arch headers in either form and
+SHALL NOT use platform conditional compilation.
+
+#### Scenario: Shared source allow-list is accepted
+
+- **WHEN** a shared suite-built `.c` or `.h` file includes fundamental headers, a local test header such as `test_harness.h` or `../file_fixture.h`, a library-internal header under `src/`, and `<stdint.h>` / `<stddef.h>` / `<stdbool.h>`
+- **THEN** those includes satisfy the policy
+
+#### Scenario: Shared C stdlib and OS/arch headers are rejected in both quote forms
+
+- **WHEN** a shared test source includes `<stdio.h>` or `"stdio.h"`, `<errno.h>` or `"errno.h"`, `<windows.h>` or `"windows.h"`, `<unistd.h>` or `"unistd.h"`, or another forbidden header from the canonical table in either `<...>` or `"..."` form
+- **THEN** the source violates the test source policy
+
+#### Scenario: Shared arch headers reached through a quoted name or -I are rejected
+
+- **WHEN** a shared source includes `../../arch/file/linux-amd64/page_size.h`, or includes `"overflow_check.h"` while its suite build script adds `-I ../../arch/file/linux-amd64` (or the equivalent Windows `/I` path)
+- **THEN** the include is classified as an arch header and the source violates the policy
+
+#### Scenario: Public fundamental arch headers remain allowed
+
+- **WHEN** a shared source includes `"fundamental/arch/tls.h"` or another public header that resolves under `include/fundamental/`
+- **THEN** the include is allowed
+
+#### Scenario: Shared platform conditionals are rejected
+
+- **WHEN** a shared test source contains a preprocessor conditional on any platform macro in the canonical table
+- **THEN** the source violates the test source policy
+
+#### Scenario: Platform macro text outside a conditional is not a violation
+
+- **WHEN** a platform macro name appears in ordinary code, a comment or a string but not in a `#if`/`#ifdef`/`#ifndef`/`#elif` condition of a shared source
+- **THEN** it is not reported as a platform conditional violation
+
+#### Scenario: OS-specific behavior moves to a seam unit
+
+- **WHEN** shared test code needs symlink creation, ACL or permission setup, page size, error mapping, raw socket behavior, OS threading or OS sleep timing
+- **THEN** the shared source calls a portable test interface implemented by a platform seam unit
+- **AND** the platform build script compiles the matching seam unit
+
+### Requirement: Platform seam units use native OS APIs only when OS-specific
+
+Seam units (scanned `.c`/`.h` files with basename `_linux`/`_windows` tags)
+SHALL NOT include or call banned C stdlib headers, functions, macros or
+objects. Seams MAY use native OS headers/APIs for OS-specific test scaffolding
+and operations the library does not provide: env/process/cwd/temp/rename/move,
+named pipes/FIFOs/symlinks, ACL/ownership/permissions, error mapping, page
+size, sockets/threads/sleep, native file create/delete/stat/listing lacking a
+semantic library equivalent.
+
+#### Scenario: Native OS API allowed for an OS-specific case
+
+- **WHEN** a seam unit includes native headers such as `<windows.h>`, `<unistd.h>`, `<fcntl.h>`, `<sys/stat.h>`, `<sys/time.h>`, `<pthread.h>`, `<sys/socket.h>` or `<winsock2.h>` to implement env access (`SetEnvironmentVariableA`, `fork`/`execve`/`waitpid`), cwd changes (`chdir`/`SetCurrentDirectoryA`), temp names (`GetTempPathA`/`GetTempFileNameA`), moves/renames (POSIX `rename`/`renameat`; Windows `MoveFileA`/`MoveFileExA`), named pipes/FIFOs/symlinks, ACL/ownership/permissions, file create/delete (`open` without truncate, `unlink`, `CreateFileA` without truncate, `DeleteFileA`), unexposed stat/listing metadata, error mapping, page size, raw socket/thread peer or OS thread/sleep helpers
+- **THEN** the seam unit satisfies the policy
+- **AND** the banned seven C stdlib headers/calls/objects remain rejected unconditionally
+
+#### Scenario: Banned C stdlib headers are rejected unconditionally in seam units
+
+- **WHEN** a seam unit includes any of the seven banned C stdlib headers in `<...>` or `"..."` form, including `"string.h"`
+- **THEN** the seam unit violates the policy regardless of whether a platform wrapper exists
+
+#### Scenario: Banned C stdlib calls and objects are rejected in seam units
+
+- **WHEN** a seam unit calls a forbidden C stdlib function or references a forbidden C stdlib object such as `printf(`, `memcpy(`, `strcmp(`, `malloc(`, `assert(` or `stdout`
+- **THEN** the seam unit violates the policy and library primitives are required instead
+
+#### Scenario: Seam classification applies to .c and .h basenames
+
+- **WHEN** a scanned file is named `helper_linux-amd64.h`, `test_windows.c` or `file_fixture_windows-amd64.c`
+- **THEN** its basename contains `_linux` or `_windows` and it is classified as a seam unit
+- **AND** a file such as `platform_tests.h` or `test_config.c` is classified as shared
+
+#### Scenario: Seam units do not bypass shared rules for untagged files
+
+- **WHEN** a file is shared between platforms but its basename contains no `_linux` or `_windows` tag
+- **THEN** it is treated as a shared source and the shared-source rules apply to it
+
+### Requirement: Seam and shared file operations prefer library primitives
+
+Tests SHALL use implemented semantically matching library primitives where
+they exist: `fun_filesystem_create_directory`/`remove_directory`/
+`list_directory`, `fun_file_size`, `fun_file_exists`,
+`fun_file_open`/`fun_write_memory_to_file`/`fun_read_file_in_memory`,
+`fun_filesystem_walk_init`/`next`/`close`. `fun_filesystem_create_file` is not
+required (no Linux backend; Windows truncates); native non-truncating
+create/delete stay seam-only, like symlink/FIFO, ACL/ownership and unexposed
+metadata.
+
+#### Scenario: Library operations use library primitives
+
+- **WHEN** a test creates/removes/lists a directory, checks existence or size, reads/writes a whole file, or walks a tree using an implemented semantic-matching primitive
+- **THEN** it calls the corresponding `fun_filesystem_*`, `fun_file_*`, `fun_write_memory_to_file` or `fun_filesystem_walk_*` primitive rather than `CreateDirectoryA`/`RemoveDirectoryA`/`stat`/`opendir`/`readdir`/`FindFirstFileA`/`GetFileAttributesA`
+
+#### Scenario: Native-only operations remain in seam units
+
+- **WHEN** a test must create a fixture without truncating an existing file (`open`/`CreateFile` non-truncating), delete a file (`unlink`/`DeleteFileA`), create a symlink or FIFO, set ACL/ownership/permissions, or inspect metadata not exposed by the library
+- **THEN** that operation is implemented in a platform seam unit using native OS APIs
+
+### Requirement: Host-only math tools are exempt
+
+The host-only tools `tests/math/tools/generate_golden.c` (independent
+golden-value oracle) and `tests/math/debug_q8.c` (high-precision diagnostic
+over golden data) SHALL remain exempt from the test source policy. They are not
+built into any test suite and the policy gate SHALL NOT scan them.
+
+#### Scenario: Exempt tools keep their host C stdlib usage
+
+- **WHEN** the policy gate scans the repository
+- **THEN** `tests/math/tools/generate_golden.c` and `tests/math/debug_q8.c` are not scanned or reported
+- **AND** their C stdlib includes and calls remain permitted
+
+#### Scenario: Exempt tools are not suite sources
+
+- **WHEN** the math suite build scripts compile the suite
+- **THEN** they do not compile `tests/math/tools/generate_golden.c` or `tests/math/debug_q8.c`
+
+### Requirement: Test source policy gate
+
+Both the POSIX and Windows policy gates SHALL walk all `.c` and `.h` files
+under `tests/` in the scan root without consulting ignore files, except the two
+host-only math tools, report every violation with its normalized scan-root
+path and rule, and print the audited file count on success. A gate SHALL exit 0
+only when violations are zero and at least one file was audited, and non-zero
+on any violation, empty scan or parity mismatch.
+
+#### Scenario: Clean tree passes the gate
+
+- **WHEN** the policy gate runs on a tree whose suite-built test sources comply
+- **THEN** it exits 0
+- **AND** reports the policy check passed with the count of audited files
+
+#### Scenario: Violations are reported per file and rule
+
+- **WHEN** a suite-built test source contains a forbidden C stdlib header or call, a shared OS/arch header, or a shared platform conditional
+- **THEN** the gate reports the normalized offending file path and rule name
+- **AND** exits non-zero
+
+#### Scenario: Ignored-looking test sources are still scanned
+
+- **WHEN** a file matching `.gitignore` patterns such as `tests/thread-pool/reproduce_race.c` or `tests/trace/diag_foo.c` exists under the scan root and violates the policy
+- **THEN** the gate scans it with an ignore-independent filesystem walk and reports the violation
+- **AND** tasks that delete `tests/thread-pool/reproduce_race.c` still remove it from the worktree
+
+#### Scenario: Seam allowance is enforced by the gate
+
+- **WHEN** a seam unit uses a native OS header or API for an allowed OS-specific case
+- **THEN** the gate accepts it
+- **AND** when a seam unit includes or calls a forbidden C stdlib header, call, macro or object the gate flags it
+
+#### Scenario: Empty scan fails
+
+- **WHEN** the gate finds no suite-built test source to audit
+- **THEN** it reports that condition and exits non-zero
+
+### Requirement: Canonical policy rule table
+
+Both gates SHALL read one canonical rule table, `scripts/test-stdlib-policy.txt`,
+for exempt paths, banned C stdlib headers, allowed standard headers,
+shared-forbidden headers, platform macros, forbidden call/object tokens,
+shared-only `errno`/symbols, and seam-allowed calls (`rename`/`renameat`). The
+table SHALL be LF-pinned in `.gitattributes`; both parsers SHALL tolerate CRLF
+and trim whitespace. Exact entries are fixed by design and parity fixtures.
+
+#### Scenario: Both gates consume the same rule table
+
+- **WHEN** either the POSIX gate or the Windows gate runs
+- **THEN** it reads `scripts/test-stdlib-policy.txt` as its only source of rule lists and exempt paths
+- **AND** an explicit `--rules <file>` / `-Rules <file>` override substitutes an alternate table without modifying the canonical file in the repository tree
+
+#### Scenario: Rule table changes affect both gates identically
+
+- **WHEN** a temporary alternate rule table copied outside the canonical tree adds the same entry and both gates run with that override against the same fixture scan root
+- **THEN** the POSIX and Windows gates both apply the new entry with identical verdicts
+- **AND** the canonical `scripts/test-stdlib-policy.txt` remains unchanged
+
+#### Scenario: Canonical table lists are complete
+
+- **WHEN** the canonical table is inspected
+- **THEN** it contains the exact category entries defined in the change design, including all seven banned headers, all forbidden call tokens (including math `f`/`l` variants and wide stdio/string functions), all forbidden object tokens and exact platform macro/header lists
+
+#### Scenario: CRLF rule tables are parsed identically
+
+- **WHEN** an alternate rule table with CRLF line endings is passed through `--rules`/`-Rules`
+- **THEN** both gates strip `\r`/surrounding whitespace and apply the same entries
+- **AND** the canonical table itself is pinned to LF by `.gitattributes`
+
+### Requirement: Quote-normalized include classification
+
+Includes SHALL be matched in `<...>` and `"..."` forms by normalized path:
+trim, backslashes to `/`, collapse `.`/`..`, strip delimiters. Banned C stdlib
+headers match only single-component or dot-relative paths (`"stdio.h"`,
+`"../stdio.h"`, `"sys/../string.h"`); qualified paths such as
+`fundamental/string/string.h` or `<sys/time.h>` do not match banned
+`string.h`/`time.h`. Shared-forbidden OS headers match their exact normalized
+entry (e.g. `sys/time.h`, `unistd.h`).
+
+#### Scenario: Quoted and angle banned headers match equally
+
+- **WHEN** a suite-built source includes `"stdio.h"` or `<stdio.h>`, `"string.h"` or `<string.h>`, `"math.h"` or `<math.h>`
+- **THEN** both forms trigger the banned-header rule
+
+#### Scenario: Relative-path banned headers match, project paths do not
+
+- **WHEN** a shared source includes `"../stdio.h"`, `"./unistd.h"` or `"sys/../string.h"`
+- **THEN** the normalized path matches the banned or shared-forbidden rule and is rejected
+- **AND** in a seam unit `"./unistd.h"` is allowed as a native OS header (not one of the seven banned headers)
+- **AND** when a source includes `"fundamental/string/string.h"`, `"fundamental/math/math.h"` or `"fundamental/process/process.h"` those project paths resolve under `include/` and are allowed
+
+#### Scenario: Qualified OS paths are not banned-header matches
+
+- **WHEN** a seam unit includes `<sys/time.h>` or `<sys/stat.h>`
+- **THEN** the qualified paths do not match banned `time.h` or `stat.h` and are allowed as native OS headers
+- **AND** `"../time.h"` or `"../stdio.h"` in a seam still triggers the banned-header rule
+
+#### Scenario: Quoted shared-forbidden OS header matches
+
+- **WHEN** a shared source includes `"windows.h"`, `"unistd.h"`, `"errno.h"` or `"sys/time.h"`
+- **THEN** the include triggers the shared-forbidden-header rule
+
+#### Scenario: Public header under include/ is not treated as arch
+
+- **WHEN** a shared source includes `"fundamental/arch/tls.h"`
+- **THEN** it resolves under `include/fundamental/` and is allowed
+
+### Requirement: Quoted include resolution and unknown-header rejection
+
+Shared quoted includes SHALL resolve after normalization to an existing file
+under the scan root in `include/fundamental/`, `src/` or `tests/`, or be
+rejected as `shared-unresolved-include`; this rejects unlisted standard quoted
+headers such as `"stdarg.h"`, `"limits.h"`, `"float.h"`, `"wchar.h"` and
+missing `"nonexistent/foo.h"`. Shared absolute/outside-scan-root includes are
+rejected as `shared-outside-root-include`. Seam quoted headers are allowed
+except the seven banned headers.
+
+#### Scenario: Unknown quoted headers in shared sources are rejected
+
+- **WHEN** a shared source includes `"stdarg.h"`, `"limits.h"`, `"float.h"`, `"wchar.h"` or `"nonexistent/foo.h"`
+- **THEN** the gate reports `shared-unresolved-include` and exits non-zero
+
+#### Scenario: Existing project quoted headers resolve in allowed roots
+
+- **WHEN** a shared source includes `"fundamental/string/string.h"`, `"file_fixture.h"`, `"../file_fixture.h"` or `"../../src/config/configInternal.h"` resolving under `include/fundamental/`, `tests/` or `src/`
+- **THEN** the include resolves to an existing allowed-root project file and is accepted
+
+#### Scenario: Absolute and outside-root shared includes are rejected
+
+- **WHEN** a shared source includes an absolute path such as `/usr/include/stdio.h` or `C:\x\foo.h`, or a relative include that resolves outside the scan root
+- **THEN** the gate reports `shared-outside-root-include` and exits non-zero
+
+#### Scenario: Seam quoted headers follow the seam allowance
+
+- **WHEN** a seam unit includes `"windows.h"`, `"unistd.h"` or `"fundamental/string/string.h"`
+- **THEN** the quoted header is allowed as a native OS or project header
+- **AND** when a seam unit includes `"../stdio.h"` or `"../string.h"` the banned-header rule rejects it
+
+### Requirement: Arch include resolution and build-script include paths
+
+Shared quoted includes SHALL be classified as arch (`shared-os-or-arch-header`)
+when their normalized path contains an `arch` component, when resolution
+relative to the including file or a suite build-script include directory under
+the scan root yields a path under `<root>/arch/`, or when their basename
+matches a `<root>/arch/` header index entry unless resolved under
+`<root>/include/`.
+
+#### Scenario: Arch header through suite -I is caught
+
+- **WHEN** a shared source includes `"overflow_check.h"` and the suite's build script contains `-I ../../arch/file/linux-amd64`
+- **THEN** the include resolves to an `arch/` header and triggers the arch-header rule
+
+#### Scenario: Build-script include forms are parsed
+
+- **WHEN** a suite build script uses `-I dir`, `-Idir`, `/I dir`, `/Idir`, `-I$PROJECT_ROOT/arch/...`, `-I${PROJECT_ROOT}/arch/...`, `-I%PROJECT_ROOT%\arch\...`, quoted directories, `SCRIPT_DIR`/`%SCRIPT_DIR%` or `%~dp0` forms
+- **THEN** the gate resolves those known variables and literal relative paths to directories under the scan root and applies `-I` resolution
+- **AND** unknown/unresolvable variables are ignored for `-I` resolution and the arch basename index still catches matching headers
+
+### Requirement: Forbidden call and object token detection
+
+Gates SHALL normalize CRLF/CR, join backslash-newline continuations, and run
+one left-to-right lexical pass over comments, strings and char literals (with
+escapes), handling boundaries correctly. They SHALL flag closed-table forbidden
+calls followed by `(`, whole-word forbidden objects, shared `errno`, and shared
+arch-layer symbols; seam-allowed calls (`rename`/`renameat`) pass in seams but
+fail in shared code. Types like `FILE`/`time_t` are header-ban only;
+aliases/casts are not reported.
+
+#### Scenario: Comments and string literals do not trigger call rules
+
+- **WHEN** `printf(`, `assert(` or `"strcmp("` appears only inside a comment or string/character literal
+- **THEN** the gate does not report a forbidden call or object violation
+
+#### Scenario: Lexical pass handles comment markers in literals and quotes in comments
+
+- **WHEN** a string literal contains `"/home//user///documents"`, `<pem>`-style content contains `//oKCU` or `/*`, or a comment contains an unmatched quote followed by a forbidden call
+- **THEN** the lexical pass keeps the literal or comment boundaries intact and reports only forbidden tokens in actual code
+
+#### Scenario: Direct calls and objects from every header class are flagged
+
+- **WHEN** a source calls `printf(`, `malloc(`, `strcmp(`, `sqrtf(`, `sqrtl(`, `swprintf(`, `wcscmp(`, `isdigit(` or `time(` directly in code
+- **THEN** the gate reports the forbidden call token from the canonical table
+- **AND** direct references to `assert`, `stdin`, `stdout`, `stderr`, `EOF`, `EXIT_SUCCESS`, `RAND_MAX`, `INFINITY` or `CLOCKS_PER_SEC` are reported as forbidden object tokens
+
+#### Scenario: Shared-only errno token is classified by source kind
+
+- **WHEN** a shared source references the `errno` token
+- **THEN** the gate reports a shared forbidden object violation
+- **AND** when a seam unit references `errno` for OS error mapping the gate accepts it
+
+#### Scenario: Shared arch-layer symbol calls are flagged without banning public APIs
+
+- **WHEN** a shared source declares `extern int fun_platform_get_executable_dir(...)` and calls `fun_platform_get_executable_dir(...)`, `fun_platform_env_lookup(...)` or another canonical shared-forbidden symbol
+- **THEN** the gate reports `shared-forbidden-symbol` and exits non-zero
+- **AND** calls to public platform APIs such as `fun_platform_get` or `fun_platform_to_string` are allowed
+
+#### Scenario: Normalization edge cases are handled consistently
+
+- **WHEN** a violation appears after a CRLF line ending, after a backslash-newline continuation, inside a macro definition, or adjacent to a comment
+- **THEN** the gate reports the same rule as for the plain single-line form
+
+#### Scenario: Obscured calls are a documented limitation
+
+- **WHEN** a source calls a forbidden function through a function-pointer alias, a parenthesized cast `(printf)(...)` or a macro alias
+- **THEN** the token scan does not report it, matching the documented limitation and the zero-finding parity fixtures
+
+### Requirement: Policy gate parity fixtures
+
+A checked-in parity fixture corpus under `scripts/test-stdlib-policy-cases/`
+SHALL store payload files with a `.fixture` suffix (not tracked `.c`/`.h`, so
+the format gate ignores them) and pin their bytes with `.gitattributes`; a
+manifest SHALL define each case's expected exit status and findings. Both gates
+SHALL provide parity execution over the corpus and SHALL produce identical
+verdicts, paths and rule names.
+
+#### Scenario: Format gate ignores fixture corpus files
+
+- **WHEN** `check-format.sh` or `check-format.bat` runs over tracked `.c`/`.h` files while `.fixture` corpus files contain unformatted `printf/*x*/(` text
+- **THEN** the fixture corpus files are not selected or reported by the format gate
+- **AND** the format check passes without rewriting fixture bytes
+
+#### Scenario: Gitattributes pins fixture bytes
+
+- **WHEN** the parity fixture corpus is checked out on Linux or Windows with any `core.autocrlf` setting
+- **THEN** `.gitattributes` keeps the corpus files' exact bytes (including CRLF fixture lines) unchanged
+
+#### Scenario: Both gates agree on the parity fixture set
+
+- **WHEN** the POSIX and Windows gates run their parity mode over `scripts/test-stdlib-policy-cases/`
+- **THEN** they produce identical pass/fail verdicts, normalized paths and rule names for every manifest entry
+
+#### Scenario: Fixture coverage spans every banned category
+
+- **WHEN** the fixture manifest is inspected
+- **THEN** it includes at least one failing case for each of the seven banned headers in shared and seam units (angle, quoted, `../stdio.h`/`sys/../string.h` forms), each forbidden call/object category (including math `f`/`l` variants and wide stdio/string calls), each fixed platform macro, quoted OS/arch headers, shared unresolved quoted headers (`"stdarg.h"`/`"nonexistent/foo.h"`), arch resolution through literal and variable-expanded `-I`/`/I` forms, absolute/outside-root includes, lexical comment/literal cases (`//`, `/*`, PEM content, quotes in comments), ignored-looking filenames under `tests/`, shared `rename(`/`renameat(` as `forbidden-call`, shared arch-layer symbol calls such as `fun_platform_get_executable_dir`, CRLF/continuation normalization and macro definitions
+- **AND** passing cases cover only allowed shared project headers with materialized stub files (`fundamental/string/string.h`, `fundamental/math/math.h`, `fundamental/process/process.h`, `fundamental/platform/platform.h`, local helpers, `src/` internal headers, `../../src/config/configInternal.h` and the three allowed standard headers), allowed native OS headers/APIs in seam units (`<sys/time.h>`, env/process/cwd/temp/rename/named-pipe APIs including seam `rename(`/`renameat(` and `MoveFile*`, native non-truncating file create/delete, ACL/ownership, symlink/FIFO, thread/sleep), banned names inside comments/strings, exempt host-only paths, macro text outside preprocessor conditions, public platform APIs, and documented alias/cast limitation cases
+
+### Requirement: Deterministic gate findings output
+
+Each gate SHALL emit one finding per unique `(path, rule)` pair: repeated
+occurrences of the same rule in one file collapse to one entry, line numbers
+are not printed or compared by the parity manifest, and distinct rules in one
+file each get an entry. Findings SHALL be sorted byte-wise/ordinal ascending by
+`/`-normalized scan-root-relative path then rule name on both platforms.
+
+#### Scenario: Repeated rule occurrences collapse to one finding
+
+- **WHEN** one file contains three `printf(` calls and one `malloc(` call
+- **THEN** the gate reports one `path:forbidden-call` finding for that rule and one for the other rule, not four lines
+
+#### Scenario: Findings sort identically on both platforms
+
+- **WHEN** findings span paths differing in case and punctuation and multiple rules per file
+- **THEN** both gates sort by ordinal byte comparison of path then rule, independent of locale/culture collation
+- **AND** the output format is `<path>:<rule>` lines with no line numbers
+
+### Requirement: Fixture scan-root and manifest semantics
+
+Each parity manifest case SHALL materialize its `.fixture` payload mini-tree
+into a fresh temporary scan root (stripping `.fixture` from paths) and run the
+gate with that root. `tests/`, the `arch/` header index, suite build scripts
+and exempt paths SHALL resolve under the scan root; the rule table SHALL
+resolve from the repository root unless overridden. The empty-scan case SHALL
+contain no unexempted scanned files and expect the empty-scan diagnostic.
+
+#### Scenario: Each case gets an isolated scan root
+
+- **WHEN** the parity harness materializes a manifest case
+- **THEN** it copies the case tree to a fresh temporary directory, strips `.fixture` from each target path, runs the gate against that directory, and removes the temporary directory afterwards
+- **AND** findings paths are normalized relative to that scan root
+- **AND** one failing case cannot leak violations into a passing case
+
+#### Scenario: Arch index and suite build scripts resolve under the scan root
+
+- **WHEN** a fixture case contains `arch/file/linux-amd64/overflow_check.h.fixture` and `tests/file_overflow/build-linux-amd64.sh.fixture` with `-I ../../arch/file/linux-amd64`, plus `tests/file_overflow/test.c.fixture` including `"overflow_check.h"`
+- **THEN** the materialized scan root's `arch/` index and `tests/file_overflow/` build script make the include resolve to `arch/` and the gate reports the shared arch-header rule
+
+#### Scenario: Exempt paths resolve under the scan root
+
+- **WHEN** a fixture case contains only `tests/math/tools/generate_golden.c.fixture` and `tests/math/debug_q8.c.fixture`
+- **THEN** those paths match the scan-root-relative exempt entries and produce the empty-scan diagnostic and non-zero exit
+
+#### Scenario: Empty-scan case is explicitly defined
+
+- **WHEN** the manifest's empty-scan case has no `tests/` directory or only exempt files after materialization
+- **THEN** the gate prints `No suite-built test source found to audit` and exits non-zero
+- **AND** the manifest expects that diagnostic explicitly
+
+#### Scenario: Manifest schema, rule-table source and project stubs
+
+- **WHEN** a manifest row is inspected
+- **THEN** it has exactly the `case`, `expected_exit`, `expected_findings` columns
+- **AND** parity execution uses the repository canonical rule table; alternate tables are exercised only through the CLI `--rules`/`-Rules` override
+- **AND** passing cases that include project headers ship materialized `.h.fixture` stub files under `include/fundamental/`, `src/` or `tests/` so resolution succeeds

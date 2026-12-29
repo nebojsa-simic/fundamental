@@ -1,0 +1,2 @@
+extern int fun_platform_dir_read_entry(void);
+int f(void) { return fun_platform_dir_read_entry(); }

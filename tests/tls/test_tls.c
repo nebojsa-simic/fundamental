@@ -1,32 +1,32 @@
 /* TLS unit tests: PRF vectors, key derivation, record layer, ClientHello. */
-#include <stdio.h>
-#include <string.h>
 #include <stdint.h>
 
+#include "fundamental/console/console.h"
+#include "fundamental/memory/memory.h"
+#include "fundamental/string/string.h"
 #include "fundamental/tls/tls.h"
 
 static int g_fails = 0;
 
-#define CHECK(cond, name)              \
-	do {                               \
-		if (!(cond)) {                 \
-			printf("FAIL %s\n", name); \
-			g_fails++;                 \
-		} else {                       \
-			printf("ok   %s\n", name); \
-		}                              \
+#define CHECK(cond, name)                 \
+	do {                                  \
+		if (!(cond)) {                    \
+			fun_console_write("FAIL ");   \
+			fun_console_write_line(name); \
+			g_fails++;                    \
+		} else {                          \
+			fun_console_write("ok   ");   \
+			fun_console_write_line(name); \
+		}                                 \
 	} while (0)
 
 static size_t unhex(const char *h, uint8_t *out)
 {
-	size_t n = 0;
-	while (h[0] && h[1]) {
-		unsigned v = 0;
-		sscanf(h, "%2x", &v);
-		out[n++] = (uint8_t)v;
-		h += 2;
-	}
-	return n;
+	size_tResult result =
+		fun_string_from_hex(h, out, (size_t)(fun_string_length(h) / 2));
+	if (fun_error_is_error(result.error))
+		return 0;
+	return result.value;
 }
 
 static void test_prf(void)
@@ -37,18 +37,22 @@ static void test_prf(void)
 
 	unhex("9bbe436ba940f017b17652849a71db35", secret);
 	unhex("a0ba9f936cda311827a6f796ffd5198c", seed);
-	CHECK(fun_tls_prf_sha256(secret, 16, (const uint8_t *)label, strlen(label),
-							 seed, 16, out, 64) == 0,
+	CHECK(fun_tls_prf_sha256(secret, 16, (const uint8_t *)label,
+							 (size_t)fun_string_length(label), seed, 16, out,
+							 64) == 0,
 		  "prf call");
 	n = unhex(
 		"e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a"
 		"6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab",
 		exp);
-	CHECK(n == 64 && memcmp(out, exp, 64) == 0, "prf SHA-256 vector");
+	CHECK(n == 64 &&
+			  fun_memory_compare((Memory)out, (Memory)exp, 64).value == 0,
+		  "prf SHA-256 vector");
 
 	/* output_len == 0 must not write / must succeed */
-	CHECK(fun_tls_prf_sha256(secret, 16, (const uint8_t *)label, strlen(label),
-							 seed, 16, out, 0) == 0,
+	CHECK(fun_tls_prf_sha256(secret, 16, (const uint8_t *)label,
+							 (size_t)fun_string_length(label), seed, 16, out,
+							 0) == 0,
 		  "prf zero-length output");
 }
 
@@ -72,7 +76,8 @@ static void test_keys(void)
 	unhex("e82b2816ef0ef56eb48014d789c7d8063a16cfd79f315f82d62cb654ba71a6d4"
 		  "fe3c0f1e7c998761a0580c5f8194fe0c",
 		  mse);
-	CHECK(memcmp(ms, mse, 48) == 0, "master secret vector");
+	CHECK(fun_memory_compare((Memory)ms, (Memory)mse, 48).value == 0,
+		  "master secret vector");
 
 	for (int i = 0; i < 32; i++) {
 		seed[i] = sr[i];
@@ -82,13 +87,21 @@ static void test_keys(void)
 	unhex("83a2b356503d7097d5b0437971567b48b92d9c00944c2d1ff082ea76dd5107a5"
 		  "09ac928dfc37ed87",
 		  kbe);
-	CHECK(memcmp(kb, kbe, 40) == 0, "key block vector");
+	CHECK(fun_memory_compare((Memory)kb, (Memory)kbe, 40).value == 0,
+		  "key block vector");
 
 	fun_tls_derive_keys(ms, cr, sr, &keys);
-	CHECK(memcmp(keys.client_write_key, kb, 16) == 0 &&
-			  memcmp(keys.server_write_key, kb + 16, 16) == 0 &&
-			  memcmp(keys.client_write_iv, kb + 32, 4) == 0 &&
-			  memcmp(keys.server_write_iv, kb + 36, 4) == 0,
+	CHECK(fun_memory_compare((Memory)keys.client_write_key, (Memory)kb, 16)
+					  .value == 0 &&
+			  fun_memory_compare((Memory)keys.server_write_key,
+								 (Memory)(kb + 16), 16)
+					  .value == 0 &&
+			  fun_memory_compare((Memory)keys.client_write_iv,
+								 (Memory)(kb + 32), 4)
+					  .value == 0 &&
+			  fun_memory_compare((Memory)keys.server_write_iv,
+								 (Memory)(kb + 36), 4)
+					  .value == 0,
 		  "derive_keys layout");
 }
 
@@ -96,7 +109,7 @@ static void test_record(void)
 {
 	uint8_t key[16], iv[4];
 	const uint8_t *msg = (const uint8_t *)"the quick brown fox jumps over";
-	size_t mlen = strlen((const char *)msg);
+	size_t mlen = (size_t)fun_string_length((const char *)msg);
 	uint8_t rec[512], plain[512];
 	size_t rlen = 0, plen = 0;
 	uint8_t ct = 0;
@@ -114,7 +127,7 @@ static void test_record(void)
 	rc = fun_tls_record_decrypt(key, iv, 0, rec, rlen, plain, sizeof(plain),
 								&ct, &plen);
 	CHECK(rc == TLS_RECORD_OK && plen == mlen &&
-			  memcmp(plain, msg, mlen) == 0 &&
+			  fun_memory_compare((Memory)plain, (Memory)msg, mlen).value == 0 &&
 			  ct == TLS_CONTENT_APPLICATION_DATA,
 		  "record decrypt round-trip");
 
@@ -180,7 +193,9 @@ static void test_client_hello(void)
 				found_group = 1;
 		}
 		for (size_t i = body; i + 11 < g_cap_len; i++) {
-			if (memcmp(g_cap + i, "example.com", 11) == 0)
+			if (fun_memory_compare((Memory)(g_cap + i), (Memory) "example.com",
+								   11)
+					.value == 0)
 				found_sni = 1;
 		}
 		CHECK(found_cipher, "clienthello advertises C02B");
@@ -199,9 +214,16 @@ int main(void)
 	test_client_hello();
 
 	if (g_fails) {
-		printf("\n%d FAILURE(S)\n", g_fails);
+		char count[32];
+		fun_string_from_int((int64_t)g_fails, 10, count, sizeof(count));
+		fun_console_write_line("");
+		fun_console_write(count);
+		fun_console_write_line(" FAILURE(S)");
+		fun_console_flush();
 		return 1;
 	}
-	printf("\nALL TESTS PASSED\n");
+	fun_console_write_line("");
+	fun_console_write_line("ALL TESTS PASSED");
+	fun_console_flush();
 	return 0;
 }

@@ -3,6 +3,7 @@ gcc \
     --std=c17 -Os \
     -I ../../include \
     test.c \
+    test_file_permission_seam_linux-amd64.c \
     ../../arch/file/linux-amd64/fileRead.c \
     ../../arch/file/linux-amd64/fileHandle.c \
     ../../arch/file/linux-amd64/fileReadMmap.c \
@@ -18,6 +19,8 @@ gcc \
     ../../src/async/async.c \
     ../../arch/async/linux-amd64/async.c \
     ../../arch/memory/linux-amd64/memory.c \
+    ../../src/console/console.c \
+    ../../arch/console/linux-amd64/console.c \
     -lpthread \
     -o test
 

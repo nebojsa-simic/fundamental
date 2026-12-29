@@ -1,0 +1,5 @@
+/* printf( assert( malloc( ERRNO? */
+// strcmp( memcpy( in a line comment
+static const char *doc = "/home//user///documents printf( /*";
+static const char *pem = "-----BEGIN CERTIFICATE-----\n//oKCU\n/*not comment\nprintf(\n-----END CERTIFICATE-----\n";
+int ok(void) { return 0; }

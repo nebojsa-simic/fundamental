@@ -1,0 +1,1 @@
+int f(void) { return renameat(1, "a", 1, "b"); }

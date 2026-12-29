@@ -25,6 +25,7 @@ LDFLAGS="$LDFLAGS_EXTRA"
 # Source files
 SOURCES=(
     "$SCRIPT_DIR/test_config.c"
+    "$SCRIPT_DIR/test_config_seam_linux-amd64.c"
     "$SCRIPT_DIR/test_env_fallback_linux-amd64.c"
     "$SCRIPT_DIR/ini_write_fixture_linux-amd64.c"
     "$SCRIPT_DIR/test_ini_write_linux-amd64.c"
@@ -53,6 +54,8 @@ SOURCES=(
     "$PROJECT_ROOT/arch/filesystem/linux-amd64/path.c"
     "$PROJECT_ROOT/arch/filesystem/linux-amd64/file_exists.c"
     "$PROJECT_ROOT/src/filesystem/file_exists.c"
+    "$PROJECT_ROOT/src/filesystem/directory.c"
+    "$PROJECT_ROOT/src/filesystem/walk.c"
     "$PROJECT_ROOT/arch/filesystem/linux-amd64/directory.c"
     "$PROJECT_ROOT/src/console/console.c"
     "$PROJECT_ROOT/arch/console/linux-amd64/console.c"

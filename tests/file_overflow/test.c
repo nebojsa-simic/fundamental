@@ -2,24 +2,21 @@
 #include "fundamental/file/file.h"
 #include "fundamental/memory/memory.h"
 #include "fundamental/async/async.h"
-#include "overflow_check.h"
+#include "overflow_seam.h"
 #include <stdint.h>
 #include <stdbool.h>
-
-#define ASSERT_NO_ERROR(result) assert(result.error.code == 0)
-#define ASSERT_ERROR(result) assert(result.error.code != 0)
 
 static bool test_overflow_add_no_overflow(void)
 {
 	uint64_t result;
-	bool ok = check_overflow_add(100, 200, &result);
+	bool ok = test_overflow_add(100, 200, &result);
 	return ok && (result == 300);
 }
 
 static bool test_overflow_add_with_overflow(void)
 {
 	uint64_t result;
-	bool ok = check_overflow_add(UINT64_MAX, 1, &result);
+	bool ok = test_overflow_add(UINT64_MAX, 1, &result);
 	(void)result;
 	return !ok;
 }
@@ -27,14 +24,14 @@ static bool test_overflow_add_with_overflow(void)
 static bool test_overflow_sub_no_overflow(void)
 {
 	uint64_t result;
-	bool ok = check_overflow_sub(200, 100, &result);
+	bool ok = test_overflow_sub(200, 100, &result);
 	return ok && (result == 100);
 }
 
 static bool test_overflow_sub_with_underflow(void)
 {
 	uint64_t result;
-	bool ok = check_overflow_sub(50, 100, &result);
+	bool ok = test_overflow_sub(50, 100, &result);
 	(void)result;
 	return !ok;
 }
@@ -42,14 +39,14 @@ static bool test_overflow_sub_with_underflow(void)
 static bool test_overflow_mul_no_overflow(void)
 {
 	uint64_t result;
-	bool ok = check_overflow_mul(0x100000000ULL, 2, &result);
+	bool ok = test_overflow_mul(0x100000000ULL, 2, &result);
 	return ok && (result == 0x200000000ULL);
 }
 
 static bool test_overflow_mul_with_overflow(void)
 {
 	uint64_t result;
-	bool ok = check_overflow_mul(0x8000000000000000ULL, 2, &result);
+	bool ok = test_overflow_mul(0x8000000000000000ULL, 2, &result);
 	(void)result;
 	return !ok;
 }

@@ -11,6 +11,19 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 $repoRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $testsRoot = Join-Path $repoRoot 'tests'
 
+$gateScript = Join-Path $repoRoot 'check-test-stdlib.ps1'
+$pwshExe = [System.Environment]::ProcessPath
+if ([string]::IsNullOrEmpty($pwshExe)) {
+    $pwshExe = (Get-Command pwsh).Source
+}
+$gateOutput = & $pwshExe -NoProfile -File $gateScript 2>&1
+$gateExit = $LASTEXITCODE
+$gateOutput | ForEach-Object { Write-Output $_ }
+if ($gateExit -ne 0) {
+    Write-Output "POLICY FAILURE: test source policy check failed; skipping all suites."
+    exit 1
+}
+
 $suiteNames = @()
 if (Test-Path -LiteralPath $testsRoot -PathType Container) {
     $suiteNames = @(

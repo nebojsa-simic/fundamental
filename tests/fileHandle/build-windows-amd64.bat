@@ -6,6 +6,7 @@ gcc ^
     -I ../../include ^
     test.c ^
     platform_windows-amd64.c ^
+    ../seam_path_windows-amd64.c ^
     ../../arch/file/windows-amd64/fileReadMmap.c ^
     ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
@@ -18,6 +19,10 @@ gcc ^
     ../../src/string/stringOperations.c ^
     ../../src/string/stringConversion.c ^
     ../../src/string/stringTemplate.c ^
+    ../../src/filesystem/directory.c ^
+    ../../src/filesystem/path.c ^
+    ../../arch/filesystem/windows-amd64/directory.c ^
+    ../../arch/filesystem/windows-amd64/path.c ^
     ../../src/async/async.c ^
     ../../arch/async/windows-amd64/async.c ^
     ../../src/console/console.c ^

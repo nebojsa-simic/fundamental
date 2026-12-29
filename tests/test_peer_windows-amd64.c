@@ -16,8 +16,6 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
-#include <string.h>
-
 #define PEER_MAX 4
 #define PEER_MAX_CONNS 64
 #define PEER_RECV_TIMEOUT_MS 500
@@ -115,7 +113,7 @@ TestPeer *fun_test_peer_start(TestPeerServe serve, void *state,
 	}
 	if (!peer)
 		return NULL;
-	memset(peer, 0, sizeof(*peer));
+	*peer = (struct TestPeer){ 0 };
 	peer->listener = INVALID_SOCKET;
 	peer->serve = serve;
 	peer->state = state;

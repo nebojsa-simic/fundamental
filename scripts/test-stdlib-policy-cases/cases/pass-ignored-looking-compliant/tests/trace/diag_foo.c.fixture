@@ -1,0 +1,1 @@
+int diag(void) { return 0; }

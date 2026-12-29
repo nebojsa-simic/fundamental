@@ -1,0 +1,19 @@
+#include "fundamental/string/string.h"
+#include "fundamental/math/math.h"
+#include "fundamental/process/process.h"
+#include "fundamental/platform/platform.h"
+#include "fundamental/arch/tls.h"
+#include "fundamental/timing/timing.h"
+#include "../../src/config/configInternal.h"
+#include "test_harness.h"
+#include "../file_fixture.h"
+#include "../helpers/file_fixture.h"
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+static void f(void) {
+    Platform p; fun_platform_get(&p);
+    char b[32]; (void)fun_platform_to_string(p, b, sizeof(b));
+    (void)fun_platform_os_to_string(p.os, b, sizeof(b));
+    (void)fun_platform_arch_to_string(p.arch, b, sizeof(b));
+}

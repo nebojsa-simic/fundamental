@@ -2,7 +2,6 @@
 #include "fundamental/string/string.h"
 #include "fundamental/memory/memory.h"
 #include "fundamental/console/console.h"
-#include <assert.h>
 #include <stdbool.h>
 
 #define GREEN_CHECK "\033[0;32m✓\033[0m"
@@ -50,13 +49,15 @@ static void test_init_empty(void)
 	char data[] = "";
 	FunJsonState state;
 	ErrorResult r = fun_json_init(&state, data, 0);
-	assert(!fun_error_is_error(r));
+	if (fun_error_is_error(r)) {
+		print_test_result("fun_json_init empty input", 0);
+		return;
+	}
 
 	FunJsonToken token;
 	r = fun_json_next(&state, &token);
-	assert(!fun_error_is_error(r));
 	print_test_result("fun_json_init empty input",
-					  token.type == FUN_JSON_TOKEN_END);
+					  fun_error_is_ok(r) && token.type == FUN_JSON_TOKEN_END);
 }
 
 static void test_init_valid(void)

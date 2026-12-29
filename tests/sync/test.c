@@ -1,15 +1,7 @@
-#define _POSIX_C_SOURCE 199309L
-#include <time.h>
-
-#include "fundamental/sync/sync.h"
 #include "fundamental/console/console.h"
+#include "fundamental/sync/sync.h"
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <pthread.h>
-#endif
+#include "test_sync_seam.h"
 
 #define GREEN_CHECK "\033[0;32m\u2713\033[0m"
 #define RED_CROSS "\033[0;31m\u2717\033[0m"
@@ -103,22 +95,13 @@ typedef struct {
 	volatile int done;
 } MutexBlockData;
 
-#ifdef _WIN32
-static DWORD WINAPI mutex_block_thread(LPVOID param)
-#else
-static void *mutex_block_thread(void *param)
-#endif
+static void mutex_block_thread(void *param)
 {
 	MutexBlockData *d = (MutexBlockData *)param;
 	fun_mutex_lock(d->mutex);
 	d->locked = 1;
 	fun_mutex_unlock(d->mutex);
 	d->done = 1;
-#ifdef _WIN32
-	return 0;
-#else
-	return NULL;
-#endif
 }
 
 void test_mutex_lock_blocks_another_thread()
@@ -134,22 +117,11 @@ void test_mutex_lock_blocks_another_thread()
 
 	fun_mutex_lock(m);
 
-#ifdef _WIN32
-	HANDLE thread = CreateThread(NULL, 0, mutex_block_thread, &data, 0, NULL);
-#else
-	pthread_t thread;
-	pthread_create(&thread, NULL, mutex_block_thread, &data);
-#endif
+	TestSyncThread thread;
+	test_sync_thread_start(&thread, mutex_block_thread, &data);
 
 	/* Give thread time to block on the mutex */
-#ifdef _WIN32
-	Sleep(100);
-#else
-	{
-		struct timespec ts = { 0, 100000000 };
-		nanosleep(&ts, NULL);
-	}
-#endif
+	test_sync_sleep_ms(100);
 
 	/* Thread should be blocked, not yet locked */
 	if (!(data.locked == 0)) {
@@ -160,12 +132,7 @@ void test_mutex_lock_blocks_another_thread()
 	fun_mutex_unlock(m);
 
 	/* Wait for thread to finish */
-#ifdef _WIN32
-	WaitForSingleObject(thread, INFINITE);
-	CloseHandle(thread);
-#else
-	pthread_join(thread, NULL);
-#endif
+	test_sync_thread_join(&thread);
 
 	if (!(data.locked == 1)) {
 		fun_console_write_line("FAIL: assertion");
@@ -223,11 +190,7 @@ typedef struct {
 	volatile int woken;
 } CondVarSignalData;
 
-#ifdef _WIN32
-static DWORD WINAPI condvar_wait_thread(LPVOID param)
-#else
-static void *condvar_wait_thread(void *param)
-#endif
+static void condvar_wait_thread(void *param)
 {
 	CondVarSignalData *d = (CondVarSignalData *)param;
 	fun_mutex_lock(d->mutex);
@@ -235,11 +198,6 @@ static void *condvar_wait_thread(void *param)
 	fun_condvar_wait(d->cv, d->mutex);
 	d->woken = 1;
 	fun_mutex_unlock(d->mutex);
-#ifdef _WIN32
-	return 0;
-#else
-	return NULL;
-#endif
 }
 
 void test_condvar_wait_signal()
@@ -259,22 +217,11 @@ void test_condvar_wait_signal()
 
 	CondVarSignalData data = { m, cv, 0, 0 };
 
-#ifdef _WIN32
-	HANDLE thread = CreateThread(NULL, 0, condvar_wait_thread, &data, 0, NULL);
-#else
-	pthread_t thread;
-	pthread_create(&thread, NULL, condvar_wait_thread, &data);
-#endif
+	TestSyncThread thread;
+	test_sync_thread_start(&thread, condvar_wait_thread, &data);
 
 	/* Wait for thread to be ready and blocked on condvar */
-#ifdef _WIN32
-	Sleep(100);
-#else
-	{
-		struct timespec ts = { 0, 100000000 };
-		nanosleep(&ts, NULL);
-	}
-#endif
+	test_sync_sleep_ms(100);
 
 	if (!(data.ready == 1)) {
 		fun_console_write_line("FAIL: assertion");
@@ -290,26 +237,14 @@ void test_condvar_wait_signal()
 	fun_mutex_unlock(m);
 
 	/* Wait for thread to wake */
-#ifdef _WIN32
-	Sleep(100);
-#else
-	{
-		struct timespec ts = { 0, 100000000 };
-		nanosleep(&ts, NULL);
-	}
-#endif
+	test_sync_sleep_ms(100);
 
 	if (!(data.woken == 1)) {
 		fun_console_write_line("FAIL: assertion");
 		return;
 	}
 
-#ifdef _WIN32
-	WaitForSingleObject(thread, INFINITE);
-	CloseHandle(thread);
-#else
-	pthread_join(thread, NULL);
-#endif
+	test_sync_thread_join(&thread);
 
 	fun_condvar_destroy(cv);
 	fun_mutex_destroy(m);
@@ -326,11 +261,7 @@ typedef struct {
 	int total_threads;
 } CondVarBroadcastData;
 
-#ifdef _WIN32
-static DWORD WINAPI condvar_broadcast_thread(LPVOID param)
-#else
-static void *condvar_broadcast_thread(void *param)
-#endif
+static void condvar_broadcast_thread(void *param)
 {
 	CondVarBroadcastData *d = (CondVarBroadcastData *)param;
 	fun_mutex_lock(d->mutex);
@@ -338,11 +269,6 @@ static void *condvar_broadcast_thread(void *param)
 	fun_condvar_wait(d->cv, d->mutex);
 	d->woken_count++;
 	fun_mutex_unlock(d->mutex);
-#ifdef _WIN32
-	return 0;
-#else
-	return NULL;
-#endif
 }
 
 void test_condvar_broadcast()
@@ -362,28 +288,13 @@ void test_condvar_broadcast()
 
 	CondVarBroadcastData data = { m, cv, 0, 0, 3 };
 
-#ifdef _WIN32
-	HANDLE threads[3];
+	TestSyncThread threads[3];
 	for (int i = 0; i < 3; i++) {
-		threads[i] =
-			CreateThread(NULL, 0, condvar_broadcast_thread, &data, 0, NULL);
+		test_sync_thread_start(&threads[i], condvar_broadcast_thread, &data);
 	}
-#else
-	pthread_t threads[3];
-	for (int i = 0; i < 3; i++) {
-		pthread_create(&threads[i], NULL, condvar_broadcast_thread, &data);
-	}
-#endif
 
 	/* Wait for all threads to be blocked */
-#ifdef _WIN32
-	Sleep(200);
-#else
-	{
-		struct timespec ts = { 0, 200000000 };
-		nanosleep(&ts, NULL);
-	}
-#endif
+	test_sync_sleep_ms(200);
 
 	if (!(data.ready_count == 3)) {
 		fun_console_write_line("FAIL: assertion");
@@ -399,30 +310,16 @@ void test_condvar_broadcast()
 	fun_mutex_unlock(m);
 
 	/* Wait for all threads to wake */
-#ifdef _WIN32
-	Sleep(100);
-#else
-	{
-		struct timespec ts = { 0, 100000000 };
-		nanosleep(&ts, NULL);
-	}
-#endif
+	test_sync_sleep_ms(100);
 
 	if (!(data.woken_count == 3)) {
 		fun_console_write_line("FAIL: assertion");
 		return;
 	}
 
-#ifdef _WIN32
 	for (int i = 0; i < 3; i++) {
-		WaitForSingleObject(threads[i], INFINITE);
-		CloseHandle(threads[i]);
+		test_sync_thread_join(&threads[i]);
 	}
-#else
-	for (int i = 0; i < 3; i++) {
-		pthread_join(threads[i], NULL);
-	}
-#endif
 
 	fun_condvar_destroy(cv);
 	fun_mutex_destroy(m);

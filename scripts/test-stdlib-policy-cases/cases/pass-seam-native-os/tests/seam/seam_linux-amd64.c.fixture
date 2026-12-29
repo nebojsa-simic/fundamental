@@ -1,0 +1,37 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include "./unistd.h"
+extern int fun_platform_get_executable_dir(char *, unsigned long);
+static void local_fn(void *p) { (void)p; }
+int seam_linux(void) {
+    int fd = open("x", O_CREAT | O_WRONLY, 0600);
+    if (fd >= 0) close(fd);
+    (void)unlink("x");
+    (void)rename("a", "b");
+    (void)renameat(AT_FDCWD, "a", AT_FDCWD, "b");
+    (void)fork();
+    (void)execve("a", 0, 0);
+    (void)waitpid(-1, 0, 0);
+    (void)chdir(".");
+    (void)symlink("a", "b");
+    (void)mkfifo("p", 0600);
+    (void)chmod("x", 0600);
+    (void)chown("x", 0, 0);
+    (void)lstat("x", 0);
+    (void)fstat(fd, 0);
+    errno = 0;
+    usleep(1000);
+    pthread_t t; (void)pthread_create(&t, 0, (void *(*)(void *))0, 0);
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    (void)select(0, 0, 0, 0, 0);
+    if (s >= 0) close(s);
+    (void)fun_platform_get_executable_dir("", 0);
+    (void)local_fn;
+    return 0;
+}

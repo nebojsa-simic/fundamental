@@ -1,0 +1,2 @@
+#ifndef __MINGW64__
+#endif

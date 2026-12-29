@@ -6,6 +6,7 @@ gcc ^
     --std=c17 -Os ^
     -I %PROJECT_ROOT%/include ^
     test.c ^
+    test_network_server_seam_windows-amd64.c ^
     %PROJECT_ROOT%/src/network/server/server.c ^
     %PROJECT_ROOT%/src/network/network.c ^
     %PROJECT_ROOT%/arch/network/windows-amd64/network.c ^

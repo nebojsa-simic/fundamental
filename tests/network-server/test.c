@@ -2,13 +2,7 @@
 
 #include "fundamental/network/server.h"
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <pthread.h>
-#include <time.h>
-#endif
+#include "test_network_server_seam.h"
 
 #define GREEN_CHECK "\033[0;32m\u2713\033[0m"
 
@@ -18,54 +12,6 @@ void print_test_result(const char *test_name)
 	fun_console_write(" ");
 	fun_console_write_line(test_name);
 }
-
-#ifdef _WIN32
-static void sleep_ms(int ms)
-{
-	Sleep(ms);
-}
-#else
-static void sleep_ms(int ms)
-{
-	struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
-	nanosleep(&ts, NULL);
-}
-#endif
-
-/* Threading helpers for running server in background */
-typedef struct {
-	AsyncResult *server;
-	volatile int running;
-} ServerThreadData;
-
-#ifdef _WIN32
-static DWORD WINAPI server_thread(LPVOID param)
-#else
-static void *server_thread(void *param)
-#endif
-{
-	ServerThreadData *d = (ServerThreadData *)param;
-	fun_async_await(d->server, -1);
-	d->running = 0;
-#ifdef _WIN32
-	return 0;
-#else
-	return NULL;
-#endif
-}
-
-#ifdef _WIN32
-typedef HANDLE thread_h;
-#define create_thread(h, d) \
-	(*(h) = CreateThread(NULL, 0, server_thread, (d), 0, NULL))
-#define join_thread(h)              \
-	WaitForSingleObject((h), 5000); \
-	CloseHandle(h)
-#else
-typedef pthread_t thread_h;
-#define create_thread(h, d) pthread_create((h), NULL, server_thread, (d))
-#define join_thread(h) pthread_join((h), NULL)
-#endif
 
 /* ----------------------------------------------------------------
  * TCP config
@@ -555,10 +501,10 @@ void test_tcp_callback_invoked_on_connection()
 		return;
 	}
 
-	ServerThreadData std = { &srv, 1 };
-	thread_h th;
-	create_thread(&th, &std);
-	sleep_ms(100);
+	TestServerThreadData std = { &srv, 1 };
+	TestServerThread th;
+	test_server_thread_start(&th, &std);
+	test_server_sleep_ms(100);
 
 	NetworkAddress target;
 	target.family = NETWORK_ADDRESS_IPV4;
@@ -580,7 +526,7 @@ void test_tcp_callback_invoked_on_connection()
 		return;
 	}
 
-	sleep_ms(1500);
+	test_server_sleep_ms(1500);
 
 	if (!(cbdata.invoked == 1)) {
 		fun_console_write_line("FAIL: check");
@@ -606,7 +552,7 @@ void test_tcp_callback_invoked_on_connection()
 		fun_console_write_line("FAIL: check");
 		return;
 	}
-	join_thread(th);
+	test_server_thread_join(&th);
 	fun_network_server_config_free(c);
 	print_test_result(__func__);
 }
@@ -643,10 +589,10 @@ void test_tcp_client_send_receive()
 		return;
 	}
 
-	ServerThreadData std = { &srv, 1 };
-	thread_h th;
-	create_thread(&th, &std);
-	sleep_ms(100);
+	TestServerThreadData std = { &srv, 1 };
+	TestServerThread th;
+	test_server_thread_start(&th, &std);
+	test_server_sleep_ms(100);
 
 	NetworkAddress target;
 	target.family = NETWORK_ADDRESS_IPV4;
@@ -683,14 +629,14 @@ void test_tcp_client_send_receive()
 
 	fun_network_tcp_close(client);
 
-	sleep_ms(500);
+	test_server_sleep_ms(500);
 
 	r = fun_network_server_stop(c);
 	if (r.error.code != 0) {
 		fun_console_write_line("FAIL: check");
 		return;
 	}
-	join_thread(th);
+	test_server_thread_join(&th);
 	fun_network_server_config_free(c);
 	print_test_result(__func__);
 }

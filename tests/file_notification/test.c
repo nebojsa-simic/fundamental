@@ -3,9 +3,6 @@
 #include "fundamental/memory/memory.h"
 #include "fundamental/async/async.h"
 
-#define ASSERT_NO_ERROR(result) assert(result.error.code == 0)
-#define ASSERT_ERROR(result) assert(result.error.code != 0)
-
 static void test_notification_callback(String filePath)
 {
 	(void)filePath;

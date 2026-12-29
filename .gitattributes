@@ -10,3 +10,11 @@
 # output. Pin its committed bytes so core.autocrlf cannot rewrite the file on
 # checkout and turn a content change into a whole-file line-ending change.
 demos/gguf-probe/_names.txt -text
+
+# The canonical test-source policy table is parsed by both platform gates; keep
+# it LF so both see identical rule data.
+scripts/test-stdlib-policy.txt text eol=lf
+
+# Parity fixture payloads encode exact bytes (CRLF, continuations, unformatted
+# text), so git must not normalize or rewrite them on checkout.
+scripts/test-stdlib-policy-cases/** -text

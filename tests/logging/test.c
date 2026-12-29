@@ -1,5 +1,5 @@
-#include <stdio.h>
 #include <stdbool.h>
+#include "fundamental/console/console.h"
 #include "fundamental/logging/logging.h"
 #include "fundamental/string/string.h"
 
@@ -12,10 +12,14 @@ static int tests_failed = 0;
 static void print_test_result(const char *test_name, bool passed)
 {
 	if (passed) {
-		printf("%s %s\n", GREEN_CHECK, test_name);
+		fun_console_write(GREEN_CHECK);
+		fun_console_write(" ");
+		fun_console_write_line(test_name);
 		tests_passed++;
 	} else {
-		printf("%s %s\n", RED_X, test_name);
+		fun_console_write(RED_X);
+		fun_console_write(" ");
+		fun_console_write_line(test_name);
 		tests_failed++;
 	}
 }
@@ -157,7 +161,10 @@ static void test_log_buffer_size_config(void)
 
 int main(void)
 {
-	printf("Running logging module tests:\n\n");
+	char count[32];
+
+	fun_console_write_line("Running logging module tests:");
+	fun_console_write_line("");
 
 	test_log_levels_compile();
 	test_log_empty_params();
@@ -173,15 +180,23 @@ int main(void)
 	test_log_compile_time_filter();
 	test_log_buffer_size_config();
 
-	printf("\n");
-	printf("Tests passed: %d\n", tests_passed);
-	printf("Tests failed: %d\n", tests_failed);
+	fun_console_write_line("");
+	fun_string_from_int((int64_t)tests_passed, 10, count, sizeof(count));
+	fun_console_write("Tests passed: ");
+	fun_console_write_line(count);
+	fun_string_from_int((int64_t)tests_failed, 10, count, sizeof(count));
+	fun_console_write("Tests failed: ");
+	fun_console_write_line(count);
 
 	if (tests_failed > 0) {
-		printf("\nSome tests failed!\n");
+		fun_console_write_line("");
+		fun_console_write_line("Some tests failed!");
+		fun_console_flush();
 		return 1;
 	}
 
-	printf("\nAll logging module tests passed.\n");
+	fun_console_write_line("");
+	fun_console_write_line("All logging module tests passed.");
+	fun_console_flush();
 	return 0;
 }

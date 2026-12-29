@@ -1,18 +1,24 @@
-#include <assert.h>
-#include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <string.h>
 
+#include "fundamental/console/console.h"
 #include "fundamental/file/file.h"
 #include "fundamental/memory/memory.h"
+#include "fundamental/string/string.h"
 #include "fundamental/async/async.h"
 
 #define GREEN_CHECK "\033[0;32m✓\033[0m"
 #define TEST_FILENAME "test_read_file.tmp"
+
+static void report(const char *name)
+{
+	fun_console_write(GREEN_CHECK);
+	fun_console_write(" ");
+	fun_console_write_line(name);
+}
 
 static bool create_test_file(const char *path, const char *content, size_t len)
 {
@@ -31,7 +37,7 @@ static bool create_test_file(const char *path, const char *content, size_t len)
 static bool test_fun_read_file_in_memory_basic(void)
 {
 	const char *content = "Hello, World!";
-	size_t len = strlen(content);
+	size_t len = (size_t)fun_string_length(content);
 
 	if (!create_test_file(TEST_FILENAME, content, len)) {
 		return false;
@@ -42,7 +48,7 @@ static bool test_fun_read_file_in_memory_basic(void)
 		unlink(TEST_FILENAME);
 		return false;
 	}
-	memset(buf.value, 0, len + 1);
+	fun_memory_fill(buf.value, len + 1, 0);
 
 	Read params = { .file_path = TEST_FILENAME,
 					.output = buf.value,
@@ -57,14 +63,16 @@ static bool test_fun_read_file_in_memory_basic(void)
 				   fun_error_is_ok(result.error);
 
 	if (success) {
-		success = (memcmp(buf.value, content, len) == 0);
+		success =
+			(fun_memory_compare((Memory)(buf.value), (Memory)(content), len)
+				 .value == 0);
 	}
 
 	fun_memory_free(&buf.value);
 	unlink(TEST_FILENAME);
 
 	if (success) {
-		printf("%s test_fun_read_file_in_memory_basic\n", GREEN_CHECK);
+		report("test_fun_read_file_in_memory_basic");
 	}
 	return success;
 }
@@ -72,7 +80,7 @@ static bool test_fun_read_file_in_memory_basic(void)
 static bool test_fun_read_file_in_memory_offset(void)
 {
 	const char *content = "0123456789";
-	size_t len = strlen(content);
+	size_t len = (size_t)fun_string_length(content);
 
 	if (!create_test_file(TEST_FILENAME, content, len)) {
 		return false;
@@ -98,15 +106,15 @@ static bool test_fun_read_file_in_memory_offset(void)
 	bool success = (result.status == ASYNC_COMPLETED) &&
 				   fun_error_is_ok(result.error);
 	if (success) {
-		memcpy(buffer, buf.value, 5);
-		success = (strcmp(buffer, "23456") == 0);
+		fun_memory_copy(buf.value, (Memory)buffer, 5);
+		success = (fun_string_compare(buffer, "23456") == 0);
 	}
 
 	fun_memory_free(&buf.value);
 	unlink(TEST_FILENAME);
 
 	if (success) {
-		printf("%s test_fun_read_file_in_memory_offset\n", GREEN_CHECK);
+		report("test_fun_read_file_in_memory_offset");
 	}
 	return success;
 }
@@ -124,7 +132,7 @@ static bool test_fun_read_file_in_memory_null_pointer(void)
 				   !fun_error_is_ok(result.error);
 
 	if (success) {
-		printf("%s test_fun_read_file_in_memory_null_pointer\n", GREEN_CHECK);
+		report("test_fun_read_file_in_memory_null_pointer");
 	}
 	return success;
 }
@@ -137,7 +145,7 @@ static bool test_fun_read_file_in_memory_null_pointer(void)
 static bool test_fun_read_file_exact_buffer(void)
 {
 	const char *content = "ExactFit";
-	size_t len = strlen(content);
+	size_t len = (size_t)fun_string_length(content);
 
 	if (!create_test_file(TEST_FILENAME, content, len))
 		return false;
@@ -157,15 +165,16 @@ static bool test_fun_read_file_exact_buffer(void)
 	AsyncResult result = fun_read_file_in_memory(params);
 	fun_async_await(&result, -1);
 
-	bool success = (result.status == ASYNC_COMPLETED) &&
-				   fun_error_is_ok(result.error) &&
-				   memcmp(buf.value, content, len) == 0;
+	bool success =
+		(result.status == ASYNC_COMPLETED) && fun_error_is_ok(result.error) &&
+		fun_memory_compare((Memory)(buf.value), (Memory)(content), len).value ==
+			0;
 
 	fun_memory_free(&buf.value);
 	unlink(TEST_FILENAME);
 
 	if (success)
-		printf("%s test_fun_read_file_exact_buffer\n", GREEN_CHECK);
+		report("test_fun_read_file_exact_buffer");
 	return success;
 }
 
@@ -179,7 +188,7 @@ static bool test_fun_read_file_exact_buffer(void)
 static bool test_fun_read_file_buffer_too_small(void)
 {
 	const char *content = "TooSmall";
-	size_t file_len = strlen(content);
+	size_t file_len = (size_t)fun_string_length(content);
 
 	if (!create_test_file(TEST_FILENAME, content, file_len))
 		return false;
@@ -207,7 +216,7 @@ static bool test_fun_read_file_buffer_too_small(void)
 	unlink(TEST_FILENAME);
 
 	if (success)
-		printf("%s test_fun_read_file_buffer_too_small\n", GREEN_CHECK);
+		report("test_fun_read_file_buffer_too_small");
 	return success;
 }
 
@@ -215,7 +224,7 @@ static bool test_fun_read_file_buffer_too_small(void)
 static bool test_fun_read_file_past_end(void)
 {
 	const char *content = "tiny";
-	size_t len = strlen(content);
+	size_t len = (size_t)fun_string_length(content);
 
 	if (!create_test_file(TEST_FILENAME, content, len))
 		return false;
@@ -242,7 +251,7 @@ static bool test_fun_read_file_past_end(void)
 	unlink(TEST_FILENAME);
 
 	if (success)
-		printf("%s test_fun_read_file_past_end\n", GREEN_CHECK);
+		report("test_fun_read_file_past_end");
 	return success;
 }
 
@@ -250,7 +259,7 @@ static bool test_fun_read_file_past_end(void)
 static bool test_fun_read_file_offset_past_end(void)
 {
 	const char *content = "tiny";
-	size_t len = strlen(content);
+	size_t len = (size_t)fun_string_length(content);
 
 	if (!create_test_file(TEST_FILENAME, content, len))
 		return false;
@@ -277,7 +286,7 @@ static bool test_fun_read_file_offset_past_end(void)
 	unlink(TEST_FILENAME);
 
 	if (success)
-		printf("%s test_fun_read_file_offset_past_end\n", GREEN_CHECK);
+		report("test_fun_read_file_offset_past_end");
 	return success;
 }
 
@@ -292,7 +301,7 @@ static bool test_fun_read_file_offset_past_end(void)
 static bool test_fun_read_file_ring_past_end(void)
 {
 	const char *content = "tiny";
-	size_t len = strlen(content);
+	size_t len = (size_t)fun_string_length(content);
 
 	if (!create_test_file(TEST_FILENAME, content, len))
 		return false;
@@ -313,16 +322,19 @@ static bool test_fun_read_file_ring_past_end(void)
 	fun_async_await(&probe_result, -1);
 
 	if (probe_result.error.message != NULL &&
-		strcmp(probe_result.error.message, "io_uring_setup failed") == 0) {
-		printf("skipped test_fun_read_file_ring_past_end "
-			   "(io_uring unavailable)\n");
+		fun_string_compare(probe_result.error.message,
+						   "io_uring_setup failed") == 0) {
+		fun_console_write_line("skipped test_fun_read_file_ring_past_end "
+							   "(io_uring unavailable)");
 		fun_memory_free(&exact.value);
 		unlink(TEST_FILENAME);
 		return true;
 	}
 
-	bool probe_ok = fun_error_is_ok(probe_result.error) &&
-					memcmp(exact.value, content, len) == 0;
+	bool probe_ok =
+		fun_error_is_ok(probe_result.error) &&
+		fun_memory_compare((Memory)(exact.value), (Memory)(content), len)
+				.value == 0;
 	fun_memory_free(&exact.value);
 	if (!probe_ok) {
 		unlink(TEST_FILENAME);
@@ -351,13 +363,13 @@ static bool test_fun_read_file_ring_past_end(void)
 	unlink(TEST_FILENAME);
 
 	if (success)
-		printf("%s test_fun_read_file_ring_past_end\n", GREEN_CHECK);
+		report("test_fun_read_file_ring_past_end");
 	return success;
 }
 
 int main(void)
 {
-	printf("Running file read module tests:\n");
+	fun_console_write_line("Running file read module tests:");
 
 	int failures = 0;
 	if (!test_fun_read_file_in_memory_basic())
@@ -378,9 +390,16 @@ int main(void)
 		failures++;
 
 	if (failures == 0) {
-		printf("All file read tests passed!\n");
+		fun_console_write_line("All file read tests passed!");
+		fun_console_flush();
 		return 0;
 	}
-	printf("%d file read tests failed\n", failures);
+	{
+		char count[32];
+		fun_string_from_int((int64_t)failures, 10, count, sizeof(count));
+		fun_console_write(count);
+		fun_console_write_line(" file read tests failed");
+	}
+	fun_console_flush();
 	return 1;
 }

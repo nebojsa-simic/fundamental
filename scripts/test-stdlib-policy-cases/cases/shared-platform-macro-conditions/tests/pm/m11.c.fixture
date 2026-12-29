@@ -1,0 +1,2 @@
+#if _MSC_VER
+#endif

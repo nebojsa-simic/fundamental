@@ -1,0 +1,4 @@
+/* printf( assert( malloc( */
+// strcmp( memcpy( "/home//user///documents"
+static const char *pem = "-----BEGIN CERTIFICATE-----\n//oKCU\n/* fake comment\nprintf(\n-----END CERTIFICATE-----\n";
+int lookup(void) { return 1; }

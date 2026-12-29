@@ -6,6 +6,7 @@
  * Platform-only mapping rows live in test_map_<platform>.c.
  */
 #include "error_map_tests.h"
+#include "test_error_seam.h"
 
 #include "fundamental/async/async.h"
 #include "fundamental/console/console.h"
@@ -14,10 +15,6 @@
 #include "fundamental/filesystem/filesystem.h"
 #include "fundamental/memory/memory.h"
 #include "fundamental/stream/stream.h"
-
-#include <stdio.h>
-#include <string.h>
-#include <sys/stat.h>
 
 #define GREEN_CHECK "\033[0;32m\u2713\033[0m"
 
@@ -60,8 +57,7 @@ static Memory allocate_buffer(uint64_t size)
 
 static void remove_if_present(const char *path)
 {
-	chmod(path, 0666);
-	remove(path);
+	test_error_remove_if_present(path);
 }
 
 static void test_error_result_width(void)
@@ -189,16 +185,11 @@ static void test_read_directory(void)
 static void test_read_permission_denied(void)
 {
 	remove_if_present(PERMISSION_FILE);
-	FILE *seed = fopen(PERMISSION_FILE, "wb");
-	if (!seed) {
+	const char *payload = "0123456789abcdef";
+	if (!test_error_create_unreadable_file(PERMISSION_FILE, payload, 16)) {
 		error_expect(0, "read_permission_denied (setup)");
 		return;
 	}
-	const char *payload = "0123456789abcdef";
-	(void)fwrite(payload, 1, 16, seed);
-	fclose(seed);
-	/* Mode bits are advisory on some filesystems; the read below decides. */
-	chmod(PERMISSION_FILE, 0000);
 
 	Memory buffer = allocate_buffer(16);
 	if (!buffer) {
@@ -283,19 +274,17 @@ static void test_lock_missing_file(void)
 static void test_lock_contention(void)
 {
 	remove_if_present(LOCK_FILE);
-	FILE *seed = fopen(LOCK_FILE, "w");
-	if (!seed) {
+	if (!test_error_create_file(LOCK_FILE, NULL, 0)) {
 		error_expect(0, "lock_contention_is_lock_timeout (setup)");
 		return;
 	}
-	fclose(seed);
 
 	FileLockHandle held = { 0 };
 	FileLockHandle contender = { 0 };
 	ErrorResult first = fun_lock_file(LOCK_FILE, &held);
 	if (!fun_error_is_ok(first)) {
 		error_expect(0, "lock_contention_is_lock_timeout (first lock)");
-		remove(LOCK_FILE);
+		remove_if_present(LOCK_FILE);
 		return;
 	}
 
@@ -306,7 +295,7 @@ static void test_lock_contention(void)
 		fun_unlock_file(contender);
 
 	fun_unlock_file(held);
-	remove(LOCK_FILE);
+	remove_if_present(LOCK_FILE);
 }
 
 static void test_stream_errors(void)
@@ -340,8 +329,7 @@ static void test_stream_errors(void)
 	if (directory_handle.is_open)
 		(void)fun_async_await_result(fun_file_close(&directory_handle), -1);
 
-	FunStream unopened;
-	memset(&unopened, 0, sizeof(unopened));
+	FunStream unopened = { 0 };
 	char byte = 0;
 	size_t got = 0;
 	AsyncResult read = fun_stream_read(&unopened, &byte, 1, &got);
@@ -359,9 +347,13 @@ static void test_notification_missing_parent(void)
 {
 	char missing_parent[256];
 	char separator = fun_path_separator();
-	(void)snprintf(missing_parent, sizeof(missing_parent),
-				   ".%cerror_taxonomy_missing_notify_dir%cout.tmp", separator,
-				   separator);
+	char separator_text[2] = { separator, '\0' };
+	StringTemplateParam separator_params[] = {
+		{ "sep", { .stringValue = separator_text } }
+	};
+	(void)fun_string_template(
+		".${sep}error_taxonomy_missing_notify_dir${sep}out.tmp",
+		separator_params, 1, missing_parent, sizeof(missing_parent));
 	AsyncResult result = fun_register_file_change_notification(
 		missing_parent, test_notification_callback);
 	error_expect(result.status == ASYNC_ERROR &&
@@ -372,11 +364,30 @@ static void test_notification_missing_parent(void)
 
 static void test_notification_overlong_path(void)
 {
-	char overlong[601];
+	Memory overlong_memory = allocate_buffer(601);
+	Memory boundary_memory = allocate_buffer(513);
+	Memory b_memory = allocate_buffer(250);
+	Memory c_memory = allocate_buffer(7);
+	if (!overlong_memory || !boundary_memory || !b_memory || !c_memory) {
+		if (overlong_memory)
+			(void)fun_memory_free(&overlong_memory);
+		if (boundary_memory)
+			(void)fun_memory_free(&boundary_memory);
+		if (b_memory)
+			(void)fun_memory_free(&b_memory);
+		if (c_memory)
+			(void)fun_memory_free(&c_memory);
+		error_expect(0, "notification_overlong_path_setup");
+		return;
+	}
+	char *overlong = (char *)overlong_memory;
+	char *boundary = (char *)boundary_memory;
 	char separator = fun_path_separator();
+
+	(void)fun_memory_fill(overlong_memory, 601,
+						  (uint64_t)'a' * 0x0101010101010101ULL);
 	overlong[0] = '.';
 	overlong[1] = separator;
-	memset(overlong + 2, 'a', 598);
 	overlong[600] = '\0';
 	AsyncResult result = fun_register_file_change_notification(
 		overlong, test_notification_callback);
@@ -388,19 +399,23 @@ static void test_notification_overlong_path(void)
 	/* 511 bytes is the largest accepted path; the missing parent reports
 	 * FILE_NOT_FOUND rather than PATH_TOO_LONG. Components stay <=255 so
 	 * the OS rejects the missing parent rather than a component length. */
-	char boundary[513];
+	(void)fun_memory_fill(boundary_memory, 513,
+						  (uint64_t)'a' * 0x0101010101010101ULL);
+	(void)fun_memory_fill(b_memory, 250, (uint64_t)'b' * 0x0101010101010101ULL);
+	(void)fun_memory_fill(c_memory, 7, (uint64_t)'c' * 0x0101010101010101ULL);
 	size_t pos = 0;
 	boundary[pos++] = '.';
 	boundary[pos++] = separator;
-	memset(boundary + pos, 'a', 250);
 	pos += 250;
 	boundary[pos++] = separator;
-	memset(boundary + pos, 'b', 250);
+	fun_memory_copy(b_memory, (Memory)(boundary + pos), 250);
 	pos += 250;
 	boundary[pos++] = separator;
-	memset(boundary + pos, 'c', 7);
+	fun_memory_copy(c_memory, (Memory)(boundary + pos), 7);
 	pos += 7;
 	boundary[pos] = '\0';
+	(void)fun_memory_free(&b_memory);
+	(void)fun_memory_free(&c_memory);
 	result = fun_register_file_change_notification(boundary,
 												   test_notification_callback);
 	error_expect(result.status == ASYNC_ERROR &&
@@ -417,6 +432,8 @@ static void test_notification_overlong_path(void)
 					 result.error.code == ERROR_CODE_PATH_TOO_LONG &&
 					 result.state == NULL,
 				 "notification_512_byte_path_is_path_too_long");
+	(void)fun_memory_free(&overlong_memory);
+	(void)fun_memory_free(&boundary_memory);
 }
 
 static void test_memory_error_codes(void)

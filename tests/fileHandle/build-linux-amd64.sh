@@ -16,6 +16,10 @@ gcc \
     ../../src/string/stringOperations.c \
     ../../src/string/stringConversion.c \
     ../../src/string/stringTemplate.c \
+    ../../src/filesystem/directory.c \
+    ../../src/filesystem/path.c \
+    ../../arch/filesystem/linux-amd64/directory.c \
+    ../../arch/filesystem/linux-amd64/path.c \
     ../../src/async/async.c \
     ../../arch/async/linux-amd64/async.c \
     ../../src/console/console.c \

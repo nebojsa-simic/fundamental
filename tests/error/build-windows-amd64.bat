@@ -5,6 +5,7 @@ gcc ^
     --std=c17 -Os ^
     -I ../../include ^
     test.c ^
+    test_error_seam_windows-amd64.c ^
     test_map_windows-amd64.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
     ../../arch/file/windows-amd64/fileHandle.c ^

@@ -12,20 +12,20 @@
 #include "test_gguf_suites.h"
 
 #include <stdbool.h>
-#include <stdio.h>
+#include <windows.h>
 
 #define MODEL_PATH "../../models/openai_gpt-oss-20b-MXFP4.gguf"
 #define MODEL_EXPECTED_SIZE 12109565760LL
 
 static bool model_fixture_present(void)
 {
-	FILE *model = fopen(MODEL_PATH, "rb");
-	if (!model)
+	WIN32_FILE_ATTRIBUTE_DATA info;
+	if (!GetFileAttributesExA(MODEL_PATH, GetFileExInfoStandard, &info))
 		return false;
-	bool is_fixture = _fseeki64(model, 0, SEEK_END) == 0 &&
-					  _ftelli64(model) == MODEL_EXPECTED_SIZE;
-	fclose(model);
-	return is_fixture;
+	LARGE_INTEGER size;
+	size.HighPart = (LONG)info.nFileSizeHigh;
+	size.LowPart = info.nFileSizeLow;
+	return size.QuadPart == MODEL_EXPECTED_SIZE;
 }
 
 int main(void)

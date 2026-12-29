@@ -1,13 +1,10 @@
+#include "fundamental/console/console.h"
 #include "fundamental/filesystem/filesystem.h"
 #include "fundamental/memory/memory.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "fundamental/string/string.h"
 #include <stdbool.h>
 
-#include <sys/stat.h>
-#include <dirent.h>
-#include <unistd.h>
+#include "test_filesystem_seam.h"
 
 #define GREEN_CHECK "\033[0;32m✓\033[0m"
 #define RED_CROSS "\033[0;31m✗\033[0m"
@@ -29,8 +26,13 @@ static Path make_path_from_string(const char *str)
 	// Copy string to test storage
 	if (test_path_string_index >= 16)
 		test_path_string_index = 0;
-	strncpy(test_path_strings[test_path_string_index], str, 255);
-	test_path_strings[test_path_string_index][255] = '\0';
+	{
+		char *destination = test_path_strings[test_path_string_index];
+		if (fun_error_is_error(
+				fun_string_copy(str, destination, sizeof test_path_strings[0])
+					.error))
+			destination[0] = '\0';
+	}
 
 	// Parse components and replace separators with nulls
 	char *path_str = test_path_strings[test_path_string_index];
@@ -63,38 +65,34 @@ static Path make_path_from_string(const char *str)
 	return path;
 }
 
-// Helper function to check if directory exists using stdlib
 static int directory_exists(const char *path)
 {
-	struct stat st;
-	if (stat(path, &st) != 0) {
-		return 0;
-	}
-	return S_ISDIR(st.st_mode);
+	boolResult result = fun_directory_exists(make_path_from_string(path));
+	return fun_error_is_ok(result.error) && result.value;
 }
 
 static void remove_dir(const char *path)
 {
-	rmdir(path);
+	(void)fun_filesystem_remove_directory(make_path_from_string(path));
 }
 
 // Helper: create a small file with dummy content
 static void create_test_file(const char *path)
 {
-	FILE *f = fopen(path, "wb");
-	if (f) {
-		fwrite("test", 1, 4, f);
-		fclose(f);
-	}
+	(void)test_filesystem_write_fixture(path, "test", 4);
 }
 
 // Helper function to print test result
 static void print_test_result(const char *test_name, int passed)
 {
 	if (passed) {
-		printf("%s %s\n", GREEN_CHECK, test_name);
+		fun_console_write(GREEN_CHECK);
+		fun_console_write(" ");
+		fun_console_write_line(test_name);
 	} else {
-		printf("%s %s\n", RED_CROSS, test_name);
+		fun_console_write(RED_CROSS);
+		fun_console_write(" ");
+		fun_console_write_line(test_name);
 	}
 }
 
@@ -110,7 +108,7 @@ static void test_fun_filesystem_create_directory(void)
 	// Create directory
 	ErrorResult result = fun_filesystem_create_directory(path);
 
-	// Verify using stdlib stat
+	// Verify via fun_directory_exists
 	if (result.code == ERROR_CODE_NO_ERROR && directory_exists(test_path)) {
 		remove_dir(test_path);
 		print_test_result("fun_filesystem_create_directory", 1);
@@ -194,8 +192,8 @@ static void test_fun_filesystem_remove_directory(void)
 	const char *test_path = "test_output/rem_dir_test";
 	Path path = make_path_from_string(test_path);
 
-	// Clean start using platform API
-	rmdir(test_path);
+	// Clean start using library API
+	remove_dir(test_path);
 
 	// Create and verify it succeeded
 	ErrorResult create_result = fun_filesystem_create_directory(path);
@@ -457,19 +455,16 @@ static void test_fun_file_size(void)
 	const char *test_path = "test_output/size_test.txt";
 	Path path = make_path_from_string(test_path);
 
-	// Write known content using stdlib for setup
-	FILE *f = fopen(test_path, "wb");
-	if (f == NULL) {
+	// Write known content through the fixture seam
+	if (!test_filesystem_write_fixture(test_path, "hello", 5)) {
 		print_test_result("fun_file_size", 0);
 		return;
 	}
-	fwrite("hello", 1, 5, f);
-	fclose(f);
 
 	uint64_t size = 0;
 	voidResult result = fun_file_size(path, &size);
 
-	remove(test_path);
+	test_filesystem_remove_fixture(test_path);
 
 	if (fun_error_is_ok(result.error) && size == 5) {
 		print_test_result("fun_file_size", 1);
@@ -529,10 +524,10 @@ static void setup_walk_test_tree(void)
 
 static void cleanup_walk_test_tree(void)
 {
-	remove("test_output/walk_test/sub/deep/file_d.txt");
-	remove("test_output/walk_test/sub/file_c.txt");
-	remove("test_output/walk_test/file_a.txt");
-	remove("test_output/walk_test/file_b.txt");
+	test_filesystem_remove_fixture("test_output/walk_test/sub/deep/file_d.txt");
+	test_filesystem_remove_fixture("test_output/walk_test/sub/file_c.txt");
+	test_filesystem_remove_fixture("test_output/walk_test/file_a.txt");
+	test_filesystem_remove_fixture("test_output/walk_test/file_b.txt");
 	remove_dir("test_output/walk_test/sub/deep");
 	remove_dir("test_output/walk_test/sub");
 	remove_dir("test_output/walk_test");
@@ -744,7 +739,7 @@ static void test_remove_directory_not_empty_error_code(void)
 	Path path = make_path_from_string(test_path);
 
 	// Clean start
-	remove(file_path);
+	test_filesystem_remove_fixture(file_path);
 	remove_dir(test_path);
 
 	// Create directory and put a file inside
@@ -755,7 +750,7 @@ static void test_remove_directory_not_empty_error_code(void)
 	ErrorResult result = fun_filesystem_remove_directory(path);
 
 	// Clean up
-	remove(file_path);
+	test_filesystem_remove_fixture(file_path);
 	remove_dir(test_path);
 
 	// Should return DIRECTORY_NOT_EMPTY, not PERMISSION_DENIED
@@ -785,7 +780,8 @@ static void cleanup_tests(void)
 
 int main(void)
 {
-	printf("=== Filesystem Module Tests (Path Type API) ===\n\n");
+	fun_console_write_line("=== Filesystem Module Tests (Path Type API) ===");
+	fun_console_write_line("");
 
 	setup_tests();
 
@@ -828,6 +824,8 @@ int main(void)
 
 	cleanup_tests();
 
-	printf("\nTests completed.\n");
+	fun_console_write_line("");
+	fun_console_write_line("Tests completed.");
+	fun_console_flush();
 	return 0;
 }

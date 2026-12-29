@@ -16,6 +16,7 @@ CFLAGS="-I$PROJECT_ROOT/include -I$PROJECT_ROOT/arch/filesystem/linux-amd64 -Wal
 # Source files
 SOURCES="
     $SCRIPT_DIR/test_file_exists.c
+    $PROJECT_ROOT/tests/file_fixture_linux-amd64.c
     $PROJECT_ROOT/src/filesystem/file_exists.c
     $PROJECT_ROOT/src/filesystem/directory.c
     $PROJECT_ROOT/src/filesystem/path.c

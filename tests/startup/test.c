@@ -8,7 +8,6 @@
 #include "fundamental/config/config.h"
 #include "fundamental/console/console.h"
 #include "fundamental/error/error.h"
-#include <stdio.h>
 
 #define GREEN_CHECK "\033[0;32m✓\033[0m"
 #define YELLOW_SKIP "\033[0;33m⏭\033[0m"
@@ -19,10 +18,14 @@ static int tests_failed = 0;
 static void print_test_result(const char *name, int passed)
 {
 	if (passed) {
-		printf("%s %s\n", GREEN_CHECK, name);
+		fun_console_write(GREEN_CHECK);
+		fun_console_write(" ");
+		fun_console_write_line(name);
 		tests_passed++;
 	} else {
-		printf("\033[0;31m✗\033[0m %s\n", name);
+		fun_console_write("\033[0;31m✗\033[0m");
+		fun_console_write(" ");
+		fun_console_write_line(name);
 		tests_failed++;
 	}
 }
@@ -97,7 +100,7 @@ int cli_main(int argc, const char **argv)
 	(void)argc;
 	(void)argv;
 
-	printf("Running startup module tests:\n");
+	fun_console_write_line("Running startup module tests:");
 
 	test_startup_runs_before_main();
 	test_verbose_mode_defined();
@@ -109,10 +112,18 @@ int cli_main(int argc, const char **argv)
 	test_network_init_succeeds();
 
 	if (tests_failed == 0) {
-		printf("All startup tests passed!\n");
+		fun_console_write_line("All startup tests passed!");
 	} else {
-		printf("Tests passed: %d, failed: %d\n", tests_passed, tests_failed);
+		char passed[32];
+		char failed[32];
+		fun_string_from_int((int64_t)tests_passed, 10, passed, sizeof(passed));
+		fun_string_from_int((int64_t)tests_failed, 10, failed, sizeof(failed));
+		fun_console_write("Tests passed: ");
+		fun_console_write(passed);
+		fun_console_write(", failed: ");
+		fun_console_write_line(failed);
 	}
+	fun_console_flush();
 
 	return tests_failed > 0 ? 1 : 0;
 }

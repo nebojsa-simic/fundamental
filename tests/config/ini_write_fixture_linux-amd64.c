@@ -2,17 +2,35 @@
  * Linux AMD64 fixtures for the config INI writer tests.
  */
 
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "fundamental/filesystem/filesystem.h"
+#include "fundamental/filesystem/path.h"
+#include "fundamental/memory/memory.h"
+#include "fundamental/string/string.h"
+
 #include "platform_tests.h"
+
+static int seam_join(char *out, size_t out_size, const char *a, const char *b)
+{
+	return fun_error_is_ok(fun_string_join(a, b, out, out_size).error);
+}
+
+static int seam_path_from_cstr(const char *text, Path *path, char *scratch,
+							   size_t scratch_size, const char **components)
+{
+	*path = (Path){ .components = components,
+					.count = 0,
+					.is_absolute = false,
+					.capacity = FUN_PATH_MAX_COMPONENTS };
+	return fun_error_is_ok(
+		fun_path_from_cstr(text, scratch, scratch_size, path));
+}
 
 int fun_test_ini_write_is_privileged(void)
 {
@@ -47,9 +65,13 @@ int fun_test_ini_write_make_scratch_dir(const char *name, char *out,
 {
 	if (!name || !out || out_size == 0)
 		return 0;
-	int n = snprintf(out, out_size, "/tmp/funiint_%s_%llu", name,
-					 (unsigned long long)getpid());
-	if (n <= 0 || (size_t)n >= out_size)
+	StringTemplateParam params[] = {
+		{ "name", { .stringValue = name } },
+		{ "pid", { .intValue = (int64_t)getpid() } },
+	};
+	if (fun_error_is_error(fun_string_template("/tmp/funiint_${name}_#{pid}",
+											   params, 2, out, out_size)
+							   .error))
 		return 0;
 	(void)fun_test_ini_write_remove_tree(out);
 	return fun_test_ini_write_make_dir(out);
@@ -57,34 +79,23 @@ int fun_test_ini_write_make_scratch_dir(const char *name, char *out,
 
 int fun_test_ini_write_make_dir(const char *path)
 {
-	if (!path)
+	if (!path || path[0] == '\0')
 		return 0;
-	if (mkdir(path, 0755) == 0)
-		return 1;
-	return errno == EEXIST;
+	char scratch[1024];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	Path parsed;
+	if (!seam_path_from_cstr(path, &parsed, scratch, sizeof(scratch),
+							 components))
+		return 0;
+	return fun_error_is_ok(fun_filesystem_create_directory(parsed));
 }
 
 static int fun_test_ini_write_make_dirs(const char *path)
 {
-	if (!path || path[0] == '\0')
-		return 0;
-	char buffer[1024];
-	size_t len = strlen(path);
-	if (len >= sizeof(buffer))
-		return 0;
-	memcpy(buffer, path, len + 1);
-	for (size_t i = 1; i <= len; i++) {
-		if (buffer[i] == '/' || buffer[i] == '\0') {
-			char saved = buffer[i];
-			buffer[i] = '\0';
-			if (buffer[0] != '\0' && mkdir(buffer, 0755) != 0 &&
-				errno != EEXIST)
-				return 0;
-			buffer[i] = saved;
-		}
-	}
-	return 1;
+	return fun_test_ini_write_make_dir(path);
 }
+
+#define SEAM_REMOVE_MAX_DIRS 128
 
 int fun_test_ini_write_remove_tree(const char *path)
 {
@@ -98,23 +109,63 @@ int fun_test_ini_write_remove_tree(const char *path)
 		return unlink(path) == 0 || errno == ENOENT;
 	}
 	(void)chmod(path, 0755);
-	DIR *dir = opendir(path);
-	if (!dir)
+
+	char scratch[1024];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	Path root;
+	if (!seam_path_from_cstr(path, &root, scratch, sizeof(scratch), components))
+		return 0;
+
+	static char dirs[SEAM_REMOVE_MAX_DIRS][1024];
+	int dir_count = 0;
+	fun_string_copy(path, dirs[dir_count], sizeof(dirs[dir_count]));
+	dir_count++;
+
+	MemoryResult work = fun_memory_allocate(fun_filesystem_walk_memory_size());
+	if (fun_error_is_error(work.error))
 		return 0;
 	int ok = 1;
-	struct dirent *entry;
-	while ((entry = readdir(dir)) != NULL) {
-		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
-			continue;
-		char child[1024];
-		int n = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
-		if (n <= 0 || (size_t)n >= sizeof(child) ||
-			!fun_test_ini_write_remove_tree(child))
+	FunWalkState state;
+	if (fun_error_is_ok(fun_filesystem_walk_init(&state, work.value, root))) {
+		FileEntry entry;
+		boolResult next;
+		while ((next = fun_filesystem_walk_next(&state, &entry, false)).value) {
+			char entry_path[1024];
+			if (fun_error_is_error(fun_path_to_string(entry.path, entry_path,
+													  sizeof(entry_path)))) {
+				ok = 0;
+				continue;
+			}
+			if (entry.is_directory) {
+				(void)chmod(entry_path, 0755);
+				if (dir_count < SEAM_REMOVE_MAX_DIRS) {
+					fun_string_copy(entry_path, dirs[dir_count],
+									sizeof(dirs[dir_count]));
+					dir_count++;
+				} else {
+					ok = 0;
+				}
+			} else {
+				(void)chmod(entry_path, 0600);
+				if (unlink(entry_path) != 0 && errno != ENOENT)
+					ok = 0;
+			}
+		}
+		fun_filesystem_walk_close(&state);
+	} else {
+		ok = 0;
+	}
+	fun_memory_free(&work.value);
+
+	for (int i = dir_count - 1; i >= 0; i--) {
+		char dir_scratch[1024];
+		const char *dir_components[FUN_PATH_MAX_COMPONENTS];
+		Path dir_path;
+		if (!seam_path_from_cstr(dirs[i], &dir_path, dir_scratch,
+								 sizeof(dir_scratch), dir_components) ||
+			!fun_error_is_ok(fun_filesystem_remove_directory(dir_path)))
 			ok = 0;
 	}
-	closedir(dir);
-	if (rmdir(path) != 0 && errno != ENOENT)
-		ok = 0;
 	return ok;
 }
 
@@ -239,12 +290,12 @@ int fun_test_ini_write_make_near_limit_dir(const char *base_dir,
 {
 	if (!base_dir || !out || out_size == 0)
 		return 0;
-	size_t base_len = strlen(base_dir);
+	size_t base_len = (size_t)fun_string_length(base_dir);
 	if (base_len == 0 || base_len >= target_len || target_len + 1 > out_size ||
 		target_len + 1 > 4096)
 		return 0;
 	size_t pos = base_len;
-	memcpy(out, base_dir, base_len);
+	fun_memory_copy((Memory)base_dir, (Memory)out, base_len);
 	if (out[pos - 1] != '/') {
 		if (pos + 1 > target_len)
 			return 0;
@@ -289,7 +340,7 @@ static int candidate_prefix_len(const char *target_path, size_t *prefix_len)
 {
 	if (!target_path)
 		return 0;
-	size_t len = strlen(target_path);
+	size_t len = (size_t)fun_string_length(target_path);
 	size_t last = 0;
 	int found = 0;
 	for (size_t i = 0; i < len; i++) {
@@ -321,10 +372,31 @@ int fun_test_ini_write_candidate_path(const char *target_path, unsigned attempt,
 	if (!out || !candidate_prefix_len(target_path, &prefix_len))
 		return 0;
 	uint64_t pid = (uint64_t)getpid();
-	if (prefix_len >= out_size)
+	if (prefix_len >= out_size || prefix_len >= 1024)
 		return 0;
-	int n = snprintf(out, out_size, "%.*s.funi-%llu-%u.tmp", (int)prefix_len,
-					 target_path, (unsigned long long)pid, attempt);
-	return n > 0 && (size_t)n < out_size &&
-		   (size_t)n == fun_test_ini_write_candidate_len(target_path, attempt);
+	char prefix[1024];
+	fun_memory_copy((Memory)target_path, (Memory)prefix, prefix_len);
+	prefix[prefix_len] = '\0';
+	char pid_text[32];
+	char attempt_text[32];
+	char part1[1024];
+	char part2[1024];
+	char part3[1024];
+	char part4[1024];
+	if (fun_error_is_error(
+			fun_string_from_int((int64_t)pid, 10, pid_text, sizeof(pid_text))
+				.error) ||
+		fun_error_is_error(fun_string_from_int((int64_t)attempt, 10,
+											   attempt_text,
+											   sizeof(attempt_text))
+							   .error))
+		return 0;
+	if (!seam_join(part1, sizeof(part1), prefix, ".funi-") ||
+		!seam_join(part2, sizeof(part2), part1, pid_text) ||
+		!seam_join(part3, sizeof(part3), part2, "-") ||
+		!seam_join(part4, sizeof(part4), part3, attempt_text) ||
+		!seam_join(out, out_size, part4, ".tmp"))
+		return 0;
+	return fun_string_length(out) ==
+		   fun_test_ini_write_candidate_len(target_path, attempt);
 }

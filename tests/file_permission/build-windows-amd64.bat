@@ -3,6 +3,7 @@ gcc ^
     --std=c17 -Os ^
     -I ../../include ^
     test.c ^
+    test_file_permission_seam_windows-amd64.c ^
     ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../arch/file/windows-amd64/fileReadMmap.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
@@ -18,4 +19,6 @@ gcc ^
     ../../src\async\async.c ^
     ../../arch\async\windows-amd64\async.c ^
     ../../arch\memory\windows-amd64\memory.c ^
+    ../../src\console\console.c ^
+    ../../arch\console\windows-amd64\console.c ^
     -o test.exe

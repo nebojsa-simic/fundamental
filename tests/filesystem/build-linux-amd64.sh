@@ -13,6 +13,7 @@ CFLAGS="-I$PROJECT_ROOT/include -I$PROJECT_ROOT/arch/filesystem/linux-amd64 -Wal
 # Source files
 SOURCES=(
     "$SCRIPT_DIR/test_filesystem.c"
+    "$PROJECT_ROOT/tests/filesystem/test_filesystem_seam_linux-amd64.c"
     "$PROJECT_ROOT/src/filesystem/directory.c"
     "$PROJECT_ROOT/src/filesystem/file_exists.c"
     "$PROJECT_ROOT/src/filesystem/file_size.c"
@@ -26,6 +27,8 @@ SOURCES=(
     "$PROJECT_ROOT/arch/memory/linux-amd64/memory.c"
     "$PROJECT_ROOT/src/string/stringValidation.c"
     "$PROJECT_ROOT/src/string/stringOperations.c"
+    "$PROJECT_ROOT/src/console/console.c"
+    "$PROJECT_ROOT/arch/console/linux-amd64/console.c"
 )
 
 # Build

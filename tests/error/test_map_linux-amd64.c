@@ -4,13 +4,13 @@
  */
 #include "error_map_tests.h"
 
-#include <stdio.h>
-#include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "fundamental/async/async.h"
 #include "fundamental/file/file.h"
 #include "fundamental/memory/memory.h"
+#include "fundamental/string/string.h"
 
 #include "../../arch/file/linux-amd64/file_error.h"
 #include "../../arch/memory/linux-amd64/memory_error.h"
@@ -65,31 +65,32 @@ void run_error_map_tests(void)
 		memory_error_from_errno(ARCH_MEM_ERRNO_ENOMEM, "m");
 	error_expect(mem_enomem.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
 					 mem_enomem.message != NULL &&
-					 strcmp(mem_enomem.message, "m") == 0,
+					 fun_string_compare(mem_enomem.message, "m") == 0,
 				 "map_enomem_is_memory_allocation_failed");
 	ErrorResult mem_einval =
 		memory_error_from_errno(ARCH_MEM_ERRNO_EINVAL, "m");
 	error_expect(mem_einval.code == ERROR_CODE_INVALID_ARGUMENT &&
 					 mem_einval.message != NULL &&
-					 strcmp(mem_einval.message, "m") == 0,
+					 fun_string_compare(mem_einval.message, "m") == 0,
 				 "map_einval_is_invalid_argument");
 	ErrorResult mem_eoverflow =
 		memory_error_from_errno(ARCH_MEM_ERRNO_EOVERFLOW, "m");
 	error_expect(mem_eoverflow.code == ERROR_CODE_INTEGER_OVERFLOW &&
 					 mem_eoverflow.message != NULL &&
-					 strcmp(mem_eoverflow.message, "m") == 0,
+					 fun_string_compare(mem_eoverflow.message, "m") == 0,
 				 "map_memory_eoverflow_is_integer_overflow");
 	ErrorResult mem_other = memory_error_from_errno(1, "m");
 	error_expect(mem_other.code == ERROR_CODE_MEMORY_OPERATION_FAILED &&
 					 mem_other.message != NULL &&
-					 strcmp(mem_other.message, "m") == 0,
+					 fun_string_compare(mem_other.message, "m") == 0,
 				 "map_memory_unknown_is_memory_operation_failed");
 
 	/* A real over-long path reaches the OS and maps to PATH_TOO_LONG. */
 	char long_path[400];
 	long_path[0] = '.';
 	long_path[1] = '/';
-	memset(long_path + 2, 'a', 300);
+	for (int i = 0; i < 300; i++)
+		long_path[2 + i] = 'a';
 	long_path[302] = '\0';
 	Memory long_buffer = fun_memory_allocate(4).value;
 	if (long_buffer) {
@@ -106,7 +107,7 @@ void run_error_map_tests(void)
 	}
 
 	/* A FIFO must be rejected, and O_NONBLOCK keeps the open from parking. */
-	remove(FIFO_PATH);
+	unlink(FIFO_PATH);
 	if (mkfifo(FIFO_PATH, 0644) != 0) {
 		error_expect(0, "read_fifo_is_file_not_regular (mkfifo)");
 		return;
@@ -115,7 +116,7 @@ void run_error_map_tests(void)
 	Memory buffer = fun_memory_allocate(16).value;
 	if (!buffer) {
 		error_expect(0, "read_fifo_is_file_not_regular (buffer)");
-		remove(FIFO_PATH);
+		unlink(FIFO_PATH);
 		return;
 	}
 	Read fifo_read = { .file_path = FIFO_PATH,
@@ -128,5 +129,5 @@ void run_error_map_tests(void)
 	error_expect(fifo_result.error.code == ERROR_CODE_FILE_NOT_REGULAR,
 				 "read_fifo_is_file_not_regular");
 	fun_memory_free(&buffer);
-	remove(FIFO_PATH);
+	unlink(FIFO_PATH);
 }

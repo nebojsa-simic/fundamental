@@ -2,11 +2,10 @@
 #include "fundamental/console/console.h"
 #include "fundamental/filesystem/filesystem.h"
 #include "fundamental/filesystem/path.h"
+#include "fundamental/memory/memory.h"
 #include "fundamental/string/string.h"
 
-#include <stdio.h>
-#include <string.h>
-#include <windows.h>
+#include "test_archive_seam.h"
 
 #define GREEN_CHECK "\033[0;32m\u2713\033[0m"
 
@@ -32,7 +31,8 @@ typedef struct {
 
 static void buffer_append(TarBuffer *buffer, const void *data, size_t length)
 {
-	memcpy(buffer->data + buffer->length, data, length);
+	fun_memory_copy((Memory)data, (Memory)(buffer->data + buffer->length),
+					length);
 	buffer->length += length;
 }
 
@@ -68,31 +68,30 @@ static uint32_t header_sum(const uint8_t *header)
 static void add_header(TarBuffer *buffer, const char *name, const char *prefix,
 					   uint8_t type, size_t declared_size)
 {
-	uint8_t header[512];
-	memset(header, 0, sizeof(header));
+	uint8_t header[512] = { 0 };
 
-	size_t name_length = strlen(name);
+	size_t name_length = (size_t)fun_string_length(name);
 	if (name_length > 100)
 		name_length = 100;
-	memcpy(header, name, name_length);
+	fun_memory_copy((Memory)name, (Memory)header, name_length);
 
 	write_octal(header + 100, 8, 0644);
 	write_octal(header + 108, 8, 0);
 	write_octal(header + 116, 8, 0);
 	write_octal(header + 124, 12, (uint64_t)declared_size);
 	write_octal(header + 136, 12, 0);
-	memset(header + 148, ' ', 8);
+	fun_memory_copy((Memory) "        ", (Memory)(header + 148), 8);
 	header[156] = type;
-	memcpy(header + 257, "ustar", 5);
+	fun_memory_copy((Memory) "ustar", (Memory)(header + 257), 5);
 	header[262] = 0;
 	header[263] = '0';
 	header[264] = '0';
 
 	if (prefix != NULL) {
-		size_t prefix_length = strlen(prefix);
+		size_t prefix_length = (size_t)fun_string_length(prefix);
 		if (prefix_length > 155)
 			prefix_length = 155;
-		memcpy(header + 345, prefix, prefix_length);
+		fun_memory_copy((Memory)prefix, (Memory)(header + 345), prefix_length);
 	}
 
 	write_octal(header + 148, 8, header_sum(header));
@@ -128,8 +127,7 @@ static void add_hardlink(TarBuffer *buffer, const char *name)
 
 static void add_end(TarBuffer *buffer)
 {
-	uint8_t zeros[1024];
-	memset(zeros, 0, sizeof(zeros));
+	uint8_t zeros[1024] = { 0 };
 	buffer_append(buffer, zeros, sizeof(zeros));
 }
 
@@ -145,7 +143,9 @@ static size_t number_digits(size_t value)
 
 static size_t pax_record(uint8_t *output, const char *key, const char *value)
 {
-	size_t content = strlen(key) + 1 + strlen(value) + 1;
+	size_t key_length = (size_t)fun_string_length(key);
+	size_t value_length = (size_t)fun_string_length(value);
+	size_t content = key_length + 1 + value_length + 1;
 	size_t total = content + 2;
 	while (number_digits(total) + 1 + content != total)
 		total = number_digits(total) + 1 + content;
@@ -159,11 +159,11 @@ static size_t pax_record(uint8_t *output, const char *key, const char *value)
 	}
 	cursor = digits;
 	output[cursor++] = ' ';
-	memcpy(output + cursor, key, strlen(key));
-	cursor += strlen(key);
+	fun_memory_copy((Memory)key, (Memory)(output + cursor), key_length);
+	cursor += key_length;
 	output[cursor++] = '=';
-	memcpy(output + cursor, value, strlen(value));
-	cursor += strlen(value);
+	fun_memory_copy((Memory)value, (Memory)(output + cursor), value_length);
+	cursor += value_length;
 	output[cursor++] = '\n';
 	(void)cursor;
 	return total;
@@ -179,51 +179,8 @@ static void add_pax(TarBuffer *buffer, uint8_t type, const char *name,
 
 static void fix_checksum(uint8_t *header)
 {
-	memset(header + 148, ' ', 8);
+	fun_memory_copy((Memory) "        ", (Memory)(header + 148), 8);
 	write_octal(header + 148, 8, header_sum(header));
-}
-
-static void remove_tree(const char *path)
-{
-	char pattern[MAX_PATH];
-	snprintf(pattern, sizeof(pattern), "%s\\*", path);
-
-	WIN32_FIND_DATAA found;
-	HANDLE handle = FindFirstFileA(pattern, &found);
-	if (handle != INVALID_HANDLE_VALUE) {
-		do {
-			if (strcmp(found.cFileName, ".") == 0 ||
-				strcmp(found.cFileName, "..") == 0)
-				continue;
-			char child[MAX_PATH];
-			snprintf(child, sizeof(child), "%s\\%s", path, found.cFileName);
-			if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-				remove_tree(child);
-			else
-				DeleteFileA(child);
-		} while (FindNextFileA(handle, &found));
-		FindClose(handle);
-	}
-	RemoveDirectoryA(path);
-}
-
-static int read_all(const char *path, char *output, size_t capacity,
-					size_t *length)
-{
-	FILE *file = fopen(path, "rb");
-	if (file == NULL)
-		return 0;
-	size_t read = fread(output, 1, capacity, file);
-	fclose(file);
-	if (length != NULL)
-		*length = read;
-	return 1;
-}
-
-static int file_exists(const char *path)
-{
-	DWORD attributes = GetFileAttributesA(path);
-	return attributes != INVALID_FILE_ATTRIBUTES;
 }
 
 static void test_string_with_length(void)
@@ -249,16 +206,23 @@ static void test_tar_iteration(void)
 		   "tar_init");
 
 	boolResult next = fun_archive_tar_next(&reader, &entry);
-	expect(next.value && entry.type == FUN_ARCHIVE_ENTRY_FILE &&
-			   entry.name.length == 9 &&
-			   memcmp(entry.name.data, "hello.txt", 9) == 0 &&
-			   entry.size == 2 && memcmp(entry.data, "hi", 2) == 0,
-		   "tar_file_entry");
+	expect(
+		next.value && entry.type == FUN_ARCHIVE_ENTRY_FILE &&
+			entry.name.length == 9 &&
+			fun_memory_compare((Memory)(entry.name.data), (Memory)("hello.txt"),
+							   9)
+					.value == 0 &&
+			entry.size == 2 &&
+			fun_memory_compare((Memory)(entry.data), (Memory)("hi"), 2).value ==
+				0,
+		"tar_file_entry");
 
 	next = fun_archive_tar_next(&reader, &entry);
 	expect(next.value && entry.type == FUN_ARCHIVE_ENTRY_DIRECTORY &&
 			   entry.name.length == 4 &&
-			   memcmp(entry.name.data, "dir/", 4) == 0,
+			   fun_memory_compare((Memory)(entry.name.data), (Memory)("dir/"),
+								  4)
+					   .value == 0,
 		   "tar_directory_entry");
 
 	next = fun_archive_tar_next(&reader, &entry);
@@ -277,7 +241,9 @@ static void test_tar_prefix(void)
 	fun_archive_tar_next(&reader, &entry);
 
 	expect(entry.name.length == 20 &&
-			   memcmp(entry.name.data, "some/prefix/file.txt", 20) == 0,
+			   fun_memory_compare((Memory)(entry.name.data),
+								  (Memory)("some/prefix/file.txt"), 20)
+					   .value == 0,
 		   "tar_prefix");
 }
 
@@ -308,14 +274,19 @@ static void test_tar_pax(void)
 	boolResult next = fun_archive_tar_next(&reader, &entry);
 
 	expect(next.value && entry.name.length == 9 &&
-			   memcmp(entry.name.data, "short.txt", 9) == 0,
+			   fun_memory_compare((Memory)(entry.name.data),
+								  (Memory)("short.txt"), 9)
+					   .value == 0,
 		   "pax_header_name");
 	expect(entry.alternate_name.data != NULL &&
 			   entry.alternate_name.length == 22 &&
-			   memcmp(entry.alternate_name.data, "deep/dir/long-name.txt",
-					  22) == 0,
+			   fun_memory_compare((Memory)(entry.alternate_name.data),
+								  (Memory)("deep/dir/long-name.txt"), 22)
+					   .value == 0,
 		   "pax_alternate_name");
-	expect(entry.size == 5 && memcmp(entry.data, "world", 5) == 0,
+	expect(entry.size == 5 &&
+			   fun_memory_compare((Memory)(entry.data), (Memory)("world"), 5)
+					   .value == 0,
 		   "pax_size_override");
 }
 
@@ -339,7 +310,7 @@ static void test_tar_errors(void)
 	add_file(&octal, "a.txt", NULL, "data", 4);
 	uint8_t *octal_header = octal.data;
 	const char bad_size[] = "0000009abc";
-	memcpy(octal_header + 124, bad_size, 10);
+	fun_memory_copy((Memory)bad_size, (Memory)(octal_header + 124), 10);
 	fix_checksum(octal_header);
 	fun_archive_tar_init(&reader, octal.data, octal.length);
 	next = fun_archive_tar_next(&reader, &entry);
@@ -349,7 +320,7 @@ static void test_tar_errors(void)
 
 	TarBuffer magic = { 0 };
 	add_file(&magic, "a.txt", NULL, "data", 4);
-	memcpy(magic.data + 257, "xxxxx", 5);
+	fun_memory_copy((Memory) "xxxxx", (Memory)(magic.data + 257), 5);
 	fix_checksum(magic.data);
 	fun_archive_tar_init(&reader, magic.data, magic.length);
 	next = fun_archive_tar_next(&reader, &entry);
@@ -379,8 +350,7 @@ static void test_tar_errors(void)
 
 	TarBuffer partial_header = { 0 };
 	add_file(&partial_header, "a.txt", NULL, "data", 4);
-	uint8_t tail[10];
-	memset(tail, 1, sizeof(tail));
+	uint8_t tail[10] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
 	buffer_append(&partial_header, tail, sizeof(tail));
 	fun_archive_tar_init(&reader, partial_header.data, partial_header.length);
 	next = fun_archive_tar_next(&reader, &entry);
@@ -412,7 +382,7 @@ static void build_extract_fixture(TarBuffer *buffer)
 
 static void test_extract_basic(void)
 {
-	remove_tree("_tmp");
+	test_archive_remove_tree("_tmp");
 	TarBuffer buffer = { 0 };
 	build_extract_fixture(&buffer);
 
@@ -431,33 +401,39 @@ static void test_extract_basic(void)
 	expect(stats.files == 3 && stats.directories == 1 &&
 			   stats.entries_skipped == 1 && stats.bytes_written == 16,
 		   "extract_stats");
-	expect(read_all("_tmp\\out\\a.txt", content, sizeof(content), &length) &&
-			   length == 5 && memcmp(content, "hello", 5) == 0,
-		   "extract_file_content");
-	expect(read_all("_tmp\\out\\sub\\b.txt", content, sizeof(content),
-					&length) &&
-			   length == 11 && memcmp(content, "hello world", 11) == 0,
+	expect(
+		test_archive_read_file("_tmp\\out\\a.txt", content, sizeof(content),
+							   &length) &&
+			length == 5 &&
+			fun_memory_compare((Memory)(content), (Memory)("hello"), 5).value ==
+				0,
+		"extract_file_content");
+	expect(test_archive_read_file("_tmp\\out\\sub\\b.txt", content,
+								  sizeof(content), &length) &&
+			   length == 11 &&
+			   fun_memory_compare((Memory)(content), (Memory)("hello world"),
+								  11)
+					   .value == 0,
 		   "extract_nested_file");
-	expect(read_all("_tmp\\out\\empty.txt", content, sizeof(content),
-					&length) &&
+	expect(test_archive_read_file("_tmp\\out\\empty.txt", content,
+								  sizeof(content), &length) &&
 			   length == 0,
 		   "extract_empty_file");
-	expect(!file_exists("_tmp\\out\\link"), "extract_skip_symlink");
+	expect(!test_archive_file_exists("_tmp\\out\\link"),
+		   "extract_skip_symlink");
 }
 
 static void test_extract_overwrite(void)
 {
-	remove_tree("_tmp");
-	int prepared = CreateDirectoryA("_tmp", NULL) != 0 &&
-				   CreateDirectoryA("_tmp\\out", NULL) != 0;
+	test_archive_remove_tree("_tmp");
+	int prepared = test_archive_create_directory("_tmp") &&
+				   test_archive_create_directory("_tmp\\out");
 	int wrote = 0;
 	if (prepared) {
-		FILE *file = fopen("_tmp\\out\\a.txt", "wb");
-		if (file != NULL) {
-			fputs("this is much longer than hello", file);
-			fclose(file);
-			wrote = 1;
-		}
+		const char *long_content = "this is much longer than hello";
+		wrote =
+			test_archive_write_fixture("_tmp\\out\\a.txt", long_content,
+									   (size_t)fun_string_length(long_content));
 	}
 	expect(prepared && wrote, "extract_overwrite_setup");
 
@@ -473,24 +449,30 @@ static void test_extract_overwrite(void)
 	char content[64];
 	size_t length = 0;
 	expect(fun_error_is_ok(error), "extract_overwrite_ok");
-	expect(read_all("_tmp\\out\\a.txt", content, sizeof(content), &length) &&
-			   length == 5 && memcmp(content, "hello", 5) == 0,
-		   "extract_overwrite_truncates");
+	expect(
+		test_archive_read_file("_tmp\\out\\a.txt", content, sizeof(content),
+							   &length) &&
+			length == 5 &&
+			fun_memory_compare((Memory)(content), (Memory)("hello"), 5).value ==
+				0,
+		"extract_overwrite_truncates");
 }
 
 static bool filter_sub(StringWithLength path, void *context)
 {
 	(void)context;
 	const char *prefix = "out/sub";
-	size_t prefix_length = strlen(prefix);
+	size_t prefix_length = (size_t)fun_string_length(prefix);
 	if (path.length < prefix_length)
 		return false;
-	return memcmp(path.data, prefix, prefix_length) == 0;
+	return fun_memory_compare((Memory)(path.data), (Memory)(prefix),
+							  prefix_length)
+			   .value == 0;
 }
 
 static void test_extract_filter(void)
 {
-	remove_tree("_tmp");
+	test_archive_remove_tree("_tmp");
 	TarBuffer buffer = { 0 };
 	build_extract_fixture(&buffer);
 
@@ -507,8 +489,10 @@ static void test_extract_filter(void)
 	expect(stats.files == 1 && stats.directories == 0 &&
 			   stats.entries_skipped == 4 && stats.bytes_written == 11,
 		   "extract_filter_stats");
-	expect(!file_exists("_tmp\\out\\a.txt"), "extract_filter_excludes");
-	expect(file_exists("_tmp\\out\\sub\\b.txt"), "extract_filter_includes");
+	expect(!test_archive_file_exists("_tmp\\out\\a.txt"),
+		   "extract_filter_excludes");
+	expect(test_archive_file_exists("_tmp\\out\\sub\\b.txt"),
+		   "extract_filter_includes");
 }
 
 static ErrorResult map_strip(StringWithLength alternate, StringWithLength name,
@@ -537,7 +521,7 @@ static ErrorResult map_strip(StringWithLength alternate, StringWithLength name,
 
 static void test_extract_mapper(void)
 {
-	remove_tree("_tmp");
+	test_archive_remove_tree("_tmp");
 	TarBuffer buffer = { 0 };
 	build_extract_fixture(&buffer);
 
@@ -554,9 +538,10 @@ static void test_extract_mapper(void)
 	expect(stats.files == 3 && stats.directories == 0 &&
 			   stats.entries_skipped == 2 && stats.bytes_written == 16,
 		   "extract_mapper_stats");
-	expect(file_exists("_tmp\\a.txt"), "extract_mapper_file");
-	expect(file_exists("_tmp\\sub\\b.txt"), "extract_mapper_nested");
-	expect(file_exists("_tmp\\empty.txt"), "extract_mapper_empty");
+	expect(test_archive_file_exists("_tmp\\a.txt"), "extract_mapper_file");
+	expect(test_archive_file_exists("_tmp\\sub\\b.txt"),
+		   "extract_mapper_nested");
+	expect(test_archive_file_exists("_tmp\\empty.txt"), "extract_mapper_empty");
 }
 
 static ErrorResult fail_map(StringWithLength alternate, StringWithLength name,
@@ -573,7 +558,7 @@ static ErrorResult fail_map(StringWithLength alternate, StringWithLength name,
 
 static void test_extract_map_error(void)
 {
-	remove_tree("_tmp");
+	test_archive_remove_tree("_tmp");
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, "a.txt", NULL, "x", 1);
 	add_end(&buffer);
@@ -591,7 +576,7 @@ static void test_extract_map_error(void)
 
 static void test_empty_mapped_path(void)
 {
-	remove_tree("_tmp");
+	test_archive_remove_tree("_tmp");
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, "a.txt", NULL, "x", 1);
 	add_end(&buffer);
@@ -611,7 +596,7 @@ static void test_empty_mapped_path(void)
 static void check_unsafe(const char *name, const char *path, const char *data,
 						 size_t size)
 {
-	remove_tree("_tmp");
+	test_archive_remove_tree("_tmp");
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, path, NULL, data, size);
 	add_end(&buffer);
@@ -635,7 +620,7 @@ static void test_unsafe_paths(void)
 	check_unsafe("unsafe_drive", "C:\\evil.txt", "x", 1);
 	check_unsafe("unsafe_unc", "\\\\server\\share\\evil.txt", "x", 1);
 
-	remove_tree("_tmp");
+	test_archive_remove_tree("_tmp");
 	TarBuffer buffer = { 0 };
 	add_symlink(&buffer, "../evil-link");
 	add_end(&buffer);
@@ -679,7 +664,7 @@ static boolResult fake_next(void *state, FunArchiveEntry *entry)
 
 static void test_generic_reader(void)
 {
-	remove_tree("_tmp");
+	test_archive_remove_tree("_tmp");
 	static const FunArchiveReaderVTable vtable = { .next = fake_next };
 	FakeReaderState state = { 0 };
 	FunArchiveReader reader = { .vtable = &vtable, .state = &state };
@@ -693,18 +678,22 @@ static void test_generic_reader(void)
 	expect(fun_error_is_ok(error), "generic_reader_ok");
 	expect(stats.files == 2 && stats.bytes_written == 3,
 		   "generic_reader_stats");
-	expect(read_all("_tmp\\a.txt", content, sizeof(content), &length) &&
+	expect(test_archive_read_file("_tmp\\a.txt", content, sizeof(content),
+								  &length) &&
 			   length == 1 && content[0] == 'x',
 		   "generic_reader_first");
-	expect(read_all("_tmp\\b.txt", content, sizeof(content), &length) &&
-			   length == 2 && memcmp(content, "yy", 2) == 0,
+	expect(test_archive_read_file("_tmp\\b.txt", content, sizeof(content),
+								  &length) &&
+			   length == 2 &&
+			   fun_memory_compare((Memory)(content), (Memory)("yy"), 2).value ==
+				   0,
 		   "generic_reader_second");
 }
 
 static void test_create_file(void)
 {
-	remove_tree("_tmp_cf");
-	CreateDirectoryA("_tmp_cf", NULL);
+	test_archive_remove_tree("_tmp_cf");
+	test_archive_create_directory("_tmp_cf");
 
 	char buffer[64];
 	const char *components[FUN_PATH_MAX_COMPONENTS];
@@ -717,15 +706,14 @@ static void test_create_file(void)
 		fun_path_from_cstr("_tmp_cf\\file.txt", buffer, sizeof(buffer), &path);
 	expect(fun_error_is_ok(converted), "create_file_path");
 
-	FILE *file = fopen("_tmp_cf\\file.txt", "wb");
-	fputs("content", file);
-	fclose(file);
+	test_archive_write_fixture("_tmp_cf\\file.txt", "content", 7);
 
 	ErrorResult created = fun_filesystem_create_file(path);
 	char content[16];
 	size_t length = 0;
 	expect(fun_error_is_ok(created), "create_file_truncates");
-	expect(read_all("_tmp_cf\\file.txt", content, sizeof(content), &length) &&
+	expect(test_archive_read_file("_tmp_cf\\file.txt", content, sizeof(content),
+								  &length) &&
 			   length == 0,
 		   "create_file_empty");
 
@@ -740,7 +728,7 @@ static void test_create_file(void)
 			   fun_error_is_error(missing_result),
 		   "create_file_missing_parent");
 
-	remove_tree("_tmp_cf");
+	test_archive_remove_tree("_tmp_cf");
 }
 
 static void test_pax_malformed(void)
@@ -763,7 +751,7 @@ static void test_pax_malformed(void)
 
 static void test_hardlink_skipped(void)
 {
-	remove_tree("_tmp");
+	test_archive_remove_tree("_tmp");
 	TarBuffer buffer = { 0 };
 	add_hardlink(&buffer, "link.txt");
 	add_end(&buffer);
@@ -776,13 +764,14 @@ static void test_hardlink_skipped(void)
 	ErrorResult error = fun_archive_extract(&generic, &options, &stats);
 
 	expect(fun_error_is_ok(error) && stats.files == 0 &&
-			   stats.entries_skipped == 1 && !file_exists("_tmp\\link.txt"),
+			   stats.entries_skipped == 1 &&
+			   !test_archive_file_exists("_tmp\\link.txt"),
 		   "hardlink_skipped");
 }
 
 static void test_default_alternate(void)
 {
-	remove_tree("_tmp");
+	test_archive_remove_tree("_tmp");
 	uint8_t record[128];
 	size_t record_length = pax_record(record, "path", "pax/name.txt");
 
@@ -798,8 +787,10 @@ static void test_default_alternate(void)
 	ErrorResult error = fun_archive_extract(&generic, &options, NULL);
 
 	expect(fun_error_is_ok(error), "default_alternate_ok");
-	expect(file_exists("_tmp\\pax\\name.txt"), "default_alternate_used");
-	expect(!file_exists("_tmp\\short.txt"), "default_alternate_header_ignored");
+	expect(test_archive_file_exists("_tmp\\pax\\name.txt"),
+		   "default_alternate_used");
+	expect(!test_archive_file_exists("_tmp\\short.txt"),
+		   "default_alternate_header_ignored");
 }
 
 static bool reject_all(StringWithLength path, void *context)
@@ -811,7 +802,7 @@ static bool reject_all(StringWithLength path, void *context)
 
 static void test_unsafe_filtered(void)
 {
-	remove_tree("_tmp");
+	test_archive_remove_tree("_tmp");
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, "../evil.txt", NULL, "x", 1);
 	add_end(&buffer);
@@ -848,9 +839,9 @@ int main(void)
 	test_generic_reader();
 	test_create_file();
 
-	remove_tree("_tmp");
-	remove_tree("_tmp_cf");
-	remove_tree("_tmp_cf_missing");
+	test_archive_remove_tree("_tmp");
+	test_archive_remove_tree("_tmp_cf");
+	test_archive_remove_tree("_tmp_cf_missing");
 
 	fun_console_flush();
 	return g_failures ? 1 : 0;

@@ -4,16 +4,20 @@
 #include "fundamental/async/async.h"
 #include "fundamental/error/error.h"
 #include "fundamental/file/file.h"
+#include "fundamental/filesystem/filesystem.h"
+#include "fundamental/filesystem/path.h"
+#include "fundamental/memory/memory.h"
+#include "fundamental/string/string.h"
 
-#include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/* Declared by <stdio.h>/<stdlib.h> on POSIX; both are banned in test sources. */
+extern int rename(const char *oldpath, const char *newpath);
+extern char *mkdtemp(char *template_name);
 
 bool test_platform_create_symlink(const char *target_path,
 								  const char *link_path)
@@ -114,13 +118,18 @@ void test_platform_fixture_dir(char *path_out, size_t capacity)
 	if (!created || chdir(created) != 0)
 		return;
 	if (capacity > 0) {
-		size_t length = strlen(created);
+		size_t length = (size_t)fun_string_length(created);
 		if (length >= capacity)
 			length = capacity - 1;
-		memcpy(path_out, created, length);
+		fun_memory_copy((Memory)created, (Memory)path_out, length);
 		path_out[length] = '\0';
 	}
-	(void)snprintf(g_fixture_dir, sizeof g_fixture_dir, "%s", created);
+	fun_string_copy(created, g_fixture_dir, sizeof g_fixture_dir);
+}
+
+bool test_platform_fixture_path_drive_preserved(void)
+{
+	return true;
 }
 
 void test_platform_cleanup_fixtures(void)
@@ -129,21 +138,52 @@ void test_platform_cleanup_fixtures(void)
 		return;
 
 	(void)chdir("/");
-	DIR *dir = opendir(g_fixture_dir);
-	if (dir != NULL) {
-		struct dirent *entry;
-		while ((entry = readdir(dir)) != NULL) {
-			if (strcmp(entry->d_name, ".") == 0 ||
-				strcmp(entry->d_name, "..") == 0)
-				continue;
-			char path[512];
-			(void)snprintf(path, sizeof path, "%s/%s", g_fixture_dir,
-						   entry->d_name);
-			(void)unlink(path);
+	char scratch[512];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	Path dir_path = { .components = components,
+					  .count = 0,
+					  .is_absolute = false,
+					  .capacity = FUN_PATH_MAX_COMPONENTS };
+	if (fun_error_is_ok(fun_path_from_cstr(g_fixture_dir, scratch,
+										   sizeof scratch, &dir_path))) {
+		char listing[4096];
+		listing[0] = '\0';
+		if (fun_error_is_ok(fun_filesystem_list_directory(dir_path, listing))) {
+			StringLength length = fun_string_length(listing);
+			StringPosition pos = 0;
+			while (pos < (StringPosition)length) {
+				StringPosition newline =
+					fun_string_index_of(listing, "\n", pos);
+				StringLength line_length =
+					(newline < 0) ? length - (StringLength)pos :
+									(StringLength)newline - (StringLength)pos;
+				char line[512];
+				if (line_length > 0 &&
+					fun_error_is_ok(fun_string_substring(listing, (size_t)pos,
+														 (size_t)line_length,
+														 line, sizeof line)
+										.error)) {
+					StringPosition tab = fun_string_index_of(line, "\t", 0);
+					if (tab >= 0) {
+						char path[512];
+						StringTemplateParam params[] = {
+							{ "dir", { .stringValue = g_fixture_dir } },
+							{ "name", { .stringValue = line + tab + 1 } }
+						};
+						if (fun_error_is_ok(
+								fun_string_template("${dir}/${name}", params, 2,
+													path, sizeof path)
+									.error))
+							(void)unlink(path);
+					}
+				}
+				if (newline < 0)
+					break;
+				pos = newline + 1;
+			}
 		}
-		closedir(dir);
+		(void)fun_filesystem_remove_directory(dir_path);
 	}
-	(void)rmdir(g_fixture_dir);
 	g_fixture_dir[0] = '\0';
 }
 
@@ -222,7 +262,8 @@ TestCaseOutcome test_platform_unknown_size_read(const char *scratch_path)
 		job.ok &&
 		fun_error_is_ok(fun_async_await_result(
 			fun_file_read_at(&handle, 0, buffer, sizeof buffer, &got), -1)) &&
-		got == 4 && memcmp(buffer, "data", 4) == 0;
+		got == 4 &&
+		fun_memory_compare((Memory)(buffer), (Memory)("data"), 4).value == 0;
 	(void)fun_async_await_result(fun_file_close(&handle), -1);
 
 	unlink(scratch_path);

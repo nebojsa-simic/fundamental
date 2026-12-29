@@ -2,8 +2,7 @@
 #include "fundamental/memory/memory.h"
 #include "fundamental/console/console.h"
 
-#include <stdio.h>
-#include <sys/stat.h>
+#include "../file_fixture.h"
 
 #define GREEN_CHECK "\033[0;32m✓\033[0m"
 #define RED_CROSS "\033[0;31m✗\033[0m"
@@ -37,33 +36,6 @@ static Path make_path(const char *str, char *buf, size_t buf_size,
 	const char *pvar##_comps_[MAX_TEST_COMPONENTS]; \
 	Path pvar = make_path(str, pvar##_buf_, sizeof(pvar##_buf_), pvar##_comps_)
 
-// Helper function to check if file exists using stdlib
-static int file_exists_stdlib(const char *path)
-{
-	struct stat st;
-	if (stat(path, &st) != 0) {
-		return 0;
-	}
-	return !S_ISDIR(st.st_mode);
-}
-
-// Helper function to check if directory exists using stdlib
-static int directory_exists_stdlib(const char *path)
-{
-	struct stat st;
-	if (stat(path, &st) != 0) {
-		return 0;
-	}
-	return S_ISDIR(st.st_mode);
-}
-
-// Suppress unused function warnings
-static void suppress_unused(void)
-{
-	(void)file_exists_stdlib;
-	(void)directory_exists_stdlib;
-}
-
 // ============================================================================
 // Fixture setup / teardown
 //
@@ -76,15 +48,9 @@ static void suppress_unused(void)
 
 static int g_failures = 0;
 
-// Create an empty fixture file, truncating an existing one.
 static int create_fixture_file(const char *path)
 {
-	FILE *file = fopen(path, "wb");
-	if (file == NULL) {
-		return 0;
-	}
-	fclose(file);
-	return 1;
+	return test_fixture_create(path) ? 1 : 0;
 }
 
 static int create_fixture_dir(const char *path)
@@ -115,9 +81,9 @@ static void setup_fixtures(void)
 
 static void cleanup_fixtures(void)
 {
-	(void)remove("test_output_file_exists/file_exists_test.txt");
-	(void)remove("test_output_file_exists/existing_file.txt");
-	(void)remove("test_output_file_exists/path_exists_file.txt");
+	(void)test_fixture_remove("test_output_file_exists/file_exists_test.txt");
+	(void)test_fixture_remove("test_output_file_exists/existing_file.txt");
+	(void)test_fixture_remove("test_output_file_exists/path_exists_file.txt");
 	remove_fixture_dir("test_output_file_exists/existing_dir");
 	remove_fixture_dir("test_output_file_exists/dir_exists_test");
 	remove_fixture_dir("test_output_file_exists/path_exists_dir");
@@ -337,8 +303,6 @@ static void test_fun_path_exists_invalid_path(void)
 
 int main(void)
 {
-	suppress_unused();
-
 	fun_console_write_line("=== File Existence Tests ===");
 	fun_console_write_line("");
 	setup_fixtures();

@@ -36,6 +36,12 @@ if [ "${1:-}" = "--compile-worker" ]; then
     exit $?
 fi
 
+echo "Running test source policy gate..."
+if ! bash "$SCRIPT_DIR/check-test-stdlib.sh"; then
+    echo "POLICY FAILURE: test source policy check failed; skipping all suites."
+    exit 1
+fi
+
 tmp_dir="$(mktemp -d)" || {
     echo "Cannot create temporary directory" >&2
     exit 1

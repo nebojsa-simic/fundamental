@@ -6,6 +6,7 @@ gcc \
     --std=c17 -Os -D_POSIX_C_SOURCE=199309L \
     -I $PROJECT_ROOT/include \
     test.c \
+    test_network_server_seam_linux-amd64.c \
     $PROJECT_ROOT/src/network/server/server.c \
     $PROJECT_ROOT/src/network/network.c \
     $PROJECT_ROOT/arch/network/linux-amd64/network.c \

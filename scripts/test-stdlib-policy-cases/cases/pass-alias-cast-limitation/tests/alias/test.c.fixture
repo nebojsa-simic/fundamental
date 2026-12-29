@@ -1,0 +1,10 @@
+static void *alias_proc = (void *)printf;
+static void *alias_str = (void *)strcmp;
+#define CALL(fn, arg) fn(arg)
+#define P printf
+void f(void) {
+    ((void (*)(const char *))alias_proc)("x");
+    (printf)("x");
+    CALL(alias_proc, "x");
+    P("x");
+}

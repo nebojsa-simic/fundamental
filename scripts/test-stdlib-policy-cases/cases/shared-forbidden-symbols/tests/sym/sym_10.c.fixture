@@ -1,0 +1,2 @@
+extern int fun_platform_file_exists(void);
+int f(void) { return fun_platform_file_exists(); }

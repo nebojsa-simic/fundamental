@@ -1,0 +1,3 @@
+#ifndef OVERFLOW_CHECK_H
+#define OVERFLOW_CHECK_H
+#endif

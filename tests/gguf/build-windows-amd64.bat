@@ -4,7 +4,7 @@ REM test.exe runs the model-free malformed-input suite and, when the GPT-OSS
 REM model is present under models/, the model-dependent suite. The malformed
 REM suite is shared with the Linux binary (build-linux-amd64.sh) and needs no
 REM model fixture.
-gcc --std=c17 -Os -I ../../include test_main_windows-amd64.c test_gguf_malformed.c test_gguf.c ^
+gcc --std=c17 -Os -I ../../include test_main_windows-amd64.c test_gguf_malformed.c test_gguf_fixture_seam_windows-amd64.c test_gguf.c ^
     ../../src/gguf/gguf.c ^
     ../../src/gguf/gguf_dequant.c ^
     ../../arch/gguf/windows-amd64/mmap.c ^

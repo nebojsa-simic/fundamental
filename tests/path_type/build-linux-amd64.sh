@@ -21,6 +21,9 @@ ${SRC_DIR}/filesystem/directory.c \
 ${ARCH_DIR}/memory/linux-amd64/memory.c \
 ${SRC_DIR}/string/stringOperations.c \
 ${SRC_DIR}/string/stringValidation.c \
+${SRC_DIR}/string/stringConversion.c \
+${SRC_DIR}/console/console.c \
+${ARCH_DIR}/console/linux-amd64/console.c \
 ${ARCH_DIR}/filesystem/linux-amd64/directory.c \
 ${ARCH_DIR}/filesystem/linux-amd64/path.c"
 

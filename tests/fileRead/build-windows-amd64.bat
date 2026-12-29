@@ -4,7 +4,7 @@ REM Compile
 gcc ^
     --std=c17 -Os ^
     -I ../../include ^
-    test.c ^
+    test_windows-amd64.c ^
     ../../arch/file/windows-amd64/fileReadMmap.c ^
     ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
@@ -15,6 +15,8 @@ gcc ^
     ../../src/string/stringTemplate.c ^
     ../../src/async/async.c ^
     ../../arch/async/windows-amd64/async.c ^
+    ../../src/console/console.c ^
+    ../../arch/console/windows-amd64/console.c ^
     -lkernel32 ^
     -o test.exe
 

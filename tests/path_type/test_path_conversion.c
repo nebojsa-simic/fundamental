@@ -1,8 +1,7 @@
 #include "fundamental/filesystem/filesystem.h"
+#include "fundamental/console/console.h"
 #include "fundamental/memory/memory.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "fundamental/string/string.h"
 
 #define GREEN_CHECK "\033[0;32m✓\033[0m"
 #define RED_CROSS "\033[0;31m\033[0m"
@@ -15,10 +14,14 @@ static int tests_failed = 0;
 static void print_test_result(const char *test_name, int passed)
 {
 	if (passed) {
-		printf("%s %s\n", GREEN_CHECK, test_name);
+		fun_console_write(GREEN_CHECK);
+		fun_console_write(" ");
+		fun_console_write_line(test_name);
 		tests_passed++;
 	} else {
-		printf("%s %s\n", RED_CROSS, test_name);
+		fun_console_write(RED_CROSS);
+		fun_console_write(" ");
+		fun_console_write_line(test_name);
 		tests_failed++;
 	}
 }
@@ -190,8 +193,8 @@ static void test_path_to_string_empty_path(void)
 	char buffer[512];
 	ErrorResult result = fun_path_to_string(path, buffer, sizeof(buffer));
 
-	int passed =
-		(result.code == ERROR_CODE_NO_ERROR && strcmp(buffer, ".") == 0);
+	int passed = (result.code == ERROR_CODE_NO_ERROR &&
+				  fun_string_compare(buffer, ".") == 0);
 
 	print_test_result(test_name, passed);
 }
@@ -241,7 +244,7 @@ static void test_path_from_cstr_exact_fit(void)
 
 	int passed = (result.code == ERROR_CODE_NO_ERROR) && path.count == 1 &&
 				 path.components[0] == buffer &&
-				 strcmp(path.components[0], "abc") == 0;
+				 fun_string_compare(path.components[0], "abc") == 0;
 
 	print_test_result(test_name, passed);
 }
@@ -274,14 +277,15 @@ static void test_path_from_cstr_component_capacity(void)
 		fun_path_from_cstr("a/b/c", buffer, sizeof(buffer), &path);
 
 	int passed = (result.code == ERROR_CODE_BUFFER_TOO_SMALL) &&
-				 path.count == 9 && strcmp(buffer, "a/b/c") == 0;
+				 path.count == 9 && fun_string_compare(buffer, "a/b/c") == 0;
 
 	print_test_result(test_name, passed);
 }
 
 int main(void)
 {
-	printf("=== Path Conversion Tests ===\n\n");
+	fun_console_write_line("Path Conversion Tests");
+	fun_console_write_line("");
 
 	// String to Path tests
 	test_path_from_string_absolute_unix();
@@ -304,9 +308,18 @@ int main(void)
 	test_path_to_string_empty_path();
 	test_path_to_string_buffer_too_small();
 
-	printf("\n=== Results ===\n");
-	printf("Passed: %d\n", tests_passed);
-	printf("Failed: %d\n", tests_failed);
+	fun_console_write_line("");
+	fun_console_write_line("=== Results ===");
+	{
+		char count[32];
+		fun_string_from_int((int64_t)tests_passed, 10, count, sizeof(count));
+		fun_console_write("Passed: ");
+		fun_console_write_line(count);
+		fun_string_from_int((int64_t)tests_failed, 10, count, sizeof(count));
+		fun_console_write("Failed: ");
+		fun_console_write_line(count);
+	}
+	fun_console_flush();
 
 	return tests_failed > 0 ? 1 : 0;
 }

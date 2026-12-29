@@ -1,17 +1,24 @@
-#include <assert.h>
-#include <stdio.h>
-
 #include "fundamental/async/async.h"
+#include "fundamental/console/console.h"
 #include "fundamental/process/process.h"
+
+#include "test_process_seam.h"
 
 #define GREEN_CHECK "\033[0;32m\342\234\223\033[0m"
 
-#define ASSERT_NO_ERROR(result) assert((result).code == 0)
-#define ASSERT_ERROR(result) assert((result).code != 0)
+static int g_failures = 0;
 
-void print_test_result(const char *test_name)
+void print_test_result(const char *test_name, int passed)
 {
-	printf("%s %s\n", GREEN_CHECK, test_name);
+	if (passed) {
+		fun_console_write(GREEN_CHECK);
+		fun_console_write(" ");
+		fun_console_write_line(test_name);
+		return;
+	}
+	fun_console_write("FAIL: ");
+	fun_console_write_line(test_name);
+	g_failures++;
 }
 
 static void test_process_spawn_success(void)
@@ -22,28 +29,20 @@ static void test_process_spawn_success(void)
 						   .stderr_data = err_buf,
 						   .stderr_capacity = sizeof(err_buf) };
 
-#ifdef _WIN32
-	AsyncResult ar = fun_process_spawn(
-		"cmd.exe", (const char *[]){ "cmd.exe", "/c", "exit", "0", NULL }, NULL,
-		&proc);
-#else
-	AsyncResult ar = fun_process_spawn(
-		"/bin/sh", (const char *[]){ "/bin/sh", "-c", "exit 0", NULL }, NULL,
-		&proc);
-#endif
-
-	assert(ar.error.code == ERROR_CODE_NO_ERROR ||
-		   ar.error.code == ERROR_CODE_PROCESS_NOT_FOUND);
+	AsyncResult ar = test_process_spawn_exit_cmd(&proc, 0);
+	int passed = ar.error.code == ERROR_CODE_NO_ERROR ||
+				 ar.error.code == ERROR_CODE_PROCESS_NOT_FOUND;
 
 	if (ar.error.code == ERROR_CODE_NO_ERROR) {
-		assert(ar.status == ASYNC_PENDING);
+		passed = passed && ar.status == ASYNC_PENDING;
 		voidResult wr = fun_async_await(&ar, -1);
 		(void)wr;
-		assert(ar.status == ASYNC_COMPLETED || ar.status == ASYNC_ERROR);
+		passed = passed &&
+				 (ar.status == ASYNC_COMPLETED || ar.status == ASYNC_ERROR);
 		fun_process_free(&proc);
 	}
 
-	print_test_result("test_process_spawn_success");
+	print_test_result("test_process_spawn_success", passed);
 }
 
 static void test_process_spawn_not_found(void)
@@ -58,9 +57,9 @@ static void test_process_spawn_not_found(void)
 		"nonexistent_executable_xyz123",
 		(const char *[]){ "nonexistent_executable_xyz123", NULL }, NULL, &proc);
 
-	ASSERT_ERROR(ar.error);
-	assert(ar.error.code == ERROR_CODE_PROCESS_NOT_FOUND);
-	print_test_result("test_process_spawn_not_found");
+	int passed = ar.error.code != 0 &&
+				 ar.error.code == ERROR_CODE_PROCESS_NOT_FOUND;
+	print_test_result("test_process_spawn_not_found", passed);
 }
 
 static void test_process_stdout_capture(void)
@@ -71,24 +70,16 @@ static void test_process_stdout_capture(void)
 						   .stderr_data = err_buf,
 						   .stderr_capacity = sizeof(err_buf) };
 
-#ifdef _WIN32
-	AsyncResult ar = fun_process_spawn(
-		"cmd.exe", (const char *[]){ "cmd.exe", "/c", "echo", "Hello", NULL },
-		NULL, &proc);
-#else
-	AsyncResult ar = fun_process_spawn(
-		"/bin/sh", (const char *[]){ "/bin/sh", "-c", "echo Hello", NULL },
-		NULL, &proc);
-#endif
+	AsyncResult ar = test_process_spawn_echo_cmd(&proc);
+	int passed = 1;
 
 	if (ar.error.code == ERROR_CODE_NO_ERROR) {
 		fun_async_await(&ar, -1);
-		assert(ar.status == ASYNC_COMPLETED);
-		assert(proc.stdout_length > 0);
+		passed = ar.status == ASYNC_COMPLETED && proc.stdout_length > 0;
 		fun_process_free(&proc);
 	}
 
-	print_test_result("test_process_stdout_capture");
+	print_test_result("test_process_stdout_capture", passed);
 }
 
 static void test_process_stderr_capture(void)
@@ -99,26 +90,16 @@ static void test_process_stderr_capture(void)
 						   .stderr_data = err_buf,
 						   .stderr_capacity = sizeof(err_buf) };
 
-#ifdef _WIN32
-	AsyncResult ar = fun_process_spawn(
-		"cmd.exe",
-		(const char *[]){ "cmd.exe", "/c", "dir", "nonexistent_file", NULL },
-		NULL, &proc);
-#else
-	AsyncResult ar = fun_process_spawn(
-		"/bin/sh",
-		(const char *[]){ "/bin/sh", "-c", "ls nonexistent_file", NULL }, NULL,
-		&proc);
-#endif
+	AsyncResult ar = test_process_spawn_stderr_cmd(&proc);
+	int passed = 1;
 
 	if (ar.error.code == ERROR_CODE_NO_ERROR) {
 		fun_async_await(&ar, -1);
-		assert(ar.status == ASYNC_COMPLETED);
-		assert(proc.stderr_length > 0);
+		passed = ar.status == ASYNC_COMPLETED && proc.stderr_length > 0;
 		fun_process_free(&proc);
 	}
 
-	print_test_result("test_process_stderr_capture");
+	print_test_result("test_process_stderr_capture", passed);
 }
 
 static void test_process_exit_code(void)
@@ -129,24 +110,16 @@ static void test_process_exit_code(void)
 						   .stderr_data = err_buf,
 						   .stderr_capacity = sizeof(err_buf) };
 
-#ifdef _WIN32
-	AsyncResult ar = fun_process_spawn(
-		"cmd.exe", (const char *[]){ "cmd.exe", "/c", "exit", "42", NULL },
-		NULL, &proc);
-#else
-	AsyncResult ar = fun_process_spawn(
-		"/bin/sh", (const char *[]){ "/bin/sh", "-c", "exit 42", NULL }, NULL,
-		&proc);
-#endif
+	AsyncResult ar = test_process_spawn_exit_cmd(&proc, 42);
+	int passed = 1;
 
 	if (ar.error.code == ERROR_CODE_NO_ERROR) {
 		fun_async_await(&ar, -1);
-		assert(ar.status == ASYNC_COMPLETED);
-		assert(proc.exit_code == 42);
+		passed = ar.status == ASYNC_COMPLETED && proc.exit_code == 42;
 		fun_process_free(&proc);
 	}
 
-	print_test_result("test_process_exit_code");
+	print_test_result("test_process_exit_code", passed);
 }
 
 static void test_process_terminate(void)
@@ -157,63 +130,44 @@ static void test_process_terminate(void)
 						   .stderr_data = err_buf,
 						   .stderr_capacity = sizeof(err_buf) };
 
-#ifdef _WIN32
-	AsyncResult ar = fun_process_spawn(
-		"cmd.exe", (const char *[]){ "cmd.exe", "/c", "timeout", "60", NULL },
-		NULL, &proc);
-#else
-	AsyncResult ar = fun_process_spawn(
-		"/bin/sh", (const char *[]){ "/bin/sh", "-c", "sleep 60", NULL }, NULL,
-		&proc);
-#endif
+	AsyncResult ar = test_process_spawn_sleep_cmd(&proc);
+	int passed = 1;
 
 	if (ar.error.code == ERROR_CODE_NO_ERROR) {
 		voidResult term = fun_process_terminate(&proc);
-		ASSERT_NO_ERROR(term.error);
+		passed = term.error.code == 0;
 		fun_async_await(&ar, -1);
 		fun_process_free(&proc);
 	}
 
-	print_test_result("test_process_terminate");
+	print_test_result("test_process_terminate", passed);
 }
 
 static void test_process_buffer_truncation(void)
 {
-	/* Small buffer — output should be truncated, not overflow */
+	/* Small buffer - output should be truncated, not overflow */
 	char out_buf[64], err_buf[64];
 	ProcessResult proc = { .stdout_data = out_buf,
 						   .stdout_capacity = sizeof(out_buf),
 						   .stderr_data = err_buf,
 						   .stderr_capacity = sizeof(err_buf) };
 
-#ifdef _WIN32
-	AsyncResult ar = fun_process_spawn(
-		"cmd.exe",
-		(const char *[]){ "cmd.exe", "/c",
-						  "for /L %i in (1,1,100) do @echo Line %i", NULL },
-		NULL, &proc);
-#else
-	AsyncResult ar = fun_process_spawn(
-		"/bin/sh",
-		(const char *[]){ "/bin/sh", "-c",
-						  "for i in $(seq 1 100); do echo Line $i; done",
-						  NULL },
-		NULL, &proc);
-#endif
+	AsyncResult ar = test_process_spawn_many_lines_cmd(&proc);
+	int passed = 1;
 
 	if (ar.error.code == ERROR_CODE_NO_ERROR) {
 		fun_async_await(&ar, -1);
-		assert(ar.status == ASYNC_COMPLETED);
-		assert(proc.stdout_length <= sizeof(out_buf));
+		passed = ar.status == ASYNC_COMPLETED &&
+				 proc.stdout_length <= sizeof(out_buf);
 		fun_process_free(&proc);
 	}
 
-	print_test_result("test_process_buffer_truncation");
+	print_test_result("test_process_buffer_truncation", passed);
 }
 
 int main(void)
 {
-	printf("Running process module tests:\n");
+	fun_console_write_line("Running process module tests:");
 
 	test_process_spawn_success();
 	test_process_spawn_not_found();
@@ -223,6 +177,10 @@ int main(void)
 	test_process_terminate();
 	test_process_buffer_truncation();
 
-	printf("\nAll process module tests passed.\n");
-	return 0;
+	if (g_failures == 0)
+		fun_console_write_line("All process module tests passed.");
+	else
+		fun_console_write_line("Some process module tests failed.");
+	fun_console_flush();
+	return g_failures ? 1 : 0;
 }

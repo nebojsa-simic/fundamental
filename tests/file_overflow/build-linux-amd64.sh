@@ -2,8 +2,8 @@
 gcc \
     --std=c17 -Os \
     -I ../../include \
-    -I ../../arch/file/linux-amd64 \
     test.c \
+    overflow_seam_linux-amd64.c \
     ../../arch/file/linux-amd64/fileRead.c \
     ../../arch/file/linux-amd64/fileHandle.c \
     ../../arch/file/linux-amd64/fileReadMmap.c \

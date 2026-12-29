@@ -4,12 +4,12 @@
  */
 #include "error_map_tests.h"
 
-#include <string.h>
 #include <windows.h>
 
 #include "fundamental/async/async.h"
 #include "fundamental/file/file.h"
 #include "fundamental/memory/memory.h"
+#include "fundamental/string/string.h"
 
 #include "../../arch/file/windows-amd64/file_error.h"
 #include "../../arch/memory/windows-amd64/memory_error.h"
@@ -62,31 +62,31 @@ void run_error_map_tests(void)
 		memory_error_from_win32(ERROR_NOT_ENOUGH_MEMORY, "m");
 	error_expect(mem_not_enough.code == ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
 					 mem_not_enough.message != NULL &&
-					 strcmp(mem_not_enough.message, "m") == 0,
+					 fun_string_compare(mem_not_enough.message, "m") == 0,
 				 "map_not_enough_memory_is_memory_allocation_failed");
 	ErrorResult mem_out_of_memory =
 		memory_error_from_win32(ERROR_OUTOFMEMORY, "m");
 	error_expect(mem_out_of_memory.code ==
 						 ERROR_CODE_MEMORY_ALLOCATION_FAILED &&
 					 mem_out_of_memory.message != NULL &&
-					 strcmp(mem_out_of_memory.message, "m") == 0,
+					 fun_string_compare(mem_out_of_memory.message, "m") == 0,
 				 "map_outofmemory_is_memory_allocation_failed");
 	ErrorResult mem_invalid =
 		memory_error_from_win32(ERROR_INVALID_PARAMETER, "m");
 	error_expect(mem_invalid.code == ERROR_CODE_INVALID_ARGUMENT &&
 					 mem_invalid.message != NULL &&
-					 strcmp(mem_invalid.message, "m") == 0,
+					 fun_string_compare(mem_invalid.message, "m") == 0,
 				 "map_invalid_parameter_is_invalid_argument");
 	ErrorResult mem_overflow =
 		memory_error_from_win32(ERROR_ARITHMETIC_OVERFLOW, "m");
 	error_expect(mem_overflow.code == ERROR_CODE_INTEGER_OVERFLOW &&
 					 mem_overflow.message != NULL &&
-					 strcmp(mem_overflow.message, "m") == 0,
+					 fun_string_compare(mem_overflow.message, "m") == 0,
 				 "map_arithmetic_overflow_is_integer_overflow");
 	ErrorResult mem_other = memory_error_from_win32(ERROR_ACCESS_DENIED, "m");
 	error_expect(mem_other.code == ERROR_CODE_MEMORY_OPERATION_FAILED &&
 					 mem_other.message != NULL &&
-					 strcmp(mem_other.message, "m") == 0,
+					 fun_string_compare(mem_other.message, "m") == 0,
 				 "map_memory_unknown_is_memory_operation_failed");
 
 	/*
@@ -97,7 +97,8 @@ void run_error_map_tests(void)
 	char long_path[400];
 	long_path[0] = '.';
 	long_path[1] = '\\';
-	memset(long_path + 2, 'a', 300);
+	for (int i = 0; i < 300; i++)
+		long_path[2 + i] = 'a';
 	long_path[302] = '\0';
 	Memory long_buffer = fun_memory_allocate(4).value;
 	if (long_buffer) {

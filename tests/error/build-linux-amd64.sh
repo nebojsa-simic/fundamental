@@ -3,6 +3,7 @@ gcc \
     --std=c17 -Os \
     -I ../../include \
     test.c \
+    test_error_seam_linux-amd64.c \
     test_map_linux-amd64.c \
     ../../arch/file/linux-amd64/fileRead.c \
     ../../arch/file/linux-amd64/fileHandle.c \

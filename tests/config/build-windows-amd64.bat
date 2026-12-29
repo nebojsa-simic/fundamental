@@ -16,8 +16,10 @@ set CFLAGS=-I%PROJECT_ROOT%\include -DFUN_INI_TEST_SEAMS -Wall -Wextra -g -O0
 REM Source files
 set SOURCES=^
     %SCRIPT_DIR%test_config.c ^
+    %SCRIPT_DIR%test_config_seam_windows-amd64.c ^
     %SCRIPT_DIR%test_env_fallback_windows-amd64.c ^
     %SCRIPT_DIR%ini_write_fixture_windows-amd64.c ^
+    %SCRIPT_DIR%..\seam_path_windows-amd64.c ^
     %SCRIPT_DIR%test_ini_write_windows-amd64.c ^
     %PROJECT_ROOT%\src\config\config.c ^
     %PROJECT_ROOT%\src\config\iniWriter.c ^
@@ -44,6 +46,8 @@ set SOURCES=^
     %PROJECT_ROOT%\arch\filesystem\windows-amd64\path.c ^
     %PROJECT_ROOT%\arch\filesystem\windows-amd64\file_exists.c ^
     %PROJECT_ROOT%\src\filesystem\file_exists.c ^
+    %PROJECT_ROOT%\src\filesystem\directory.c ^
+    %PROJECT_ROOT%\src\filesystem\walk.c ^
     %PROJECT_ROOT%\arch\filesystem\windows-amd64\directory.c ^
     %PROJECT_ROOT%\src\console\console.c ^
     %PROJECT_ROOT%\arch\console\windows-amd64\console.c ^

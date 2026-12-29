@@ -53,6 +53,10 @@ bool test_platform_rename_while_open(const char *path,
  */
 void test_platform_fixture_dir(char *path_out, size_t capacity);
 
+/* True when the fixture directory Path rendering preserves its drive prefix
+ * (Windows drive-qualified temp paths; always true for POSIX root paths). */
+bool test_platform_fixture_path_drive_preserved(void);
+
 /* Remove the per-run fixture directory (best effort). Called at the end. */
 void test_platform_cleanup_fixtures(void);
 

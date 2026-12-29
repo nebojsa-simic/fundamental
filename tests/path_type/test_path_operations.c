@@ -1,8 +1,7 @@
 #include "fundamental/filesystem/filesystem.h"
+#include "fundamental/console/console.h"
 #include "fundamental/memory/memory.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "fundamental/string/string.h"
 
 #define GREEN_CHECK "\033[0;32m\u2713\033[0m"
 #define RED_CROSS "\033[0;31m\u2717\033[0m"
@@ -18,10 +17,14 @@ static int tests_failed = 0;
 static void print_test_result(const char *test_name, int passed)
 {
 	if (passed) {
-		printf("%s %s\n", GREEN_CHECK, test_name);
+		fun_console_write(GREEN_CHECK);
+		fun_console_write(" ");
+		fun_console_write_line(test_name);
 		tests_passed++;
 	} else {
-		printf("%s %s\n", RED_CROSS, test_name);
+		fun_console_write(RED_CROSS);
+		fun_console_write(" ");
+		fun_console_write_line(test_name);
 		tests_failed++;
 	}
 }
@@ -218,8 +221,8 @@ static void test_path_normalize_array_alias(void)
 	ErrorResult result = fun_path_normalize(path, &output);
 
 	int passed = (result.code == ERROR_CODE_NO_ERROR && output.count == 2 &&
-				  strcmp(components[0], "home") == 0 &&
-				  strcmp(components[1], "user") == 0);
+				  fun_string_compare(components[0], "home") == 0 &&
+				  fun_string_compare(components[1], "user") == 0);
 
 	print_test_result(test_name, passed);
 }
@@ -233,8 +236,8 @@ static void test_path_normalize_struct_alias(void)
 	ErrorResult result = fun_path_normalize(path, &path);
 
 	int passed = (result.code == ERROR_CODE_NO_ERROR && path.count == 2 &&
-				  strcmp(components[0], "home") == 0 &&
-				  strcmp(components[1], "documents") == 0);
+				  fun_string_compare(components[0], "home") == 0 &&
+				  fun_string_compare(components[1], "documents") == 0);
 
 	print_test_result(test_name, passed);
 }
@@ -344,7 +347,8 @@ static void test_path_from_string_overflow(void)
 
 	int passed = (result.code == ERROR_CODE_BUFFER_TOO_SMALL) &&
 				 output.count == 99 && output.is_absolute == true &&
-				 slots[4] == CANARY && strcmp(buffer, "a/b/c/d/e") == 0;
+				 slots[4] == CANARY &&
+				 fun_string_compare(buffer, "a/b/c/d/e") == 0;
 
 	print_test_result(test_name, passed);
 }
@@ -623,7 +627,8 @@ static void test_path_to_string_empty_buffer(void)
 
 int main(void)
 {
-	printf("=== Path Operations Tests ===\n\n");
+	fun_console_write_line("Path Operations Tests");
+	fun_console_write_line("");
 
 	// Capacity contract
 	test_path_from_string_overflow();
@@ -662,9 +667,18 @@ int main(void)
 	test_path_get_filename_nested();
 	test_path_get_filename_single();
 
-	printf("\n=== Results ===\n");
-	printf("Passed: %d\n", tests_passed);
-	printf("Failed: %d\n", tests_failed);
+	fun_console_write_line("");
+	fun_console_write_line("=== Results ===");
+	{
+		char count[32];
+		fun_string_from_int((int64_t)tests_passed, 10, count, sizeof(count));
+		fun_console_write("Passed: ");
+		fun_console_write_line(count);
+		fun_string_from_int((int64_t)tests_failed, 10, count, sizeof(count));
+		fun_console_write("Failed: ");
+		fun_console_write_line(count);
+	}
+	fun_console_flush();
 
 	return tests_failed > 0 ? 1 : 0;
 }

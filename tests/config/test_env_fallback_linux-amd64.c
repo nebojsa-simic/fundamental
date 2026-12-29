@@ -24,11 +24,11 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include "fundamental/console/console.h"
+#include "fundamental/memory/memory.h"
 #include "fundamental/string/string.h"
 
 #include "../../src/config/configEnvStream.h"
@@ -79,6 +79,12 @@ extern void fun_arch_set_envp(const char **envp);
 #define STRADDLE_PREFIX "FUN_ENV_FALLBACK_STRADDLE_"
 #define STRADDLE_NAME_CHARS 195u
 #define STRADDLE_VALUE "straddle-ok"
+
+static const unsigned char kZeroFill[LONG_VALUE_CHARS + 1] = { 0 };
+static const unsigned char kGuardFill[16] = { 0xA5, 0xA5, 0xA5, 0xA5,
+											  0xA5, 0xA5, 0xA5, 0xA5,
+											  0xA5, 0xA5, 0xA5, 0xA5,
+											  0xA5, 0xA5, 0xA5, 0xA5 };
 
 struct BlockLayout {
 	/* Offset of the straddling entry (straddle block) or the CUT entry
@@ -137,7 +143,7 @@ static void child_status(const char *mode, int status)
 static void write_entry(char *block, size_t *offset, size_t capacity,
 						const char *text)
 {
-	size_t len = strlen(text);
+	size_t len = (size_t)fun_string_length(text);
 	size_t i;
 
 	if (*offset + 1 >= capacity)
@@ -200,32 +206,37 @@ static int build_straddle_block(char **envp, struct BlockLayout *layout)
 	size_t pad_len;
 	size_t position = 0;
 	size_t boundary = LAYOUT_64K_BOUNDARY;
-	size_t inside_start = boundary - 11 - strlen(INSIDE_ENTRY);
+	size_t inside_start =
+		boundary - 11 - (size_t)fun_string_length(INSIDE_ENTRY);
 
-	if (inside_start <= strlen(FIRST_ENTRY) + 1)
+	if (inside_start <= (size_t)fun_string_length(FIRST_ENTRY) + 1)
 		return -1;
 
 	envp[position++] = g_block;
 	write_entry(g_block, &offset, BLOCK_CAPACITY, FIRST_ENTRY);
 
 	/* Filler between FIRST and INSIDE. */
-	pad_len = inside_start - offset - strlen(PAD1_PREFIX) - 1;
+	pad_len =
+		inside_start - offset - (size_t)fun_string_length(PAD1_PREFIX) - 1;
 	envp[position++] = g_block + offset;
 	write_filler(g_block, &offset, BLOCK_CAPACITY, PAD1_PREFIX, pad_len, 'p');
 	if (offset != inside_start)
 		return -1;
 
 	envp[position++] = g_block + offset;
-	layout->inside_nul_offset = offset + strlen(INSIDE_ENTRY);
+	layout->inside_nul_offset =
+		offset + (size_t)fun_string_length(INSIDE_ENTRY);
 	write_entry(g_block, &offset, BLOCK_CAPACITY, INSIDE_ENTRY);
 	if (offset != boundary - 10)
 		return -1;
 
 	build_straddle_name(straddle_entry, sizeof(straddle_entry));
-	strcat(straddle_entry, "=" STRADDLE_VALUE);
+	char straddle_full[STRADDLE_NAME_CHARS + 32];
+	fun_string_join(straddle_entry, "=" STRADDLE_VALUE, straddle_full,
+					sizeof(straddle_full));
 	envp[position++] = g_block + offset;
 	layout->entry_offset = offset;
-	write_entry(g_block, &offset, BLOCK_CAPACITY, straddle_entry);
+	write_entry(g_block, &offset, BLOCK_CAPACITY, straddle_full);
 
 	envp[position++] = g_block + offset;
 	write_filler(g_block, &offset, BLOCK_CAPACITY, PAD2_PREFIX, 70000u, 'q');
@@ -257,7 +268,7 @@ static int build_cut_block(char **envp, struct BlockLayout *layout)
 	envp[position++] = g_block;
 	write_entry(g_block, &offset, BLOCK_CAPACITY, FIRST_ENTRY);
 
-	pad_len = cut_start - offset - strlen(PAD3_PREFIX) - 1;
+	pad_len = cut_start - offset - (size_t)fun_string_length(PAD3_PREFIX) - 1;
 	envp[position++] = g_block + offset;
 	write_filler(g_block, &offset, BLOCK_CAPACITY, PAD3_PREFIX, pad_len, 'r');
 	if (offset != cut_start)
@@ -288,11 +299,12 @@ static int lookup_equals(const char *name, const char *expected)
 	char out[256];
 	size_t out_len = 0;
 
-	(void)memset(out, 0, sizeof(out));
+	fun_memory_copy((Memory)kZeroFill, (Memory)out, sizeof(out));
 	if (fun_platform_env_lookup(name, out, sizeof(out), &out_len) !=
 		FUN_PLATFORM_ENV_FOUND)
 		return 0;
-	return out_len == strlen(expected) && strcmp(out, expected) == 0;
+	return out_len == (size_t)fun_string_length(expected) &&
+		   fun_string_compare(out, expected) == 0;
 }
 
 static int lookup_not_found(const char *name)
@@ -300,7 +312,7 @@ static int lookup_not_found(const char *name)
 	char out[256];
 	size_t out_len = 123;
 
-	(void)memset(out, 0, sizeof(out));
+	fun_memory_copy((Memory)kZeroFill, (Memory)out, sizeof(out));
 	return fun_platform_env_lookup(name, out, sizeof(out), &out_len) ==
 			   FUN_PLATFORM_ENV_NOT_FOUND &&
 		   out_len == 0;
@@ -335,7 +347,7 @@ static void child_cut(void)
 
 	fun_arch_set_envp(NULL);
 
-	(void)memset(out, 0, sizeof(out));
+	fun_memory_copy((Memory)kZeroFill, (Memory)out, sizeof(out));
 	full_ok = fun_platform_env_lookup(CUT_NAME, out, sizeof(out), &out_len) ==
 				  FUN_PLATFORM_ENV_FOUND &&
 			  out_len == CUT_VALUE_CHARS;
@@ -348,16 +360,21 @@ static void child_cut(void)
 		char buffer[16];
 		unsigned char guard[16];
 	} canary;
-	(void)memset(&canary, 0xA5, sizeof(canary));
+	fun_memory_copy((Memory)kGuardFill, (Memory)canary.buffer,
+					sizeof(canary.buffer));
+	fun_memory_copy((Memory)kGuardFill, (Memory)canary.guard,
+					sizeof(canary.guard));
 	out_len = 999;
 	canary_ok = fun_platform_env_lookup(CUT_NAME, canary.buffer,
 										sizeof(canary.buffer), &out_len) ==
 					FUN_PLATFORM_ENV_TOO_SMALL &&
 				out_len == CUT_VALUE_CHARS + 1;
-	for (i = 0; canary_ok && i < sizeof(canary.guard); i++)
-		canary_ok = canary.guard[i] == 0xA5;
 	/* The parser writes at most buf_size - 1 bytes while counting. */
-	canary_ok = canary_ok && (unsigned char)canary.buffer[15] == 0xA5;
+	canary_ok = canary_ok &&
+				fun_memory_compare((Memory)canary.guard, (Memory)kGuardFill,
+								   sizeof(canary.guard))
+						.value == 0 &&
+				(unsigned char)canary.buffer[15] == 0xA5;
 	child_check("env_fallback_straddling_value_too_small_canary", canary_ok);
 
 	child_check("env_fallback_cut_tail_beyond_capacity_found",
@@ -377,7 +394,7 @@ static void child_small(void)
 	child_check("env_fallback_small_block_absent_name_not_found",
 				lookup_not_found(ABSENT_NAME));
 
-	(void)memset(out, 0, sizeof(out));
+	fun_memory_copy((Memory)kZeroFill, (Memory)out, sizeof(out));
 	long_ok = fun_platform_env_lookup(LONG_NAME, out, sizeof(out), &out_len) ==
 				  FUN_PLATFORM_ENV_FOUND &&
 			  out_len == LONG_VALUE_CHARS && out[LONG_VALUE_CHARS] == '\0' &&
@@ -441,10 +458,10 @@ static size_t build_boundary_stream(char *buf, size_t cap, size_t split_pos,
 	for (size_t i = 0; i < pad_len; i++)
 		buf[pos++] = 'x';
 	buf[pos++] = '\0';
-	size_t tlen = strlen(target_entry);
+	size_t tlen = (size_t)fun_string_length(target_entry);
 	if (pos + tlen + 1 > cap)
 		return 0;
-	memcpy(buf + pos, target_entry, tlen);
+	fun_memory_copy((Memory)(target_entry), (Memory)(buf + pos), tlen);
 	pos += tlen;
 	buf[pos++] = '\0';
 	return pos;
@@ -463,8 +480,9 @@ static int run_boundary_case(const char *name, const char *target_entry,
 	size_t out_len = 999;
 	FunPlatformEnvStatus status = fun_config_env_stream_lookup(
 		name, fake_reader, &reader, out, sizeof(out), &out_len);
-	return status == FUN_PLATFORM_ENV_FOUND && out_len == strlen(expected) &&
-		   strcmp(out, expected) == 0;
+	return status == FUN_PLATFORM_ENV_FOUND &&
+		   out_len == (size_t)fun_string_length(expected) &&
+		   fun_string_compare(out, expected) == 0;
 }
 
 static int test_env_stream_chunk_boundary_name(void)
@@ -491,8 +509,9 @@ static int test_env_stream_chunk_boundary_value(void)
 static int test_env_stream_chunk_boundary_terminator(void)
 {
 	const char *entry = "TERM_NAME=term-ok";
-	/* The terminating NUL is at strlen(entry), first byte of chunk 2. */
-	return run_boundary_case("TERM_NAME", entry, strlen(entry), "term-ok");
+	/* The terminating NUL is at (size_t)fun_string_length(entry), first byte of chunk 2. */
+	return run_boundary_case("TERM_NAME", entry,
+							 (size_t)fun_string_length(entry), "term-ok");
 }
 
 static int test_env_stream_partial_reads(void)
@@ -506,7 +525,7 @@ static int test_env_stream_partial_reads(void)
 	FunPlatformEnvStatus status = fun_config_env_stream_lookup(
 		"PARTIAL", fake_reader, &reader, out, sizeof(out), &out_len);
 	return status == FUN_PLATFORM_ENV_FOUND && out_len == 11 &&
-		   strcmp(out, "one-byte-ok") == 0;
+		   fun_string_compare(out, "one-byte-ok") == 0;
 }
 
 static int test_env_stream_reader_error(void)
@@ -519,7 +538,8 @@ static int test_env_stream_reader_error(void)
 	int ok = first == FUN_PLATFORM_ENV_ERROR && out_len == 0;
 
 	const char *partial = "PARTIAL=part";
-	FakeReader late = { partial, strlen(partial), 0, 0, 1, strlen(partial) };
+	FakeReader late = { partial, (size_t)fun_string_length(partial), 0, 0,
+						1,		 (size_t)fun_string_length(partial) };
 	out_len = 123;
 	FunPlatformEnvStatus second = fun_config_env_stream_lookup(
 		"PARTIAL", fake_reader, &late, out, sizeof(out), &out_len);
@@ -530,13 +550,15 @@ static int test_env_stream_reader_error(void)
 static int test_env_stream_eof_in_value(void)
 {
 	const char *stream = "FOO=bar";
-	FakeReader reader = { stream, strlen(stream), 0, 0, 0, 0 };
+	FakeReader reader = {
+		stream, (size_t)fun_string_length(stream), 0, 0, 0, 0
+	};
 	char out[64];
 	size_t out_len = 999;
 	FunPlatformEnvStatus status = fun_config_env_stream_lookup(
 		"FOO", fake_reader, &reader, out, sizeof(out), &out_len);
 	return status == FUN_PLATFORM_ENV_FOUND && out_len == 3 &&
-		   strcmp(out, "bar") == 0;
+		   fun_string_compare(out, "bar") == 0;
 }
 
 static int test_env_stream_single_char_name(void)
@@ -548,7 +570,7 @@ static int test_env_stream_single_char_name(void)
 	FunPlatformEnvStatus status = fun_config_env_stream_lookup(
 		"A", fake_reader, &reader, out, sizeof(out), &out_len);
 	return status == FUN_PLATFORM_ENV_FOUND && out_len == 6 &&
-		   strcmp(out, "single") == 0;
+		   fun_string_compare(out, "single") == 0;
 }
 
 static int test_env_stream_invalid_arguments(void)
@@ -696,19 +718,24 @@ void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed)
 	struct BlockLayout layout;
 	int ok;
 
-	if (argc > 1 && argv[1] && strcmp(argv[1], "--child-big") == 0) {
+	if (argc > 1 && argv[1] &&
+		fun_string_compare(argv[1], "--child-big") == 0) {
 		child_big();
 		finish_child();
 	}
-	if (argc > 1 && argv[1] && strcmp(argv[1], "--child-cut") == 0) {
+	if (argc > 1 && argv[1] &&
+		fun_string_compare(argv[1], "--child-cut") == 0) {
 		child_cut();
 		finish_child();
 	}
-	if (argc > 1 && argv[1] && strcmp(argv[1], "--child-small") == 0) {
+	if (argc > 1 && argv[1] &&
+		fun_string_compare(argv[1], "--child-small") == 0) {
 		child_small();
 		finish_child();
 	}
-	if (argc > 1 && argv[1] && strncmp(argv[1], "--child-", 8) == 0) {
+	if (argc > 1 && argv[1] && fun_string_length(argv[1]) >= 8 &&
+		fun_memory_compare((Memory)argv[1], (Memory) "--child-", 8).value ==
+			0) {
 		/* Unknown child mode: fail loudly instead of falling through and
 		 * forking another generation. */
 		fun_console_write(PLATFORM_TEST_RED_CROSS);
@@ -747,19 +774,28 @@ void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed)
 
 	/* Small block including a 2000-byte variable. */
 	{
-		static char long_entry[sizeof(LONG_NAME) + LONG_VALUE_CHARS + 1];
 		size_t name_len = sizeof(LONG_NAME) - 1;
-		memcpy(long_entry, LONG_NAME, name_len);
-		long_entry[name_len] = '=';
-		(void)memset(long_entry + name_len + 1, 'z', LONG_VALUE_CHARS);
-		long_entry[name_len + 1 + LONG_VALUE_CHARS] = '\0';
+		size_t entry_size = sizeof(LONG_NAME) + LONG_VALUE_CHARS + 1;
+		MemoryResult long_mem = fun_memory_allocate(entry_size);
+		ok = fun_error_is_ok(long_mem.error) && long_mem.value != NULL;
+		if (ok) {
+			Memory allocated = long_mem.value;
+			char *long_entry = (char *)allocated;
+			(void)fun_memory_fill(allocated, entry_size,
+								  (uint64_t)'z' * 0x0101010101010101ULL);
+			fun_memory_copy((Memory)(LONG_NAME), (Memory)(long_entry),
+							name_len);
+			long_entry[name_len] = '=';
+			long_entry[name_len + 1 + LONG_VALUE_CHARS] = '\0';
 
-		char *small_envp[4];
-		small_envp[0] = (char *)FIRST_ENTRY;
-		small_envp[1] = long_entry;
-		small_envp[2] = (char *)ASAN_OPTIONS_ENTRY;
-		small_envp[3] = NULL;
-		ok = spawn_child(self, "--child-small", small_envp) == 0;
+			char *small_envp[4];
+			small_envp[0] = (char *)FIRST_ENTRY;
+			small_envp[1] = long_entry;
+			small_envp[2] = (char *)ASAN_OPTIONS_ENTRY;
+			small_envp[3] = NULL;
+			ok = spawn_child(self, "--child-small", small_envp) == 0;
+			(void)fun_memory_free(&allocated);
+		}
 	}
 	fun_test_platform_report("test_env_fallback_small_block", ok, passed,
 							 failed);

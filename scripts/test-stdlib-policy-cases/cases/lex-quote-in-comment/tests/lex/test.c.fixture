@@ -1,0 +1,2 @@
+/* unmatched " quote */
+int f(void) { return printf("x"); }

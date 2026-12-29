@@ -12,11 +12,9 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <pthread.h>
-#include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <time.h>
 #include <unistd.h>
 
 #define PEER_MAX 4
@@ -105,7 +103,7 @@ TestPeer *fun_test_peer_start(TestPeerServe serve, void *state,
 	}
 	if (!peer)
 		return NULL;
-	memset(peer, 0, sizeof(*peer));
+	*peer = (struct TestPeer){ 0 };
 	peer->listener = -1;
 	peer->serve = serve;
 	peer->state = state;

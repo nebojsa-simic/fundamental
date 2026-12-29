@@ -165,6 +165,74 @@ Current test directories:
 - `http/` - HTTP/1.1 GET client (content-length, chunked, redirects, truncation)
 - `stackprobe/` - Freestanding Windows stack-probe helper and freestanding startup
 
+## Test Source Policy
+
+Every suite-built `.c`/`.h` file under `tests/` follows the source policy
+(see `openspec/specs/test-stdlib-cleanup/spec.md`):
+
+- **Banned C stdlib**: `<assert.h>`, `<ctype.h>`, `<math.h>`, `<stdio.h>`,
+  `<stdlib.h>`, `<string.h>` and `<time.h>` headers, plus their forbidden
+  function/macro calls and object tokens (full closed lists in the rule table)
+  are rejected unconditionally in both shared sources and platform seams.
+  Use the library instead: `fun_console_*` for output, `fun_memory_*` for
+  memory, `fun_string_*` (including `fun_string_from_hex`) for strings,
+  `fun_math_*` for math, `fun_timing_*`/`fun_async_await*` for time and waits,
+  and the file/filesystem walk primitives for file and tree I/O.
+- **Shared sources** (any scanned file whose basename does not contain
+  `_linux` or `_windows`) stay platform-neutral. They may include only
+  `"fundamental/..."` headers, repository-local test helper headers,
+  library-internal project headers under `src/`, and `<stdint.h>`,
+  `<stddef.h>`, `<stdbool.h>`. OS/arch headers, platform `#if`/`#ifdef`/
+  `#ifndef`/`#elif` conditionals and shared arch-layer symbols (see the rule
+  table; e.g. `fun_platform_get_executable_dir`) are rejected. Project headers
+  must use quoted `"..."` form; angle `<>` form is accepted only for the three
+  allowed standard headers. Quoted includes resolve against the including
+  file's directory, the suite's `build-*-amd64*` `-I`/`/I` directories, then
+  `include/`, and must resolve to a file under `include/fundamental/`, `src/`
+  or `tests/`.
+- **Platform seams** (`*_linux*`/`*_windows*` basenames, including `.h` units)
+  use native OS headers/APIs only for inherently OS-specific test scaffolding
+  and operations with no library primitive: env/process/cwd/temp, rename/move
+  (seam-only POSIX `rename`/`renameat`, Windows `MoveFile*`), named
+  pipes/FIFOs/symlinks, ACL/ownership/permissions, error mapping, page size,
+  raw socket/thread test peers, OS thread/sleep helpers, native non-truncating
+  fixture create/stat/listing and file deletion (`unlink`/`DeleteFileA`), and
+  unexposed metadata. Use implemented semantically matching library primitives
+  (`fun_filesystem_create_directory`/`remove_directory`/`list_directory`,
+  `fun_file_size`, `fun_file_exists`, `fun_file_open`/`fun_write_memory_to_file`/
+  `fun_read_file_in_memory`, `fun_filesystem_walk_*`) where they exist;
+  `fun_filesystem_create_file` is not required (no Linux backend; Windows
+  truncates). The banned C stdlib set still applies in seams.
+- **Host-only exemptions**: `tests/math/tools/generate_golden.c` and
+  `tests/math/debug_q8.c` are not built into suites and are not scanned.
+- **Policy gate**: `./check-test-stdlib.sh` (Linux/WSL/Git Bash) and
+  `check-test-stdlib.ps1` (PowerShell 7) both read the canonical LF-pinned
+  rule table `scripts/test-stdlib-policy.txt` (with `--rules <file>` /
+  `-Rules <file>` for alternate tables) and walk `.c`/`.h` files under
+  `tests/` without consulting ignore files (ignored-looking files are still
+  audited). Options `--root <dir>` / `-Root <dir>` and optional
+  `--parity [<cases-dir>]` / `-Parity [<cases-dir>]` support alternate scan
+  roots and the checked-in parity fixture corpus (default
+  `scripts/test-stdlib-policy-cases/`). Parity mode always uses the repository
+  canonical rule table; `--rules`/`-Rules` overrides apply only to standalone
+  scans. Fixture payloads
+  use the `.fixture` suffix (outside the format gate, bytes pinned with
+  `scripts/test-stdlib-policy-cases/** -text` in `.gitattributes`) and
+  materialize `.h.fixture` stubs for project headers.
+- **Output**: findings are deduplicated per `(path, rule)` and sorted
+  byte-wise/ordinal as `<path>:<rule>` lines; a clean scan prints
+  `Test source policy check passed (<n> files audited)`, an empty scan prints
+  `No suite-built test source found to audit` and exits non-zero. The token
+  check matches direct `identifier(` calls; calls hidden behind function
+  pointers, parenthesized call casts or macro aliases are a documented
+  limitation.
+- **Runner preflight**: both `run-tests-linux-amd64.sh` and
+  `run-tests-windows-amd64.ps1` run the gate before the compile/suite phase;
+  a gate failure prints the policy diagnostic and exits non-zero without
+  launching any suite build or test.
+- Tests remain hosted executables; the policy is source-level only and no
+  full `-nostdlib` linkage is introduced.
+
 ## OpenSpec Workflow
 
 This project uses OpenSpec for specifications and change management:

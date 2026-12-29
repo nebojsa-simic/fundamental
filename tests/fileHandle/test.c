@@ -9,7 +9,6 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <string.h>
 
 #define GREEN_CHECK "\033[0;32m\u2713\033[0m"
 #define PAGE 4096u
@@ -108,8 +107,10 @@ static bool ring_available(void)
 		size_t got = 0;
 		ErrorResult error = await_result(
 			fun_file_read_at(&handle, 0, buffer, sizeof buffer, &got));
-		available = fun_error_is_ok(error) && got == 4 &&
-					memcmp(buffer, "ring", 4) == 0;
+		available =
+			fun_error_is_ok(error) && got == 4 &&
+			fun_memory_compare((Memory)(buffer), (Memory)("ring"), 4).value ==
+				0;
 		(void)await_result(fun_file_close(&handle));
 	}
 	return available;
@@ -186,15 +187,18 @@ static void test_read_window(void)
 	ok = ok &&
 		 fun_error_is_ok(await_result(
 			 fun_file_read_at(&handle, 0, exact, 10, &got_exact))) &&
-		 got_exact == 10 && memcmp(exact, content, 10) == 0;
+		 got_exact == 10 &&
+		 fun_memory_compare((Memory)(exact), (Memory)(content), 10).value == 0;
 	ok = ok &&
 		 fun_error_is_ok(await_result(
 			 fun_file_read_at(&handle, 6, inner, 4, &got_inner))) &&
-		 got_inner == 4 && memcmp(inner, "6789", 4) == 0;
+		 got_inner == 4 &&
+		 fun_memory_compare((Memory)(inner), (Memory)("6789"), 4).value == 0;
 	ok = ok &&
 		 fun_error_is_ok(
 			 await_result(fun_file_read_at(&handle, 8, end, 4, &got_end))) &&
-		 got_end == 2 && memcmp(end, "89", 2) == 0;
+		 got_end == 2 &&
+		 fun_memory_compare((Memory)(end), (Memory)("89"), 2).value == 0;
 	ok = ok &&
 		 fun_error_is_ok(
 			 await_result(fun_file_read_at(&handle, 10, past, 4, &got_past))) &&
@@ -255,7 +259,9 @@ static void test_page_boundary_read(void)
 	ok = ok &&
 		 fun_error_is_ok(await_result(
 			 fun_file_read_at(&handle, PAGE - 1, head, 3, &got_head))) &&
-		 got_head == 3 && memcmp(head, content + PAGE - 1, 3) == 0;
+		 got_head == 3 &&
+		 fun_memory_compare((Memory)(head), (Memory)(content + PAGE - 1), 3)
+				 .value == 0;
 	ok = ok &&
 		 fun_error_is_ok(await_result(
 			 fun_file_read_at(&handle, 2 * PAGE - 1, tail, 4, &got_tail))) &&
@@ -263,7 +269,9 @@ static void test_page_boundary_read(void)
 	ok = ok &&
 		 fun_error_is_ok(await_result(
 			 fun_file_read_at(&handle, PAGE, whole, PAGE, &got_whole))) &&
-		 got_whole == PAGE && memcmp(whole, content + PAGE, PAGE) == 0;
+		 got_whole == PAGE &&
+		 fun_memory_compare((Memory)(whole), (Memory)(content + PAGE), PAGE)
+				 .value == 0;
 	(void)await_result(fun_file_close(&handle));
 	expect(ok, "page_boundary_read");
 }
@@ -321,7 +329,9 @@ static void test_read_whole(void)
 			  fun_error_is_ok(await_result(
 				  fun_file_read_whole(&handle, fit.value, &total))) &&
 			  total == sizeof content &&
-			  memcmp(fit.value, content, sizeof content) == 0;
+			  fun_memory_compare((Memory)(fit.value), (Memory)(content),
+								 sizeof content)
+					  .value == 0;
 	ErrorResult too_small =
 		await_result(fun_file_read_whole(&handle, small.value, &total));
 	ok = ok && too_small.code == ERROR_CODE_BUFFER_TOO_SMALL;
@@ -378,7 +388,8 @@ static void test_append_handle(void)
 	(void)await_result(fun_file_close(&handle));
 
 	char buffer[8] = { 0 };
-	ok = ok && read_direct(path, buffer, 6) && memcmp(buffer, "AAABBB", 6) == 0;
+	ok = ok && read_direct(path, buffer, 6) &&
+		 fun_memory_compare((Memory)(buffer), (Memory)("AAABBB"), 6).value == 0;
 	expect(ok, "append_handle");
 }
 
@@ -522,10 +533,12 @@ static void test_symlink_policy(void)
 		FILE_MODE_MMAP);
 	char buffer[8] = { 0 };
 	size_t got = 0;
-	bool ok = opened &&
-			  fun_error_is_ok(await_result(
-				  fun_file_read_at(&followed, 0, buffer, 6, &got))) &&
-			  got == 6 && memcmp(buffer, "linked", 6) == 0;
+	bool ok =
+		opened &&
+		fun_error_is_ok(
+			await_result(fun_file_read_at(&followed, 0, buffer, 6, &got))) &&
+		got == 6 &&
+		fun_memory_compare((Memory)(buffer), (Memory)("linked"), 6).value == 0;
 	(void)await_result(fun_file_close(&followed));
 	expect(link_refused.code == ERROR_CODE_PATH_INVALID && ok,
 		   "symlink_policy");
@@ -580,18 +593,28 @@ static void test_concurrent_reads(void)
 	int failures = -1;
 	bool started_mmap = test_platform_concurrent_reads(
 		path, FILE_MODE_MMAP, 0, PAGE, sizeof first, first, second, &failures);
-	bool mmap_ok = started_mmap && failures == 0 &&
-				   memcmp(first, content, sizeof first) == 0 &&
-				   memcmp(second, content + PAGE, sizeof second) == 0;
+	bool mmap_ok =
+		started_mmap && failures == 0 &&
+		fun_memory_compare((Memory)(first), (Memory)(content), sizeof first)
+				.value == 0 &&
+		fun_memory_compare((Memory)(second), (Memory)(content + PAGE),
+						   sizeof second)
+				.value == 0;
 
-	memset(first, 0, sizeof first);
-	memset(second, 0, sizeof second);
+	fun_memory_copy((Memory)(const char[sizeof(first)]){ 0 }, (Memory)first,
+					sizeof(first));
+	fun_memory_copy((Memory)(const char[sizeof(second)]){ 0 }, (Memory)second,
+					sizeof(second));
 	failures = -1;
 	bool started_auto = test_platform_concurrent_reads(
 		path, FILE_MODE_AUTO, 0, PAGE, sizeof first, first, second, &failures);
-	bool auto_ok = started_auto && failures == 0 &&
-				   memcmp(first, content, sizeof first) == 0 &&
-				   memcmp(second, content + PAGE, sizeof second) == 0;
+	bool auto_ok =
+		started_auto && failures == 0 &&
+		fun_memory_compare((Memory)(first), (Memory)(content), sizeof first)
+				.value == 0 &&
+		fun_memory_compare((Memory)(second), (Memory)(content + PAGE),
+						   sizeof second)
+				.value == 0;
 
 	expect(mmap_ok, "concurrent_reads_mmap");
 	expect(auto_ok, "concurrent_reads_adaptive");
@@ -667,7 +690,7 @@ static void test_ring_strategy(void)
 
 	const char *path = "fh_ring.tmp";
 	const char *content = "ring strategy payload";
-	size_t length = strlen(content);
+	size_t length = (size_t)fun_string_length(content);
 	if (!write_direct(path, content, length)) {
 		expect(false, "ring_strategy");
 		return;
@@ -678,10 +701,13 @@ static void test_ring_strategy(void)
 		open_handle(&reader, path, FUN_FILE_READ, FILE_MODE_RING_BASED);
 	char buffer[32] = { 0 };
 	size_t got = 0;
-	bool ok = opened &&
-			  fun_error_is_ok(await_result(
-				  fun_file_read_at(&reader, 0, buffer, length, &got))) &&
-			  got == length && memcmp(buffer, content, length) == 0;
+	bool ok =
+		opened &&
+		fun_error_is_ok(
+			await_result(fun_file_read_at(&reader, 0, buffer, length, &got))) &&
+		got == length &&
+		fun_memory_compare((Memory)(buffer), (Memory)(content), length).value ==
+			0;
 	(void)await_result(fun_file_close(&reader));
 
 	const char *out = "fh_ring_write.tmp";
@@ -693,9 +719,12 @@ static void test_ring_strategy(void)
 		 fun_error_is_ok(
 			 await_result(fun_file_write_at(&writer, 0, content, length)));
 	(void)await_result(fun_file_close(&writer));
-	memset(buffer, 0, sizeof buffer);
-	ok = ok && read_direct(out, buffer, length) &&
-		 memcmp(buffer, content, length) == 0;
+	fun_memory_copy((Memory)(const char[sizeof(buffer)]){ 0 }, (Memory)buffer,
+					sizeof(buffer));
+	ok =
+		ok && read_direct(out, buffer, length) &&
+		fun_memory_compare((Memory)(buffer), (Memory)(content), length).value ==
+			0;
 	expect(ok, "ring_strategy");
 }
 
@@ -723,7 +752,8 @@ static void test_ring_append(void)
 
 	char buffer[16] = { 0 };
 	ok = ok && read_direct(path, buffer, 9) &&
-		 memcmp(buffer, "head-tail", 9) == 0;
+		 fun_memory_compare((Memory)(buffer), (Memory)("head-tail"), 9).value ==
+			 0;
 	expect(ok, "ring_append");
 }
 
@@ -746,7 +776,8 @@ static void test_one_shot_equivalence(void)
 					  .offset = 0 };
 	ok = ok &&
 		 fun_error_is_ok(await_result(fun_read_file_in_memory(read_all))) &&
-		 memcmp(buffer.value, "ABCDEFGH", 8) == 0;
+		 fun_memory_compare((Memory)(buffer.value), (Memory)("ABCDEFGH"), 8)
+				 .value == 0;
 
 	Read beyond = { .file_path = path,
 					.output = buffer.value,
@@ -780,7 +811,8 @@ static void test_one_shot_equivalence(void)
 	ok = ok &&
 		 fun_error_is_ok(await_result(fun_write_memory_to_file(write_inner)));
 	char after[8] = { 0 };
-	ok = ok && read_direct(path, after, 8) && memcmp(after, "XYZDEF", 6) == 0;
+	ok = ok && read_direct(path, after, 8) &&
+		 fun_memory_compare((Memory)(after), (Memory)("XYZDEF"), 6).value == 0;
 	fun_memory_free(&buffer.value);
 	fun_memory_free(&small.value);
 	expect(ok, "one_shot_equivalence");
@@ -836,7 +868,7 @@ static void test_one_shot_symlink_write(void)
 	bool ok = fun_error_is_ok(await_result(fun_write_memory_to_file(request)));
 	char buffer[8] = { 0 };
 	ok = ok && read_direct(target, buffer, 6) &&
-		 memcmp(buffer, "after!", 6) == 0;
+		 fun_memory_compare((Memory)(buffer), (Memory)("after!"), 6).value == 0;
 	expect(ok, "one_shot_symlink_write");
 }
 
@@ -877,10 +909,15 @@ int main(void)
 	test_platform_fixture_dir(fixture_dir, sizeof fixture_dir);
 
 	fun_console_write_line("file handle tests");
-	if (fixture_dir[0] != '\0') {
-		fun_console_write("fixtures: ");
-		fun_console_write_line(fixture_dir);
+	if (fixture_dir[0] == '\0') {
+		fun_console_write_line("FAIL: fixture directory unavailable");
+		fun_console_flush();
+		return 1;
 	}
+	fun_console_write("fixtures: ");
+	fun_console_write_line(fixture_dir);
+	expect(test_platform_fixture_path_drive_preserved(),
+		   "fixture_path_drive_preserved");
 
 	test_open_read_does_not_create();
 	test_open_invalid_flags();

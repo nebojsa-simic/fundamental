@@ -3,17 +3,24 @@
 #include "fundamental/async/async.h"
 #include "fundamental/error/error.h"
 #include "fundamental/file/file.h"
+#include "fundamental/filesystem/filesystem.h"
+#include "fundamental/filesystem/path.h"
 #include "fundamental/memory/memory.h"
+#include "fundamental/string/string.h"
 
-#include <stdio.h>
-#include <string.h>
+#include "../seam_path.h"
 #include <windows.h>
 
 bool test_platform_create_symlink(const char *target_path,
 								  const char *link_path)
 {
-	(void)DeleteFileA(link_path);
-	return CreateSymbolicLinkA(link_path, target_path,
+	wchar_t wide_target[MAX_PATH];
+	wchar_t wide_link[MAX_PATH];
+	if (!test_seam_utf8_to_wide(target_path, wide_target, MAX_PATH) ||
+		!test_seam_utf8_to_wide(link_path, wide_link, MAX_PATH))
+		return false;
+	(void)DeleteFileW(wide_link);
+	return CreateSymbolicLinkW(wide_link, wide_target,
 							   SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) !=
 		   0;
 }
@@ -89,8 +96,11 @@ bool test_platform_concurrent_reads(const char *path, FileMode mode,
 
 bool test_platform_second_writer_opens(const char *path)
 {
+	wchar_t wide_path[MAX_PATH];
+	if (!test_seam_utf8_to_wide(path, wide_path, MAX_PATH))
+		return false;
 	HANDLE writer =
-		CreateFileA(path, GENERIC_WRITE,
+		CreateFileW(wide_path, GENERIC_WRITE,
 					FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 					NULL, OPEN_EXISTING, 0, NULL);
 	if (writer == INVALID_HANDLE_VALUE)
@@ -101,10 +111,15 @@ bool test_platform_second_writer_opens(const char *path)
 
 bool test_platform_rename_while_open(const char *path, const char *renamed_path)
 {
-	return MoveFileExA(path, renamed_path, MOVEFILE_REPLACE_EXISTING) != 0;
+	wchar_t wide_path[MAX_PATH];
+	wchar_t wide_renamed[MAX_PATH];
+	if (!test_seam_utf8_to_wide(path, wide_path, MAX_PATH) ||
+		!test_seam_utf8_to_wide(renamed_path, wide_renamed, MAX_PATH))
+		return false;
+	return MoveFileExW(wide_path, wide_renamed, MOVEFILE_REPLACE_EXISTING) != 0;
 }
 
-static char g_fixture_dir[MAX_PATH];
+static char g_fixture_dir[MAX_PATH * 3 + 1];
 
 void test_platform_fixture_dir(char *path_out, size_t capacity)
 {
@@ -114,32 +129,62 @@ void test_platform_fixture_dir(char *path_out, size_t capacity)
 	g_fixture_dir[0] = '\0';
 
 	/* A per-run directory under %TEMP% keeps concurrent runs apart and keeps
-	   fixtures out of the source tree. GetTempFileNameA picks an unused name
+	   fixtures out of the source tree. GetTempFileNameW picks an unused name
 	   atomically; the file it creates is replaced by our directory. */
-	char temp[MAX_PATH];
-	DWORD length = GetTempPathA(MAX_PATH, temp);
+	wchar_t temp_wide[MAX_PATH];
+	DWORD length = GetTempPathW(MAX_PATH, temp_wide);
 	if (length == 0 || length >= MAX_PATH)
 		return;
-	if ((size_t)length + 40 >= capacity)
+	wchar_t unique_wide[MAX_PATH];
+	if (GetTempFileNameW(temp_wide, L"fhd", 0, unique_wide) == 0)
 		return;
-	char unique[MAX_PATH];
-	if (GetTempFileNameA(temp, "fhd", 0, unique) == 0)
+	(void)DeleteFileW(unique_wide);
+	char unique[MAX_PATH * 3 + 1];
+	if (!test_seam_wide_to_utf8(unique_wide, unique, sizeof unique) ||
+		fun_string_length(unique) >= capacity)
 		return;
-	(void)DeleteFileA(unique);
-	if (!CreateDirectoryA(unique, NULL))
+
+	char scratch[MAX_PATH * 3 + 1];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	Path dir_path;
+	if (!test_seam_path_from_cstr(unique, &dir_path, scratch, sizeof scratch,
+								  components) ||
+		fun_error_is_error(fun_filesystem_create_directory(dir_path)))
 		return;
-	DWORD attributes = GetFileAttributesA(unique);
-	if (attributes == INVALID_FILE_ATTRIBUTES ||
-		(attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-		(void)RemoveDirectoryA(unique);
+	char rendered[MAX_PATH * 3 + 1];
+	if (fun_error_is_error(
+			fun_path_to_string(dir_path, rendered, sizeof rendered)) ||
+		fun_string_length(rendered) < 3 || rendered[0] != unique[0] ||
+		rendered[1] != ':' || rendered[2] != '\\' ||
+		fun_string_compare(rendered, unique) != 0) {
+		(void)fun_filesystem_remove_directory(dir_path);
 		return;
 	}
-	if (!SetCurrentDirectoryA(unique)) {
-		(void)RemoveDirectoryA(unique);
+	if (!SetCurrentDirectoryW(unique_wide)) {
+		(void)fun_filesystem_remove_directory(dir_path);
 		return;
 	}
-	(void)snprintf(g_fixture_dir, sizeof g_fixture_dir, "%s", unique);
-	(void)snprintf(path_out, capacity, "%s", g_fixture_dir);
+	fun_string_copy(unique, g_fixture_dir, sizeof g_fixture_dir);
+	fun_string_copy(g_fixture_dir, path_out, capacity);
+}
+
+bool test_platform_fixture_path_drive_preserved(void)
+{
+	if (g_fixture_dir[0] == '\0')
+		return false;
+	char scratch[MAX_PATH * 3 + 1];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	Path dir_path;
+	if (!test_seam_path_from_cstr(g_fixture_dir, &dir_path, scratch,
+								  sizeof scratch, components))
+		return false;
+	char rendered[MAX_PATH * 3 + 1];
+	if (fun_error_is_error(
+			fun_path_to_string(dir_path, rendered, sizeof rendered)))
+		return false;
+	return fun_string_compare(rendered, g_fixture_dir) == 0 &&
+		   fun_string_length(rendered) >= 3 && rendered[1] == ':' &&
+		   rendered[2] == '\\';
 }
 
 void test_platform_cleanup_fixtures(void)
@@ -147,27 +192,57 @@ void test_platform_cleanup_fixtures(void)
 	if (g_fixture_dir[0] == '\0')
 		return;
 
-	char temp[MAX_PATH];
-	if (GetTempPathA(MAX_PATH, temp) != 0)
-		(void)SetCurrentDirectoryA(temp);
+	wchar_t temp_wide[MAX_PATH];
+	if (GetTempPathW(MAX_PATH, temp_wide) != 0)
+		(void)SetCurrentDirectoryW(temp_wide);
 
-	char pattern[MAX_PATH];
-	(void)snprintf(pattern, sizeof pattern, "%s\\*", g_fixture_dir);
-	WIN32_FIND_DATAA entry;
-	HANDLE find = FindFirstFileA(pattern, &entry);
-	if (find != INVALID_HANDLE_VALUE) {
-		do {
-			if (strcmp(entry.cFileName, ".") == 0 ||
-				strcmp(entry.cFileName, "..") == 0)
-				continue;
-			char file[MAX_PATH];
-			(void)snprintf(file, sizeof file, "%s\\%s", g_fixture_dir,
-						   entry.cFileName);
-			(void)DeleteFileA(file);
-		} while (FindNextFileA(find, &entry));
-		FindClose(find);
+	char scratch[MAX_PATH * 3 + 1];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	Path dir_path;
+	if (test_seam_path_from_cstr(g_fixture_dir, &dir_path, scratch,
+								 sizeof scratch, components)) {
+		char listing[4096];
+		listing[0] = '\0';
+		if (fun_error_is_ok(fun_filesystem_list_directory(dir_path, listing))) {
+			StringLength length = fun_string_length(listing);
+			StringPosition pos = 0;
+			while (pos < (StringPosition)length) {
+				StringPosition newline =
+					fun_string_index_of(listing, "\n", pos);
+				StringLength line_length =
+					(newline < 0) ? length - (StringLength)pos :
+									(StringLength)newline - (StringLength)pos;
+				char line[1024];
+				if (line_length > 0 &&
+					fun_error_is_ok(fun_string_substring(listing, (size_t)pos,
+														 (size_t)line_length,
+														 line, sizeof line)
+										.error)) {
+					StringPosition tab = fun_string_index_of(line, "\t", 0);
+					if (tab >= 0) {
+						char file[MAX_PATH * 3 + 1];
+						StringTemplateParam params[] = {
+							{ "dir", { .stringValue = g_fixture_dir } },
+							{ "name", { .stringValue = line + tab + 1 } }
+						};
+						wchar_t wide_file[MAX_PATH * 2];
+						if (fun_error_is_ok(
+								fun_string_template("${dir}\\${name}", params,
+													2, file, sizeof file)
+									.error) &&
+							test_seam_utf8_to_wide(file, wide_file,
+												   sizeof wide_file /
+													   sizeof wide_file[0]))
+							(void)DeleteFileW(wide_file);
+					}
+				}
+				if (newline < 0)
+					break;
+				pos = newline + 1;
+			}
+		}
+		(void)fun_filesystem_remove_directory(dir_path);
 	}
-	(void)RemoveDirectoryA(g_fixture_dir);
 	g_fixture_dir[0] = '\0';
 }
 
@@ -207,7 +282,8 @@ TestCaseOutcome test_platform_unknown_size_read(const char *scratch_path)
 		wrote &&
 		fun_error_is_ok(fun_async_await_result(
 			fun_file_read_at(&handle, 0, buffer, sizeof buffer, &got), -1)) &&
-		got == 4 && memcmp(buffer, "data", 4) == 0;
+		got == 4 &&
+		fun_memory_compare((Memory)(buffer), (Memory)("data"), 4).value == 0;
 	if (opened)
 		(void)fun_async_await_result(fun_file_close(&handle), -1);
 	CloseHandle(server);

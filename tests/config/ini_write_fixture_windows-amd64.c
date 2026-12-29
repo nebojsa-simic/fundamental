@@ -8,22 +8,24 @@
 #include <accctrl.h>
 
 #include <stdint.h>
-#include <stdio.h>
-#include <string.h>
+
+#include "fundamental/filesystem/filesystem.h"
+#include "fundamental/filesystem/path.h"
+#include "fundamental/memory/memory.h"
+#include "fundamental/string/string.h"
 
 #include "../../arch/file/windows-amd64/fileHandle.h"
+#include "../seam_path.h"
 #include "platform_tests.h"
+
+static int seam_join(char *out, size_t out_size, const char *a, const char *b)
+{
+	return fun_error_is_ok(fun_string_join(a, b, out, out_size).error);
+}
 
 #ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
 #define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
 #endif
-
-static int win_utf8_to_wide(const char *path, wchar_t *out, size_t capacity)
-{
-	if (!path || !out || capacity == 0)
-		return 0;
-	return MultiByteToWideChar(CP_UTF8, 0, path, -1, out, (int)capacity) != 0;
-}
 
 static int win_token_elevated(void)
 {
@@ -48,27 +50,28 @@ int fun_test_ini_write_can_symlink(void)
 	static int probed = -1;
 	if (probed >= 0)
 		return probed;
-	char dir[MAX_PATH];
-	DWORD n = GetTempPathA(MAX_PATH, dir);
-	if (n == 0 || n >= MAX_PATH) {
+	char dir[MAX_PATH * 3 + 1];
+	if (!test_seam_get_temp_path_utf8(dir, sizeof dir)) {
 		probed = 0;
 		return probed;
 	}
-	char link[MAX_PATH];
-	int m = snprintf(link, sizeof(link), "%sfun_symlink_probe_%lu.tmp", dir,
-					 (unsigned long)GetCurrentProcessId());
-	if (m <= 0 || (size_t)m >= sizeof(link)) {
+	char link[1024];
+	char pid_text[32];
+	char part[1024];
+	char part2[1024];
+	if (fun_error_is_error(fun_string_from_int((int64_t)GetCurrentProcessId(),
+											   10, pid_text, sizeof(pid_text))
+							   .error) ||
+		!seam_join(part, sizeof(part), dir, "fun_symlink_probe_") ||
+		!seam_join(part2, sizeof(part2), part, pid_text) ||
+		!seam_join(link, sizeof(link), part2, ".tmp")) {
 		probed = 0;
 		return probed;
 	}
-	DeleteFileA(link);
-	int ok = 0;
-	if (CreateSymbolicLinkA(link, "fun_symlink_probe_target", 0x2))
-		ok = 1;
-	else if (CreateSymbolicLinkA(link, "fun_symlink_probe_target", 0))
-		ok = 1;
+	(void)test_seam_delete_file_utf8(link);
+	int ok = fun_test_ini_write_make_symlink("fun_symlink_probe_target", link);
 	if (ok)
-		DeleteFileA(link);
+		(void)test_seam_delete_file_utf8(link);
 	probed = ok;
 	return probed;
 }
@@ -85,17 +88,16 @@ int fun_test_ini_write_can_foreign_owner(void)
 
 int fun_test_ini_write_path_exists(const char *path)
 {
-	if (!path)
+	if (!path || path[0] == '\0')
 		return 0;
-	wchar_t wide[MAX_PATH];
-	if (!win_utf8_to_wide(path, wide, MAX_PATH))
+	char scratch[1024];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	Path parsed;
+	if (!test_seam_path_from_cstr(path, &parsed, scratch, sizeof(scratch),
+								  components))
 		return 0;
-	WIN32_FIND_DATAW data;
-	HANDLE find = FindFirstFileW(wide, &data);
-	if (find == INVALID_HANDLE_VALUE)
-		return 0;
-	FindClose(find);
-	return 1;
+	boolResult result = fun_path_exists(parsed);
+	return fun_error_is_ok(result.error) && result.value;
 }
 
 int fun_test_ini_write_make_scratch_dir(const char *name, char *out,
@@ -103,13 +105,21 @@ int fun_test_ini_write_make_scratch_dir(const char *name, char *out,
 {
 	if (!name || !out || out_size == 0)
 		return 0;
-	char temp[MAX_PATH];
-	DWORD n = GetTempPathA(MAX_PATH, temp);
-	if (n == 0 || n >= MAX_PATH)
-		temp[0] = '\0';
-	int m = snprintf(out, out_size, "%sfuniint_%s_%lu", temp, name,
-					 (unsigned long)GetCurrentProcessId());
-	if (m <= 0 || (size_t)m >= out_size)
+	char temp[MAX_PATH * 3 + 1];
+	if (!test_seam_get_temp_path_utf8(temp, sizeof temp))
+		return 0;
+	char pid_text[32];
+	char part[1024];
+	char part2[1024];
+	char part3[1024];
+	if (fun_error_is_error(fun_string_from_int((int64_t)GetCurrentProcessId(),
+											   10, pid_text, sizeof(pid_text))
+							   .error))
+		return 0;
+	if (!seam_join(part, sizeof(part), temp, "funiint_") ||
+		!seam_join(part2, sizeof(part2), part, name) ||
+		!seam_join(part3, sizeof(part3), part2, "_") ||
+		!seam_join(out, out_size, part3, pid_text))
 		return 0;
 	(void)fun_test_ini_write_remove_tree(out);
 	return fun_test_ini_write_make_dir(out);
@@ -117,75 +127,123 @@ int fun_test_ini_write_make_scratch_dir(const char *name, char *out,
 
 int fun_test_ini_write_make_dir(const char *path)
 {
-	if (!path)
+	if (!path || path[0] == '\0')
 		return 0;
-	wchar_t wide[MAX_PATH];
-	if (!win_utf8_to_wide(path, wide, MAX_PATH))
+	char scratch[1024];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	Path parsed;
+	if (!test_seam_path_from_cstr(path, &parsed, scratch, sizeof(scratch),
+								  components))
 		return 0;
-	if (CreateDirectoryW(wide, NULL))
-		return 1;
-	return GetLastError() == ERROR_ALREADY_EXISTS;
+	return fun_error_is_ok(fun_filesystem_create_directory(parsed));
 }
 
 static int fun_test_ini_write_make_dirs(const char *path)
 {
-	if (!path || path[0] == '\0')
-		return 0;
-	char buffer[1024];
-	size_t len = strlen(path);
-	if (len >= sizeof(buffer))
-		return 0;
-	memcpy(buffer, path, len + 1);
-	for (size_t i = 1; i <= len; i++) {
-		if (buffer[i] == '/' || buffer[i] == '\\') {
-			char saved = buffer[i];
-			buffer[i] = '\0';
-			if (!fun_test_ini_write_make_dir(buffer)) {
-				DWORD err = GetLastError();
-				if (err != ERROR_ALREADY_EXISTS)
-					return 0;
-			}
-			buffer[i] = saved;
-		}
-	}
 	return fun_test_ini_write_make_dir(path);
 }
 
-static int win_remove_path(const wchar_t *wide)
+#define SEAM_REMOVE_MAX_DIRS 128
+
+static int win_remove_tree_path(const char *path)
 {
+	if (!path || path[0] == '\0')
+		return 0;
+	wchar_t wide[MAX_PATH];
+	if (!test_seam_utf8_to_wide(path, wide, MAX_PATH))
+		return 0;
 	DWORD attrs = GetFileAttributesW(wide);
 	if (attrs == INVALID_FILE_ATTRIBUTES) {
 		DWORD err = GetLastError();
 		return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
 	}
-	if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
-		if (attrs & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN |
-					 FILE_ATTRIBUTE_SYSTEM))
-			SetFileAttributesW(wide, FILE_ATTRIBUTE_NORMAL |
-										 FILE_ATTRIBUTE_DIRECTORY);
-		wchar_t pattern[MAX_PATH];
-		int n = swprintf(pattern, MAX_PATH, L"%ls\\*", wide);
-		if (n > 0 && n < MAX_PATH) {
-			WIN32_FIND_DATAW data;
-			HANDLE find = FindFirstFileW(pattern, &data);
-			if (find != INVALID_HANDLE_VALUE) {
-				do {
-					if (wcscmp(data.cFileName, L".") == 0 ||
-						wcscmp(data.cFileName, L"..") == 0)
-						continue;
-					wchar_t child[MAX_PATH];
-					int m = swprintf(child, MAX_PATH, L"%ls\\%ls", wide,
-									 data.cFileName);
-					if (m > 0 && m < MAX_PATH)
-						(void)win_remove_path(child);
-				} while (FindNextFileW(find, &data));
-				FindClose(find);
+	if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+		SetFileAttributesW(wide, FILE_ATTRIBUTE_NORMAL);
+		return DeleteFileW(wide) != 0;
+	}
+	if (attrs & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN |
+				 FILE_ATTRIBUTE_SYSTEM))
+		SetFileAttributesW(wide,
+						   FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_DIRECTORY);
+
+	char scratch[1024];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	Path root;
+	if (!test_seam_path_from_cstr(path, &root, scratch, sizeof(scratch),
+								  components))
+		return 0;
+
+	static char dirs[SEAM_REMOVE_MAX_DIRS][1024];
+	int dir_count = 0;
+	fun_string_copy(path, dirs[dir_count], sizeof(dirs[dir_count]));
+	dir_count++;
+
+	MemoryResult work = fun_memory_allocate(fun_filesystem_walk_memory_size());
+	if (fun_error_is_error(work.error))
+		return 0;
+	int ok = 1;
+	FunWalkState state;
+	if (fun_error_is_ok(fun_filesystem_walk_init(&state, work.value, root))) {
+		FileEntry entry;
+		boolResult next;
+		while ((next = fun_filesystem_walk_next(&state, &entry, false)).value) {
+			char entry_path[1024];
+			if (fun_error_is_error(fun_path_to_string(entry.path, entry_path,
+													  sizeof(entry_path)))) {
+				ok = 0;
+				continue;
+			}
+			String entry_text = entry_path;
+			char shifted_path[1024];
+			StringLength entry_len = fun_string_length(entry_path);
+			if (entry_len >= 3 && entry_path[0] == '\\' &&
+				entry_path[1] != '\\' && entry_path[2] == ':') {
+				if (fun_error_is_error(fun_string_substring(
+										   entry_path, 1, (size_t)entry_len - 1,
+										   shifted_path, sizeof(shifted_path))
+										   .error)) {
+					ok = 0;
+					continue;
+				}
+				entry_text = shifted_path;
+			}
+			wchar_t wide_entry[MAX_PATH];
+			if (!test_seam_utf8_to_wide(entry_text, wide_entry, MAX_PATH)) {
+				ok = 0;
+				continue;
+			}
+			if (entry.is_directory) {
+				SetFileAttributesW(wide_entry, FILE_ATTRIBUTE_NORMAL |
+												   FILE_ATTRIBUTE_DIRECTORY);
+				if (dir_count < SEAM_REMOVE_MAX_DIRS) {
+					fun_string_copy(entry_text, dirs[dir_count],
+									sizeof(dirs[dir_count]));
+					dir_count++;
+				} else {
+					ok = 0;
+				}
+			} else {
+				SetFileAttributesW(wide_entry, FILE_ATTRIBUTE_NORMAL);
+				if (!DeleteFileW(wide_entry))
+					ok = 0;
 			}
 		}
-		return RemoveDirectoryW(wide) != 0;
+		fun_filesystem_walk_close(&state);
+	} else {
+		ok = 0;
 	}
-	SetFileAttributesW(wide, FILE_ATTRIBUTE_NORMAL);
-	return DeleteFileW(wide) != 0;
+	fun_memory_free(&work.value);
+
+	for (int i = dir_count - 1; i >= 0; i--) {
+		char dir_scratch[1024];
+		const char *dir_components[FUN_PATH_MAX_COMPONENTS];
+		Path dir_path;
+		if (!test_seam_path_from_cstr(dirs[i], &dir_path, dir_scratch,
+									  sizeof(dir_scratch), dir_components) ||
+			!fun_error_is_ok(fun_filesystem_remove_directory(dir_path)))
+			ok = 0;
+	}
+	return ok;
 }
 
 int fun_test_ini_write_remove_tree(const char *path)
@@ -193,10 +251,10 @@ int fun_test_ini_write_remove_tree(const char *path)
 	if (!path)
 		return 0;
 	wchar_t wide[MAX_PATH];
-	if (!win_utf8_to_wide(path, wide, MAX_PATH))
+	if (!test_seam_utf8_to_wide(path, wide, MAX_PATH))
 		return 0;
 	SetFileAttributesW(wide, FILE_ATTRIBUTE_NORMAL);
-	return win_remove_path(wide);
+	return win_remove_tree_path(path);
 }
 
 static SID *win_everyone_sid(SID *storage, DWORD *size)
@@ -211,7 +269,7 @@ static int win_set_dacl(const char *path, int deny_read_or_write,
 						int readonly_dir)
 {
 	wchar_t wide[MAX_PATH];
-	if (!win_utf8_to_wide(path, wide, MAX_PATH))
+	if (!test_seam_utf8_to_wide(path, wide, MAX_PATH))
 		return 0;
 	SID sid_storage;
 	DWORD sid_size = 0;
@@ -320,8 +378,8 @@ int fun_test_ini_write_make_symlink(const char *target, const char *link_path)
 		return 0;
 	wchar_t wide_target[MAX_PATH];
 	wchar_t wide_link[MAX_PATH];
-	if (!win_utf8_to_wide(target, wide_target, MAX_PATH) ||
-		!win_utf8_to_wide(link_path, wide_link, MAX_PATH))
+	if (!test_seam_utf8_to_wide(target, wide_target, MAX_PATH) ||
+		!test_seam_utf8_to_wide(link_path, wide_link, MAX_PATH))
 		return 0;
 	if (CreateSymbolicLinkW(wide_link, wide_target, 0x2))
 		return 1;
@@ -333,7 +391,7 @@ int fun_test_ini_write_make_hidden_dacl(const char *path)
 	if (!path)
 		return 0;
 	wchar_t wide[MAX_PATH];
-	if (!win_utf8_to_wide(path, wide, MAX_PATH))
+	if (!test_seam_utf8_to_wide(path, wide, MAX_PATH))
 		return 0;
 	SID sid_storage;
 	DWORD sid_size = 0;
@@ -366,7 +424,7 @@ static int win_set_single_ace_dacl(const char *path, DWORD mask,
 	if (!path)
 		return 0;
 	wchar_t wide[MAX_PATH];
-	if (!win_utf8_to_wide(path, wide, MAX_PATH))
+	if (!test_seam_utf8_to_wide(path, wide, MAX_PATH))
 		return 0;
 	SID sid_storage;
 	DWORD sid_size = 0;
@@ -403,7 +461,7 @@ int fun_test_ini_write_make_alt_dacl(const char *path)
 	if (!path)
 		return 0;
 	wchar_t wide[MAX_PATH];
-	if (!win_utf8_to_wide(path, wide, MAX_PATH))
+	if (!test_seam_utf8_to_wide(path, wide, MAX_PATH))
 		return 0;
 	SID sid_storage;
 	DWORD sid_size = 0;
@@ -437,7 +495,7 @@ int fun_test_ini_write_check_hidden_dacl(const char *path)
 	if (!path)
 		return 0;
 	wchar_t wide[MAX_PATH];
-	if (!win_utf8_to_wide(path, wide, MAX_PATH))
+	if (!test_seam_utf8_to_wide(path, wide, MAX_PATH))
 		return 0;
 	DWORD attrs = GetFileAttributesW(wide);
 	if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_HIDDEN))
@@ -515,8 +573,8 @@ int fun_test_ini_write_dacl_equal(const char *first, const char *second)
 		return 0;
 	wchar_t first_wide[MAX_PATH];
 	wchar_t second_wide[MAX_PATH];
-	if (!win_utf8_to_wide(first, first_wide, MAX_PATH) ||
-		!win_utf8_to_wide(second, second_wide, MAX_PATH))
+	if (!test_seam_utf8_to_wide(first, first_wide, MAX_PATH) ||
+		!test_seam_utf8_to_wide(second, second_wide, MAX_PATH))
 		return 0;
 	PACL first_dacl = NULL;
 	PACL second_dacl = NULL;
@@ -546,12 +604,12 @@ int fun_test_ini_write_make_near_limit_dir(const char *base_dir,
 {
 	if (!base_dir || !out || out_size == 0)
 		return 0;
-	size_t base_len = strlen(base_dir);
+	size_t base_len = (size_t)fun_string_length(base_dir);
 	if (base_len == 0 || base_len >= target_len || target_len + 1 > out_size ||
 		target_len + 1 >= 1024)
 		return 0;
 	size_t pos = base_len;
-	memcpy(out, base_dir, base_len);
+	fun_memory_copy((Memory)base_dir, (Memory)out, base_len);
 	if (out[pos - 1] != '/' && out[pos - 1] != '\\') {
 		if (pos + 1 > target_len)
 			return 0;
@@ -596,7 +654,7 @@ static int candidate_prefix_len(const char *target_path, size_t *prefix_len)
 {
 	if (!target_path)
 		return 0;
-	size_t len = strlen(target_path);
+	size_t len = (size_t)fun_string_length(target_path);
 	size_t last = 0;
 	int found = 0;
 	for (size_t i = 0; i < len; i++) {
@@ -628,10 +686,31 @@ int fun_test_ini_write_candidate_path(const char *target_path, unsigned attempt,
 	if (!out || !candidate_prefix_len(target_path, &prefix_len))
 		return 0;
 	uint64_t pid = (uint64_t)GetCurrentProcessId();
-	if (prefix_len >= out_size)
+	if (prefix_len >= out_size || prefix_len >= 1024)
 		return 0;
-	int n = snprintf(out, out_size, "%.*s.funi-%llu-%u.tmp", (int)prefix_len,
-					 target_path, (unsigned long long)pid, attempt);
-	return n > 0 && (size_t)n < out_size &&
-		   (size_t)n == fun_test_ini_write_candidate_len(target_path, attempt);
+	char prefix[1024];
+	fun_memory_copy((Memory)target_path, (Memory)prefix, prefix_len);
+	prefix[prefix_len] = '\0';
+	char pid_text[32];
+	char attempt_text[32];
+	char part1[1024];
+	char part2[1024];
+	char part3[1024];
+	char part4[1024];
+	if (fun_error_is_error(
+			fun_string_from_int((int64_t)pid, 10, pid_text, sizeof(pid_text))
+				.error) ||
+		fun_error_is_error(fun_string_from_int((int64_t)attempt, 10,
+											   attempt_text,
+											   sizeof(attempt_text))
+							   .error))
+		return 0;
+	if (!seam_join(part1, sizeof(part1), prefix, ".funi-") ||
+		!seam_join(part2, sizeof(part2), part1, pid_text) ||
+		!seam_join(part3, sizeof(part3), part2, "-") ||
+		!seam_join(part4, sizeof(part4), part3, attempt_text) ||
+		!seam_join(out, out_size, part4, ".tmp"))
+		return 0;
+	return fun_string_length(out) ==
+		   fun_test_ini_write_candidate_len(target_path, attempt);
 }

@@ -1,0 +1,29 @@
+#include <windows.h>
+#include <winsock2.h>
+#include "windows.h"
+#include <aclapi.h>
+#include <accctrl.h>
+extern int fun_platform_get_executable_dir(char *, unsigned long);
+int seam_windows(void) {
+    SetEnvironmentVariableA("A", "B");
+    (void)GetEnvironmentVariableA("A", 0, 0);
+    SetCurrentDirectoryA(".");
+    char b[MAX_PATH]; (void)GetTempPathA(MAX_PATH, b);
+    (void)GetTempFileNameA(".", "pre", 0, b);
+    (void)MoveFileA("a", "b");
+    (void)MoveFileExA("a", "b", MOVEFILE_REPLACE_EXISTING);
+    (void)CreateNamedPipeA("\\\\.\\pipe\\x", PIPE_ACCESS_DUPLEX, 0, 1, 1, 1, 0, 0);
+    HANDLE h = CreateFileA("x", GENERIC_WRITE, 0, 0, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    (void)DeleteFileA("x");
+    (void)CreateSymbolicLinkA("l", "t", 0);
+    ACL acl;
+    (void)InitializeAcl(&acl, 1, ACL_REVISION);
+    (void)AddAccessAllowedAceEx(&acl, ACL_REVISION, 0, FILE_ALL_ACCESS, 0);
+    (void)SetNamedSecurityInfoA("x", SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, 0, 0, &acl, 0);
+    (void)GetFileAttributesA("x");
+    Sleep(1);
+    (void)CreateThread(0, 0, 0, 0, 0, 0);
+    (void)fun_platform_get_executable_dir("", 0);
+    return 0;
+}

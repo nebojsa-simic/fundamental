@@ -1,0 +1,4 @@
+static const char *doc = "/home//user///documents printf( assert(";
+static const char *pem = "-----BEGIN CERTIFICATE-----\n//oKCU\n/*not comment\nprintf(\n-----END CERTIFICATE-----\n";
+/* unmatched " quote in a comment */
+int f(void) { return printf("x"); }
