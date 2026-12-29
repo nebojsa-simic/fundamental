@@ -905,7 +905,7 @@ static void test_platform_cancelled_ring(void)
 
 int main(void)
 {
-	char fixture_dir[128];
+	char fixture_dir[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
 	test_platform_fixture_dir(fixture_dir, sizeof fixture_dir);
 
 	fun_console_write_line("file handle tests");
@@ -918,6 +918,14 @@ int main(void)
 	fun_console_write_line(fixture_dir);
 	expect(test_platform_fixture_path_drive_preserved(),
 		   "fixture_path_drive_preserved");
+
+	char probe_path[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+	TestCaseOutcome probe_outcome =
+		test_platform_fixture_long_path_probe(probe_path, sizeof probe_path);
+	if (probe_outcome == TEST_CASE_SKIP)
+		skip("fixture_long_non_ascii_path", "temp root cannot host long path");
+	else
+		expect(probe_outcome == TEST_CASE_PASS, "fixture_long_non_ascii_path");
 
 	test_open_read_does_not_create();
 	test_open_invalid_flags();

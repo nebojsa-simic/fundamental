@@ -105,7 +105,65 @@ bool test_platform_rename_while_open(const char *path, const char *renamed_path)
 	return rename(path, renamed_path) == 0;
 }
 
-static char g_fixture_dir[256];
+static char g_fixture_dir[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+
+static void fixture_remove_directory(const char *path)
+{
+	if (!path || path[0] == '\0')
+		return;
+	char scratch[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+	const char *components[FUN_PATH_MAX_COMPONENTS];
+	Path dir_path = { .components = components,
+					  .count = 0,
+					  .is_absolute = false,
+					  .capacity = FUN_PATH_MAX_COMPONENTS };
+	if (fun_error_is_ok(
+			fun_path_from_cstr(path, scratch, sizeof scratch, &dir_path)))
+		(void)fun_filesystem_remove_directory(dir_path);
+}
+
+/*
+ * Shared fixture-child helper for test_platform_fixture_dir and the probe:
+ * build root + "/" + prefix + XXXXXX without fun_string_template, reject before
+ * mkdtemp when the template length does not fit capacity, create the unique
+ * directory and copy the created path into path_out with checked copies.
+ */
+static bool fixture_create_child(const char *root, const char *prefix,
+								 char *path_out, size_t capacity)
+{
+	if (capacity > 0 && path_out)
+		path_out[0] = '\0';
+	char with_separator[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+	voidResult separator_join =
+		fun_string_join(root, "/", with_separator, sizeof with_separator);
+	if (fun_error_is_error(separator_join.error))
+		return false;
+	char with_prefix[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+	voidResult prefix_join = fun_string_join(with_separator, prefix,
+											 with_prefix, sizeof with_prefix);
+	if (fun_error_is_error(prefix_join.error))
+		return false;
+	char template_name[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+	voidResult suffix_join = fun_string_join(
+		with_prefix, "XXXXXX", template_name, sizeof template_name);
+	if (fun_error_is_error(suffix_join.error))
+		return false;
+	/* mkdtemp preserves the template length, so reject before creating a
+	   directory when the rendered path cannot fit the caller's buffer. */
+	if (fun_string_length(template_name) >= capacity)
+		return false;
+	char *created = mkdtemp(template_name);
+	if (!created)
+		return false;
+	if (fun_error_is_error(
+			fun_string_copy(created, path_out, capacity).error)) {
+		fixture_remove_directory(created);
+		if (capacity > 0 && path_out)
+			path_out[0] = '\0';
+		return false;
+	}
+	return true;
+}
 
 void test_platform_fixture_dir(char *path_out, size_t capacity)
 {
@@ -113,18 +171,25 @@ void test_platform_fixture_dir(char *path_out, size_t capacity)
 		path_out[0] = '\0';
 	g_fixture_dir[0] = '\0';
 
-	char template[] = "/tmp/fundamental-filehandle.XXXXXX";
-	char *created = mkdtemp(template);
-	if (!created || chdir(created) != 0)
+	if (!fixture_create_child("/tmp", "fundamental-filehandle.", path_out,
+							  capacity))
 		return;
-	if (capacity > 0) {
-		size_t length = (size_t)fun_string_length(created);
-		if (length >= capacity)
-			length = capacity - 1;
-		fun_memory_copy((Memory)created, (Memory)path_out, length);
-		path_out[length] = '\0';
+	if (chdir(path_out) != 0) {
+		fixture_remove_directory(path_out);
+		if (capacity > 0)
+			path_out[0] = '\0';
+		return;
 	}
-	fun_string_copy(created, g_fixture_dir, sizeof g_fixture_dir);
+	if (fun_error_is_error(
+			fun_string_copy(path_out, g_fixture_dir, sizeof g_fixture_dir)
+				.error)) {
+		(void)chdir("/");
+		fixture_remove_directory(path_out);
+		if (capacity > 0)
+			path_out[0] = '\0';
+		g_fixture_dir[0] = '\0';
+		return;
+	}
 }
 
 bool test_platform_fixture_path_drive_preserved(void)
@@ -138,7 +203,7 @@ void test_platform_cleanup_fixtures(void)
 		return;
 
 	(void)chdir("/");
-	char scratch[512];
+	char scratch[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
 	const char *components[FUN_PATH_MAX_COMPONENTS];
 	Path dir_path = { .components = components,
 					  .count = 0,
@@ -165,15 +230,16 @@ void test_platform_cleanup_fixtures(void)
 										.error)) {
 					StringPosition tab = fun_string_index_of(line, "\t", 0);
 					if (tab >= 0) {
-						char path[512];
-						StringTemplateParam params[] = {
-							{ "dir", { .stringValue = g_fixture_dir } },
-							{ "name", { .stringValue = line + tab + 1 } }
-						};
-						if (fun_error_is_ok(
-								fun_string_template("${dir}/${name}", params, 2,
-													path, sizeof path)
-									.error))
+						char with_slash[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+						char path[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+						if (fun_error_is_ok(fun_string_join(g_fixture_dir, "/",
+															with_slash,
+															sizeof with_slash)
+												.error) &&
+							fun_error_is_ok(fun_string_join(with_slash,
+															line + tab + 1,
+															path, sizeof path)
+												.error))
 							(void)unlink(path);
 					}
 				}
@@ -185,6 +251,154 @@ void test_platform_cleanup_fixtures(void)
 		(void)fun_filesystem_remove_directory(dir_path);
 	}
 	g_fixture_dir[0] = '\0';
+}
+
+#define PROBE_ROOT_PREFIX "fhprobe-"
+#define PROBE_ROOT_SUFFIX "-dir"
+#define PROBE_CONTROL_CHILD "control"
+#define PROBE_CHILD_PREFIX "fixture."
+/* U+3042 HIRAGANA LETTER A: 3 UTF-8 bytes. 48 repeats with the ASCII
+   prefix/suffix make a 156-byte component (within NAME_MAX) and a full
+   fixture path well above 128 UTF-8 bytes under the fixed /tmp root. */
+#define PROBE_REPEAT 48
+static const char PROBE_CHAR_UTF8[] = "\xE3\x81\x82";
+
+static bool probe_append_component(char *out, size_t out_size, size_t repeat)
+{
+	size_t prefix_length = (size_t)fun_string_length(PROBE_ROOT_PREFIX);
+	size_t suffix_length = (size_t)fun_string_length(PROBE_ROOT_SUFFIX);
+	size_t char_length = (size_t)fun_string_length(PROBE_CHAR_UTF8);
+	if (prefix_length + repeat * char_length + suffix_length >= out_size)
+		return false;
+	if (fun_error_is_error(
+			fun_string_copy(PROBE_ROOT_PREFIX, out, out_size).error))
+		return false;
+	size_t position = prefix_length;
+	for (size_t i = 0; i < repeat; i++) {
+		if (fun_error_is_error(fun_memory_copy((Memory)PROBE_CHAR_UTF8,
+											   (Memory)(out + position),
+											   char_length)
+								   .error))
+			return false;
+		position += char_length;
+	}
+	return fun_error_is_ok(
+		fun_string_copy(PROBE_ROOT_SUFFIX, out + position, out_size - position)
+			.error);
+}
+
+static bool probe_join_path(char *out, size_t out_size, const char *left,
+							const char *right, char separator)
+{
+	char base[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+	char separator_text[2] = { separator, '\0' };
+	size_t left_length = (size_t)fun_string_length(left);
+	if (left_length > 0 && left[left_length - 1] == separator) {
+		if (fun_error_is_error(fun_string_copy(left, base, sizeof base).error))
+			return false;
+	} else {
+		if (fun_error_is_error(
+				fun_string_join(left, separator_text, base, sizeof base).error))
+			return false;
+	}
+	return fun_error_is_ok(fun_string_join(base, right, out, out_size).error);
+}
+
+TestCaseOutcome test_platform_fixture_long_path_probe(char *path_out,
+													  size_t capacity)
+{
+	if (capacity > 0)
+		path_out[0] = '\0';
+	if (capacity < TEST_PLATFORM_FIXTURE_PATH_MIN_CAPACITY)
+		return TEST_CASE_FAIL;
+
+	TestCaseOutcome outcome = TEST_CASE_SKIP;
+	char base[] = "/tmp/fundamental-filehandle-probe.XXXXXX";
+	char control_path[TEST_PLATFORM_FIXTURE_PATH_CAPACITY] = { 0 };
+	char root_path[TEST_PLATFORM_FIXTURE_PATH_CAPACITY] = { 0 };
+	char fixture_path[TEST_PLATFORM_FIXTURE_PATH_CAPACITY] = { 0 };
+
+	if (!mkdtemp(base)) {
+		base[0] = '\0';
+		goto cleanup;
+	}
+
+	/* Precondition (a): a short-ASCII control child under the unique base
+	   proves /tmp is writable and the library path pipeline works. */
+	if (!probe_join_path(control_path, sizeof control_path, base,
+						 PROBE_CONTROL_CHILD, '/')) {
+		outcome = TEST_CASE_FAIL;
+		goto cleanup;
+	}
+	{
+		char control_scratch[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+		const char *control_components[FUN_PATH_MAX_COMPONENTS];
+		Path control_dir = { .components = control_components,
+							 .count = 0,
+							 .is_absolute = false,
+							 .capacity = FUN_PATH_MAX_COMPONENTS };
+		char rendered[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+		if (fun_error_is_error(fun_path_from_cstr(control_path, control_scratch,
+												  sizeof control_scratch,
+												  &control_dir)) ||
+			fun_error_is_error(fun_filesystem_create_directory(control_dir)))
+			goto cleanup;
+		bool round_trip = fun_error_is_ok(fun_path_to_string(
+							  control_dir, rendered, sizeof rendered)) &&
+						  fun_string_compare(rendered, control_path) == 0;
+		ErrorResult removed = fun_filesystem_remove_directory(control_dir);
+		if (!round_trip || fun_error_is_error(removed))
+			goto cleanup;
+	}
+
+	/* The preconditions passed; from here every failure is a regression. */
+	outcome = TEST_CASE_FAIL;
+	{
+		char root_component[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+		if (!probe_append_component(root_component, sizeof root_component,
+									PROBE_REPEAT) ||
+			!probe_join_path(root_path, sizeof root_path, base, root_component,
+							 '/'))
+			goto cleanup;
+	}
+	{
+		char root_scratch[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+		const char *root_components[FUN_PATH_MAX_COMPONENTS];
+		Path root_dir = { .components = root_components,
+						  .count = 0,
+						  .is_absolute = false,
+						  .capacity = FUN_PATH_MAX_COMPONENTS };
+		char rendered[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+		if (fun_error_is_error(fun_path_from_cstr(
+				root_path, root_scratch, sizeof root_scratch, &root_dir)) ||
+			fun_error_is_error(fun_filesystem_create_directory(root_dir)) ||
+			fun_error_is_error(
+				fun_path_to_string(root_dir, rendered, sizeof rendered)) ||
+			fun_string_compare(rendered, root_path) != 0 ||
+			fun_string_length(rendered) < 128 ||
+			fun_string_index_of(rendered, PROBE_CHAR_UTF8, 0) < 0)
+			goto cleanup;
+	}
+	if (!fixture_create_child(root_path, PROBE_CHILD_PREFIX, fixture_path,
+							  sizeof fixture_path))
+		goto cleanup;
+	{
+		StringLength length = fun_string_length(fixture_path);
+		if (length < 128 ||
+			fun_string_index_of(fixture_path, PROBE_CHAR_UTF8, 0) < 0 ||
+			length >= capacity ||
+			fun_error_is_error(
+				fun_string_copy(fixture_path, path_out, capacity).error))
+			goto cleanup;
+		outcome = TEST_CASE_PASS;
+	}
+
+cleanup:
+	fixture_remove_directory(fixture_path);
+	fixture_remove_directory(root_path);
+	fixture_remove_directory(control_path);
+	fixture_remove_directory(base);
+	return outcome;
 }
 
 struct writer_job {

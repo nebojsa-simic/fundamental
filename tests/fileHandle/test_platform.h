@@ -17,6 +17,17 @@ typedef enum {
 	TEST_CASE_PASS = 1, /* the case ran and the behaviour was correct */
 } TestCaseOutcome;
 
+/*
+ * Shared UTF-8 fixture-path storage for the suite and both platform seams.
+ * Windows worst case: GetTempPathW/GetTempFileNameW render at most 259 wide
+ * content units (MAX_PATH 260 including NUL); at most 3 UTF-8 bytes per wide
+ * unit gives 777 bytes, plus the NUL terminator = 778 bytes total. That exact
+ * worst-case bound is TEST_PLATFORM_FIXTURE_PATH_MIN_CAPACITY; the shared
+ * capacity 1024 leaves headroom.
+ */
+#define TEST_PLATFORM_FIXTURE_PATH_CAPACITY 1024
+#define TEST_PLATFORM_FIXTURE_PATH_MIN_CAPACITY 778
+
 /* Create `link_path` pointing at `target_path`. */
 bool test_platform_create_symlink(const char *target_path,
 								  const char *link_path);
@@ -59,6 +70,47 @@ bool test_platform_fixture_path_drive_preserved(void);
 
 /* Remove the per-run fixture directory (best effort). Called at the end. */
 void test_platform_cleanup_fixtures(void);
+
+/*
+ * Self-contained long non-ASCII fixture-path boundary probe.
+ *
+ * Clears path_out when capacity > 0. Returns TEST_CASE_FAIL when capacity <
+ * TEST_PLATFORM_FIXTURE_PATH_MIN_CAPACITY (778) before any environment check
+ * (so capacities such as 512 or 128 fail there with no control directory
+ * created).
+ *
+ * Preconditions: obtain the platform temp root and prove a short-ASCII path
+ * works through the library path primitives:
+ *   - Windows: create, round-trip and remove a short-ASCII control directory
+ *     directly under the temp root; then build the long non-ASCII root
+ *     directly under the temp root as temp_root\ + repeat U+3042 +
+ *     process-id text, choosing the smallest repeat whose rendered root path
+ *     is >=128 UTF-8 bytes with non-ASCII while the root content stays within
+ *     the legacy directory budget (<=247 wide content units) and the fixture
+ *     child fits the MAX_PATH wide conversion.
+ *   - Linux: mkdtemp a unique base under /tmp, then create, round-trip and
+ *     remove a short-ASCII control child via fun_path_from_cstr,
+ *     fun_filesystem_create_directory, fun_path_to_string and
+ *     fun_filesystem_remove_directory; create the long non-ASCII root under
+ *     that base.
+ *
+ * FAIL-versus-SKIP rule: only environment precondition failures clean up and
+ * return TEST_CASE_SKIP - temp root unavailable, short-ASCII control
+ * create/round-trip/remove failure, or on Windows no repeat count fitting the
+ * legacy directory budget. Internal path build, join or numeric formatting
+ * failures return TEST_CASE_FAIL even during precondition setup. After the
+ * preconditions pass, the probe creates the fixture child through the seam's
+ * shared fixture-child helper, asserts BOTH the long root and fixture child
+ * rendered paths are >=128 UTF-8 bytes with non-ASCII bytes, and treats any
+ * failure to parse, create or round-trip either path, any rendering mismatch,
+ * capacity rejection/truncation or failed assertion as TEST_CASE_FAIL. On
+ * success the rendered fixture path is copied into path_out (length <
+ * capacity) and TEST_CASE_PASS is returned. Every exit path removes its
+ * fixture child, long root, remaining control and (Linux) base directory in
+ * reverse order without touching cwd or the active fixture directory.
+ */
+TestCaseOutcome test_platform_fixture_long_path_probe(char *path_out,
+													  size_t capacity);
 
 /*
  * Read from a target the platform cannot size: open it, make 4 bytes available,
