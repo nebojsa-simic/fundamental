@@ -14,7 +14,8 @@ set SOURCES=^
     %PROJECT_ROOT%\src\console\console.c ^
     %PROJECT_ROOT%\arch\console\windows-amd64\console.c ^
     %PROJECT_ROOT%\arch\memory\windows-amd64\memory.c ^
-    %PROJECT_ROOT%\src\string\stringConversion.c
+    %PROJECT_ROOT%\src\string\stringConversion.c ^
+    %PROJECT_ROOT%\arch\timing\windows-amd64\timing.c
 
 echo Building json tests...
 %CC% %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe

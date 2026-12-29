@@ -16,6 +16,7 @@ SOURCES=(
     "$PROJECT_ROOT/src/console/console.c"
     "$PROJECT_ROOT/arch/console/linux-amd64/console.c"
     "$PROJECT_ROOT/arch/memory/linux-amd64/memory.c"
+    "$PROJECT_ROOT/arch/timing/linux-amd64/timing.c"
 )
 
 echo "Building json tests..."

@@ -2,6 +2,7 @@
 #include "fundamental/string/string.h"
 #include "fundamental/memory/memory.h"
 #include "fundamental/console/console.h"
+#include "fundamental/timing/timing.h"
 #include <stdbool.h>
 
 #define GREEN_CHECK "\033[0;32m✓\033[0m"
@@ -3401,6 +3402,369 @@ static void test_token_value_equals_decoded(void)
 	print_test_result("decoded token value equality", ok);
 }
 
+// === Double extraction bounds, precision and timing ===
+
+#define DOUBLE_BITS_POS_INF 0x7ff0000000000000ULL
+#define DOUBLE_BITS_NEG_INF 0xfff0000000000000ULL
+#define DOUBLE_BITS_POS_ZERO 0x0000000000000000ULL
+#define DOUBLE_BITS_NEG_ZERO 0x8000000000000000ULL
+
+typedef struct {
+	const char *token;
+	double expected;
+} DoubleLiteralCase;
+
+typedef struct {
+	const char *token;
+	uint64_t bits;
+} DoubleBitsCase;
+
+static doubleResult parse_double_token_n(const char *token, uint64_t len)
+{
+	FunJsonToken token_obj = { 0 };
+	FunJsonState state;
+	doubleResult r;
+	r.value = 0.0;
+	r.error = ERROR_RESULT_NO_ERROR;
+
+	ErrorResult err = fun_json_init(&state, (char *)token, len);
+	if (fun_error_is_error(err)) {
+		r.error = err;
+		return r;
+	}
+	err = fun_json_next(&state, &token_obj);
+	if (fun_error_is_error(err)) {
+		r.error = err;
+		return r;
+	}
+	if (token_obj.type != FUN_JSON_NUMBER) {
+		r.error = ERROR_RESULT_JSON_TYPE_MISMATCH;
+		return r;
+	}
+	return fun_json_token_as_double(&token_obj);
+}
+
+static bool double_bits_are(double value, uint64_t expected_bits)
+{
+	uint64_t bits = 0;
+	voidResult copied = fun_memory_copy(&value, &bits, sizeof(bits));
+	return fun_error_is_ok(copied.error) && bits == expected_bits;
+}
+
+static bool token_and_query_double(const char *token, uint64_t len,
+								   double *direct_out, double *query_out)
+{
+	doubleResult direct = parse_double_token_n(token, len);
+	if (fun_error_is_error(direct.error))
+		return false;
+
+	size_t doc_len = (size_t)len + 6;
+	MemoryResult allocated = fun_memory_allocate(doc_len);
+	if (fun_error_is_error(allocated.error))
+		return false;
+	char *doc = (char *)allocated.value;
+
+	static const char prefix[] = "{\"x\":";
+	voidResult copied_prefix = fun_memory_copy((Memory)prefix, (Memory)doc, 5);
+	bool ok = fun_error_is_ok(copied_prefix.error);
+	if (ok) {
+		voidResult copied_token =
+			fun_memory_copy((Memory)token, (Memory)(doc + 5), (size_t)len);
+		ok = fun_error_is_ok(copied_token.error);
+	}
+	if (ok) {
+		doc[5 + len] = '}';
+		doubleResult queried =
+			fun_json_query_double(doc, (uint64_t)doc_len, "x");
+		ok = fun_error_is_ok(queried.error);
+		if (ok)
+			*query_out = queried.value;
+	}
+	Memory memory = doc;
+	voidResult freed = fun_memory_free(&memory);
+	if (fun_error_is_error(freed.error))
+		ok = false;
+	if (ok)
+		*direct_out = direct.value;
+	return ok;
+}
+
+static bool token_double_literal_is(const char *token, uint64_t len,
+									double expected)
+{
+	double direct = 0.0;
+	double queried = 0.0;
+	return token_and_query_double(token, len, &direct, &queried) &&
+		   direct == expected && queried == expected;
+}
+
+static bool token_double_bits_are(const char *token, uint64_t len,
+								  uint64_t expected_bits)
+{
+	double direct = 0.0;
+	double queried = 0.0;
+	return token_and_query_double(token, len, &direct, &queried) &&
+		   double_bits_are(direct, expected_bits) &&
+		   double_bits_are(queried, expected_bits);
+}
+
+static bool check_double_literal_cases(const DoubleLiteralCase *cases,
+									   uint64_t count)
+{
+	bool ok = true;
+	for (uint64_t i = 0; i < count; i++) {
+		if (!token_double_literal_is(cases[i].token,
+									 fun_string_length(cases[i].token),
+									 cases[i].expected))
+			ok = false;
+	}
+	return ok;
+}
+
+static bool check_double_bits_cases(const DoubleBitsCase *cases, uint64_t count)
+{
+	bool ok = true;
+	for (uint64_t i = 0; i < count; i++) {
+		if (!token_double_bits_are(cases[i].token,
+								   fun_string_length(cases[i].token),
+								   cases[i].bits))
+			ok = false;
+	}
+	return ok;
+}
+
+static void test_double_large_positive_exponent(void)
+{
+	static const DoubleBitsCase cases[] = {
+		{ "1e309", DOUBLE_BITS_POS_INF },
+		{ "-1e309", DOUBLE_BITS_NEG_INF },
+		{ "1e200000000", DOUBLE_BITS_POS_INF },
+		{ "1e9999999999999999999999999999999999999", DOUBLE_BITS_POS_INF },
+	};
+	int ok = check_double_bits_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	print_test_result("double extraction large positive exponents", ok);
+}
+
+static void test_double_large_negative_exponent(void)
+{
+	static const DoubleBitsCase cases[] = {
+		{ "1e-324", DOUBLE_BITS_POS_ZERO },
+		{ "1e-200000000", DOUBLE_BITS_POS_ZERO },
+		{ "1e-9999999999999999999999999999999999999", DOUBLE_BITS_POS_ZERO },
+		{ "-1e-9999999999999999999999999999999999999", DOUBLE_BITS_NEG_ZERO },
+		{ "1e-400", DOUBLE_BITS_POS_ZERO },
+	};
+	int ok = check_double_bits_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	print_test_result("double extraction large negative exponents", ok);
+}
+
+static void test_double_zero_mantissa(void)
+{
+	static const DoubleBitsCase cases[] = {
+		{ "0e999999999999999999", DOUBLE_BITS_POS_ZERO },
+		{ "-0e999999999999999999", DOUBLE_BITS_NEG_ZERO },
+		{ "0e-999999999999999999", DOUBLE_BITS_POS_ZERO },
+		{ "0e309", DOUBLE_BITS_POS_ZERO },
+		{ "-0", DOUBLE_BITS_NEG_ZERO },
+	};
+	int ok = check_double_bits_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	print_test_result("double extraction zero mantissa keeps sign", ok);
+}
+
+static void test_double_boundary_and_subnormal(void)
+{
+	static const DoubleLiteralCase cases[] = {
+		{ "1e308", 0x1.1ccf385ebc8a0p+1023 },
+		{ "1.7976931348623157e308", 0x1.fffffffffffffp+1023 },
+		{ "2.2250738585072014e-308", 0x1p-1022 },
+		{ "1e-308", 0x0.730d67819e8d2p-1022 },
+		{ "1e-309", 0x0.0b8157268fdafp-1022 },
+		{ "1e-323", 0x0.0000000000002p-1022 },
+		{ "5e-324", 0x0.0000000000001p-1022 },
+	};
+	int ok =
+		check_double_literal_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	print_test_result("double extraction boundary and subnormals", ok);
+}
+
+static void test_double_fractional_precision(void)
+{
+	static const DoubleLiteralCase cases[] = {
+		{ "3.14", 0x1.91eb851eb851fp+1 },
+		{ "0.1", 0x1.999999999999ap-4 },
+		{ "0.01", 0x1.47ae147ae147bp-7 },
+		{ "12.34", 0x1.8ae147ae147aep+3 },
+		{ "1e123", 0x1.83425a5f872f1p+408 },
+		{ "1e+123", 0x1.83425a5f872f1p+408 },
+		{ "1e-123", 0x1.5275ed8d8f36cp-409 },
+		{ "2E-99", 0x1.17f7d4ed8c33ep-328 },
+		{ "-2.5e107", -0x1.b403dcc834e12p+356 },
+		{ "0.1e309", 0x1.1ccf385ebc8a0p+1023 },
+		{ "10e307", 0x1.1ccf385ebc8a0p+1023 },
+		{ "1e-307", 0x1.1fa182c40c60ep-1020 },
+		{ "99999999999999999", 0x1.6345785d8a001p+56 },
+		{ "1234567890123456789012345", 0x1.056e0f36a6444p+80 },
+		{ "0.0000000000000000000000000000000000000000000000001e50", 0x1.4p+3 },
+	};
+	static const DoubleBitsCase bit_cases[] = {
+		{ "10e308", DOUBLE_BITS_POS_INF },
+		{ "0.1234567890123456789", 0x3fbf9add3746f65fULL },
+		{ "1.234567890123456789", 0x3ff3c0ca428c59fbULL },
+		{ "12345678901234567.89", 0x4345ee2a2eb5a5c4ULL },
+	};
+	int ok =
+		check_double_literal_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	ok = ok && check_double_bits_cases(bit_cases, sizeof(bit_cases) /
+													  sizeof(bit_cases[0]));
+	print_test_result("double extraction fractional scaling and precision", ok);
+}
+
+static void test_double_long_scale_cancellation(void)
+{
+	uint64_t zeros_a = 1000001;
+	uint64_t len_a = 2 + zeros_a + 9;
+	uint64_t zeros_b = 1000002;
+	uint64_t len_b = 1 + zeros_b + 9;
+
+	MemoryResult alloc_a = fun_memory_allocate((size_t)len_a);
+	MemoryResult alloc_b = fun_memory_allocate((size_t)len_b);
+	int ok = fun_error_is_ok(alloc_a.error) && fun_error_is_ok(alloc_b.error);
+
+	if (ok) {
+		char *token_a = (char *)alloc_a.value;
+		token_a[0] = '0';
+		token_a[1] = '.';
+		for (uint64_t i = 0; i < zeros_a; i++)
+			token_a[2 + i] = '0';
+		voidResult copied = fun_memory_copy(
+			(Memory) "1e1000002", (Memory)(token_a + 2 + zeros_a), (size_t)9);
+		ok = fun_error_is_ok(copied.error) &&
+			 token_double_literal_is(token_a, len_a, 0x1p+0);
+	}
+	if (ok) {
+		char *token_b = (char *)alloc_b.value;
+		token_b[0] = '1';
+		for (uint64_t i = 0; i < zeros_b; i++)
+			token_b[1 + i] = '0';
+		voidResult copied = fun_memory_copy(
+			(Memory) "e-1000002", (Memory)(token_b + 1 + zeros_b), (size_t)9);
+		ok = fun_error_is_ok(copied.error) &&
+			 token_double_literal_is(token_b, len_b, 0x1p+0);
+	}
+	if (!fun_error_is_error(alloc_a.error)) {
+		Memory memory = alloc_a.value;
+		voidResult freed = fun_memory_free(&memory);
+		if (fun_error_is_error(freed.error))
+			ok = 0;
+	}
+	if (!fun_error_is_error(alloc_b.error)) {
+		Memory memory = alloc_b.value;
+		voidResult freed = fun_memory_free(&memory);
+		if (fun_error_is_error(freed.error))
+			ok = 0;
+	}
+	print_test_result("double long decimal scale cancellation", ok);
+}
+
+static void test_double_exponent_timing(void)
+{
+	const char *pos_token = "1e2000000000";
+	const char *neg_token = "1e-2000000000";
+
+	uint64_t start = fun_timing_now_ns();
+	doubleResult pos =
+		parse_double_token_n(pos_token, fun_string_length(pos_token));
+	uint64_t pos_elapsed = fun_timing_now_ns() - start;
+
+	start = fun_timing_now_ns();
+	doubleResult neg =
+		parse_double_token_n(neg_token, fun_string_length(neg_token));
+	uint64_t neg_elapsed = fun_timing_now_ns() - start;
+
+	const char *pos_doc = "{\"x\":1e2000000000}";
+	start = fun_timing_now_ns();
+	doubleResult pos_q =
+		fun_json_query_double(pos_doc, fun_string_length(pos_doc), "x");
+	uint64_t pos_q_elapsed = fun_timing_now_ns() - start;
+
+	const char *neg_doc = "{\"x\":1e-2000000000}";
+	start = fun_timing_now_ns();
+	doubleResult neg_q =
+		fun_json_query_double(neg_doc, fun_string_length(neg_doc), "x");
+	uint64_t neg_q_elapsed = fun_timing_now_ns() - start;
+
+	int ok = fun_error_is_ok(pos.error) &&
+			 double_bits_are(pos.value, DOUBLE_BITS_POS_INF) &&
+			 fun_error_is_ok(neg.error) &&
+			 double_bits_are(neg.value, DOUBLE_BITS_POS_ZERO) &&
+			 fun_error_is_ok(pos_q.error) &&
+			 double_bits_are(pos_q.value, DOUBLE_BITS_POS_INF) &&
+			 fun_error_is_ok(neg_q.error) &&
+			 double_bits_are(neg_q.value, DOUBLE_BITS_POS_ZERO) &&
+			 pos_elapsed < 1000000000ULL && neg_elapsed < 1000000000ULL &&
+			 pos_q_elapsed < 1000000000ULL && neg_q_elapsed < 1000000000ULL;
+	print_test_result("double exponent conversion timing both branches", ok);
+}
+
+static void test_double_query_and_array(void)
+{
+	const char *inf_doc = "{\"x\":1e200000000}";
+	doubleResult r1 =
+		fun_json_query_double(inf_doc, fun_string_length(inf_doc), "x");
+	const char *neg_zero_doc = "{\"x\":-1e-999999999999999999}";
+	doubleResult r2 = fun_json_query_double(
+		neg_zero_doc, fun_string_length(neg_zero_doc), "x");
+	const char *zero_doc = "{\"x\":0e999999999999999999}";
+	doubleResult r3 =
+		fun_json_query_double(zero_doc, fun_string_length(zero_doc), "x");
+
+	int ok = fun_error_is_ok(r1.error) &&
+			 double_bits_are(r1.value, DOUBLE_BITS_POS_INF) &&
+			 fun_error_is_ok(r2.error) &&
+			 double_bits_are(r2.value, DOUBLE_BITS_NEG_ZERO) &&
+			 fun_error_is_ok(r3.error) &&
+			 double_bits_are(r3.value, DOUBLE_BITS_POS_ZERO);
+
+	const char *array_doc = "{\"a\":[1e400,-1e400,1e-400]}";
+	double out[3];
+	uint64_tResult arr = fun_json_query_double_array(
+		array_doc, fun_string_length(array_doc), "a", out, 3);
+	ok = ok && fun_error_is_ok(arr.error) && arr.value == 3 &&
+		 double_bits_are(out[0], DOUBLE_BITS_POS_INF) &&
+		 double_bits_are(out[1], DOUBLE_BITS_NEG_INF) &&
+		 double_bits_are(out[2], DOUBLE_BITS_POS_ZERO);
+	print_test_result("double query and array share bounded conversion", ok);
+}
+
+static void test_double_validation_errors(void)
+{
+	doubleResult null_result = fun_json_token_as_double(NULL);
+	int ok = fun_error_is_error(null_result.error) &&
+			 null_result.error.code == ERROR_CODE_NULL_POINTER;
+
+	const char *string_doc = "\"text\"";
+	FunJsonState state;
+	FunJsonToken token = { 0 };
+	ErrorResult err = fun_json_init(&state, (char *)string_doc,
+									fun_string_length(string_doc));
+	if (fun_error_is_ok(err))
+		err = fun_json_next(&state, &token);
+	ok = ok && fun_error_is_ok(err) && token.type == FUN_JSON_STRING;
+	if (ok) {
+		doubleResult sr = fun_json_token_as_double(&token);
+		ok = fun_error_is_error(sr.error) &&
+			 sr.error.code == ERROR_CODE_JSON_TYPE_MISMATCH;
+	}
+
+	doubleResult high = parse_double_token_n("1e309", 5);
+	doubleResult low = parse_double_token_n("1e-400", 6);
+	ok = ok && fun_error_is_ok(high.error) &&
+		 double_bits_are(high.value, DOUBLE_BITS_POS_INF) &&
+		 fun_error_is_ok(low.error) &&
+		 double_bits_are(low.value, DOUBLE_BITS_POS_ZERO);
+	print_test_result("double extraction validation and error codes", ok);
+}
+
 int main(void)
 {
 	fun_console_write_line("=== JSON Module Tests ===");
@@ -3432,6 +3796,15 @@ int main(void)
 	test_query_string_combinator();
 	test_int_array();
 	test_double_array();
+	test_double_large_positive_exponent();
+	test_double_large_negative_exponent();
+	test_double_zero_mantissa();
+	test_double_boundary_and_subnormal();
+	test_double_fractional_precision();
+	test_double_long_scale_cancellation();
+	test_double_exponent_timing();
+	test_double_query_and_array();
+	test_double_validation_errors();
 	test_string_array();
 	test_empty_array();
 	test_init_at_path();
