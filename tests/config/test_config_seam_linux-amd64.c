@@ -14,3 +14,8 @@ int test_config_remove_file(const char *path)
 {
 	return unlink(path) == 0 ? 0 : -1;
 }
+
+int test_config_delete_open_effective(void)
+{
+	return 1;
+}

@@ -236,17 +236,20 @@ static void test_platform_collision(int *passed, int *failed)
 		Path cand_path = { .components = path_components,
 						   .count = 0,
 						   .is_absolute = false,
-						   .capacity = FUN_PATH_MAX_COMPONENTS };
+						   .capacity = FUN_PATH_MAX_COMPONENTS,
+						   .root = NULL };
 		const char *name_components[1];
 		Path name_path = { .components = name_components,
 						   .count = 0,
 						   .is_absolute = false,
-						   .capacity = 1 };
+						   .capacity = 1,
+						   .root = NULL };
 		char base[128];
 		ok = fun_error_is_ok(fun_path_from_cstr(
 				 cand0, path_scratch, sizeof path_scratch, &cand_path)) &&
 			 fun_error_is_ok(fun_path_get_filename(cand_path, &name_path));
 		name_path.is_absolute = false;
+		name_path.root = NULL;
 		ok = ok &&
 			 fun_error_is_ok(fun_path_to_string(name_path, base, sizeof base));
 		char expected[128];
@@ -406,7 +409,8 @@ static void test_platform_non_regular(int *passed, int *failed, int *skipped)
 		Path parsed = { .components = components,
 						.count = 0,
 						.is_absolute = false,
-						.capacity = FUN_PATH_MAX_COMPONENTS };
+						.capacity = FUN_PATH_MAX_COMPONENTS,
+						.root = NULL };
 		bool is_dir = fun_error_is_ok(fun_path_from_cstr(
 						  path, scratch, sizeof(scratch), &parsed)) &&
 					  fun_error_is_ok(fun_directory_exists(parsed).error) &&

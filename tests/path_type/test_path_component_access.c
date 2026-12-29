@@ -34,6 +34,7 @@ static void test_path_get_component_valid_index(void)
 
 	path.components = path_components;
 	path.capacity = MAX_COMPONENTS;
+	path.root = NULL;
 	path.count = 3;
 	path.is_absolute = true;
 
@@ -53,6 +54,7 @@ static void test_path_get_component_invalid_index(void)
 
 	path.components = path_components;
 	path.capacity = MAX_COMPONENTS;
+	path.root = NULL;
 	path.count = 2;
 	path.is_absolute = true;
 
@@ -71,6 +73,7 @@ static void test_path_get_component_zero_index(void)
 
 	path.components = path_components;
 	path.capacity = MAX_COMPONENTS;
+	path.root = NULL;
 	path.count = 3;
 	path.is_absolute = true;
 
@@ -90,6 +93,7 @@ static void test_path_component_count(void)
 
 	path.components = path_components;
 	path.capacity = MAX_COMPONENTS;
+	path.root = NULL;
 	path.count = 4;
 	path.is_absolute = true;
 
@@ -109,6 +113,7 @@ static void test_path_component_count_empty(void)
 	path.count = 0;
 	path.is_absolute = false;
 	path.capacity = 0;
+	path.root = NULL;
 
 	size_t count = fun_path_component_count(path);
 
@@ -125,6 +130,7 @@ static void test_path_is_valid_valid_path(void)
 
 	path.components = path_components;
 	path.capacity = MAX_COMPONENTS;
+	path.root = NULL;
 	path.count = 3;
 	path.is_absolute = true;
 
@@ -144,6 +150,7 @@ static void test_path_is_valid_empty_path(void)
 	path.count = 0;
 	path.is_absolute = false;
 	path.capacity = 0;
+	path.root = NULL;
 
 	int result = fun_path_is_valid(path);
 
@@ -160,6 +167,7 @@ static void test_path_get_component_last(void)
 
 	path.components = path_components;
 	path.capacity = MAX_COMPONENTS;
+	path.root = NULL;
 	path.count = 3;
 	path.is_absolute = true;
 
@@ -180,6 +188,7 @@ static void test_path_get_component_out_of_bounds_zero_count(void)
 	path.count = 0;
 	path.is_absolute = false;
 	path.capacity = 0;
+	path.root = NULL;
 
 	String component = fun_path_get_component(path, 0);
 
@@ -196,6 +205,7 @@ static void test_path_is_valid_count_exceeds_capacity(void)
 
 	path.components = path_components;
 	path.capacity = 2;
+	path.root = NULL;
 	path.count = 3;
 	path.is_absolute = true;
 
@@ -211,6 +221,7 @@ static void test_path_is_valid_null_components_non_empty(void)
 
 	path.components = NULL;
 	path.capacity = 4;
+	path.root = NULL;
 	path.count = 1;
 	path.is_absolute = false;
 
@@ -227,6 +238,7 @@ static void test_path_get_component_inconsistent_path(void)
 
 	path.components = path_components;
 	path.capacity = 1;
+	path.root = NULL;
 	path.count = 2;
 	path.is_absolute = false;
 
@@ -242,6 +254,7 @@ static void test_path_get_component_null_components_non_empty(void)
 
 	path.components = NULL;
 	path.capacity = 4;
+	path.root = NULL;
 	path.count = 1;
 	path.is_absolute = false;
 
@@ -258,11 +271,58 @@ static void test_path_component_count_inconsistent(void)
 
 	path.components = path_components;
 	path.capacity = 1;
+	path.root = NULL;
 	path.count = 2;
 	path.is_absolute = false;
 
 	int passed = (fun_path_component_count(path) == 0);
 
+	print_test_result(test_name, passed);
+}
+
+static void test_path_root_invariant_access_and_validation(void)
+{
+	const char *test_name = "root invariants reject access and validation";
+	const char *components[] = { "home", "user" };
+	Path invalid_slot[3];
+	invalid_slot[0] = (Path){ .components = components,
+							  .count = 2,
+							  .is_absolute = false,
+							  .capacity = MAX_COMPONENTS,
+							  .root = "C:" };
+	invalid_slot[1] = (Path){ .components = components,
+							  .count = 2,
+							  .is_absolute = true,
+							  .capacity = MAX_COMPONENTS,
+							  .root = "" };
+	invalid_slot[2] = (Path){ .components = components,
+							  .count = 2,
+							  .is_absolute = true,
+							  .capacity = MAX_COMPONENTS,
+							  .root = "C:/" };
+	int passed = 1;
+	for (int i = 0; i < 3; i++) {
+		passed = passed && fun_path_is_valid(invalid_slot[i]) == false &&
+				 fun_path_get_component(invalid_slot[i], 0) == NULL &&
+				 fun_path_component_count(invalid_slot[i]) == 0;
+	}
+	Path valid = { .components = components,
+				   .count = 2,
+				   .is_absolute = true,
+				   .capacity = MAX_COMPONENTS,
+				   .root = "C:" };
+	passed = passed && fun_path_is_valid(valid) &&
+			 fun_path_get_component(valid, 0) != NULL &&
+			 fun_path_component_count(valid) == 2;
+
+	Path null_components_empty = { .components = NULL,
+								   .count = 0,
+								   .is_absolute = false,
+								   .capacity = 0,
+								   .root = NULL };
+	passed = passed && fun_path_component_count(null_components_empty) == 0 &&
+			 fun_path_get_component(null_components_empty, 0) == NULL &&
+			 !fun_path_is_valid(null_components_empty);
 	print_test_result(test_name, passed);
 }
 
@@ -290,6 +350,7 @@ int main(void)
 	test_path_is_valid_empty_path();
 	test_path_is_valid_count_exceeds_capacity();
 	test_path_is_valid_null_components_non_empty();
+	test_path_root_invariant_access_and_validation();
 
 	fun_console_write_line("");
 	fun_console_write_line("=== Results ===");

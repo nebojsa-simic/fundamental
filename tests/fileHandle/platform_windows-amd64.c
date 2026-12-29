@@ -147,6 +147,20 @@ static void fixture_remove_directory(const char *path)
  * the library Path primitives and copy the rendered path into path_out.
  * unique_wide_out (optional, MAX_PATH units) receives the created wide path.
  */
+/* True when a rendered path preserves a drive or UNC root prefix. */
+static bool fixture_path_root_preserved(const char *path)
+{
+	size_t len = (size_t)fun_string_length(path);
+	if (len < 3)
+		return false;
+	if (path[1] == ':' && path[2] == '\\')
+		return true;
+	if (path[0] == '\\' && path[1] == '\\' && path[2] != '\\' &&
+		path[2] != '\0')
+		return true;
+	return false;
+}
+
 static bool fixture_create_child(const wchar_t *root_wide,
 								 wchar_t *unique_wide_out, char *path_out,
 								 size_t capacity)
@@ -174,8 +188,7 @@ static bool fixture_create_child(const wchar_t *root_wide,
 	char rendered[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
 	if (fun_error_is_error(
 			fun_path_to_string(dir_path, rendered, sizeof rendered)) ||
-		fun_string_length(rendered) < 3 || rendered[0] != unique[0] ||
-		rendered[1] != ':' || rendered[2] != '\\' ||
+		!fixture_path_root_preserved(rendered) ||
 		fun_string_compare(rendered, unique) != 0) {
 		(void)fun_filesystem_remove_directory(dir_path);
 		return false;
@@ -243,8 +256,7 @@ bool test_platform_fixture_path_drive_preserved(void)
 			fun_path_to_string(dir_path, rendered, sizeof rendered)))
 		return false;
 	return fun_string_compare(rendered, g_fixture_dir) == 0 &&
-		   fun_string_length(rendered) >= 3 && rendered[1] == ':' &&
-		   rendered[2] == '\\';
+		   fixture_path_root_preserved(rendered);
 }
 
 void test_platform_cleanup_fixtures(void)
@@ -342,8 +354,8 @@ static bool probe_render_matches(const char *expected, const Path *path,
 {
 	if (fun_error_is_error(fun_path_to_string(*path, rendered, rendered_size)))
 		return false;
-	return fun_string_length(rendered) >= 3 && rendered[1] == ':' &&
-		   rendered[2] == '\\' && fun_string_compare(rendered, expected) == 0;
+	return fixture_path_root_preserved(rendered) &&
+		   fun_string_compare(rendered, expected) == 0;
 }
 
 TestCaseOutcome test_platform_fixture_long_path_probe(char *path_out,

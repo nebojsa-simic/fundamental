@@ -37,12 +37,13 @@ int cli_main(int argc, const char **argv)
 	}
 	fun_console_write_line("");
 
-	Path root_path;
+	Path root_path = { 0 };
 	const char *root_components[16];
 	root_path.components = root_components;
 	root_path.is_absolute = false;
 	root_path.count = 1;
 	root_path.capacity = sizeof(root_components) / sizeof(root_components[0]);
+	root_path.root = NULL;
 	root_components[0] = dir_path;
 
 	boolResult exists = fun_directory_exists(root_path);

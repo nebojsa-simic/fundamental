@@ -194,19 +194,6 @@ static int win_remove_tree_path(const char *path)
 				continue;
 			}
 			String entry_text = entry_path;
-			char shifted_path[1024];
-			StringLength entry_len = fun_string_length(entry_path);
-			if (entry_len >= 3 && entry_path[0] == '\\' &&
-				entry_path[1] != '\\' && entry_path[2] == ':') {
-				if (fun_error_is_error(fun_string_substring(
-										   entry_path, 1, (size_t)entry_len - 1,
-										   shifted_path, sizeof(shifted_path))
-										   .error)) {
-					ok = 0;
-					continue;
-				}
-				entry_text = shifted_path;
-			}
 			wchar_t wide_entry[MAX_PATH];
 			if (!test_seam_utf8_to_wide(entry_text, wide_entry, MAX_PATH)) {
 				ok = 0;

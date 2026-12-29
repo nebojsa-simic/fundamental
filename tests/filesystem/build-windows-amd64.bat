@@ -11,7 +11,7 @@ REM Compiler (use gcc from mingw which has its own toolchain)
 set CC=gcc
 
 REM Compiler flags
-set CFLAGS=-I%PROJECT_ROOT%\include -I%PROJECT_ROOT%\arch\filesystem\windows-amd64 -Wall -Wextra -g -O0
+set CFLAGS=-I%PROJECT_ROOT%\include -I%PROJECT_ROOT%\arch\filesystem\windows-amd64 -DFUNDAMENTAL_TEST_PATH_HOOKS -Wall -Wextra -g -O0
 
 REM Source files
 set SOURCES=^

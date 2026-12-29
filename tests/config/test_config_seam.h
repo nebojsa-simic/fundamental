@@ -10,5 +10,6 @@
  */
 int test_config_get_executable_dir(char *out_dir, size_t buf_size);
 int test_config_remove_file(const char *path);
+int test_config_delete_open_effective(void);
 
 #endif /* TESTS_CONFIG_SEAM_H */

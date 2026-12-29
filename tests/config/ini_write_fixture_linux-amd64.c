@@ -27,7 +27,8 @@ static int seam_path_from_cstr(const char *text, Path *path, char *scratch,
 	*path = (Path){ .components = components,
 					.count = 0,
 					.is_absolute = false,
-					.capacity = FUN_PATH_MAX_COMPONENTS };
+					.capacity = FUN_PATH_MAX_COMPONENTS,
+					.root = NULL };
 	return fun_error_is_ok(
 		fun_path_from_cstr(text, scratch, scratch_size, path));
 }

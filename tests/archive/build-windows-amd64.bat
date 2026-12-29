@@ -2,7 +2,9 @@
 
 gcc ^
     --std=c17 -Os ^
+    -DFUNDAMENTAL_TEST_PATH_HOOKS ^
     -I ../../include ^
+    -I ../../arch/filesystem/windows-amd64 ^
     test_archive.c ^
     test_archive_seam_windows-amd64.c ^
     ../../src/archive/tar.c ^
@@ -27,6 +29,7 @@ gcc ^
     ../../src/async/async.c ^
     ../../arch/async/windows-amd64/async.c ^
     ../../src/string/stringOperations.c ^
+    ../../src/string/stringConversion.c ^
     ../../src/console/console.c ^
     ../../arch/console/windows-amd64/console.c ^
     ../../arch/memory/windows-amd64/memory.c ^

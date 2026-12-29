@@ -8948,7 +8948,10 @@ static void test_config_remove_ini_target_races(void)
 	const char *fixture = "k = v1\nkeep = x\n";
 
 	/* Removed between scan and transform passes. */
-	if (ok) {
+	if (ok && !test_config_delete_open_effective()) {
+		print_skip("test_config_remove_target_removed_between_passes "
+				   "(deleting an open file is deferred on this filesystem)");
+	} else if (ok) {
 		(void)int_write_text(target, fixture);
 		Config cfg;
 		TestOpsHook read_hook = { .base = fun_ini_platform_default_ops(),
@@ -8961,12 +8964,20 @@ static void test_config_remove_ini_target_races(void)
 		ok = ok && res.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
 			 !res.value && !path_file_exists(target) &&
 			 no_temp_leftover_for(target);
+		fun_test_platform_report(
+			"test_config_remove_target_removed_between_passes", ok, &passed,
+			&failed);
+	} else {
+		fun_test_platform_report(
+			"test_config_remove_target_removed_between_passes", ok, &passed,
+			&failed);
 	}
-	fun_test_platform_report("test_config_remove_target_removed_between_passes",
-							 ok, &passed, &failed);
 
 	/* Removed before replacement via on_before_replace. */
-	if (ok) {
+	if (ok && !test_config_delete_open_effective()) {
+		print_skip("test_config_remove_target_removed_before_replace "
+				   "(deleting an open file is deferred on this filesystem)");
+	} else if (ok) {
 		(void)int_write_text(target, fixture);
 		RaceCtx remove_race = { 1, target, NULL, 0 };
 		FunIniWriterOps ops = *fun_ini_platform_default_ops();
@@ -8978,9 +8989,14 @@ static void test_config_remove_ini_target_races(void)
 		ok = ok && res.error.code == ERROR_CODE_CONFIG_INI_NOT_FOUND &&
 			 !res.value && remove_race.calls == 1 &&
 			 !path_file_exists(target) && no_temp_leftover_for(target);
+		fun_test_platform_report(
+			"test_config_remove_target_removed_before_replace", ok, &passed,
+			&failed);
+	} else {
+		fun_test_platform_report(
+			"test_config_remove_target_removed_before_replace", ok, &passed,
+			&failed);
 	}
-	fun_test_platform_report("test_config_remove_target_removed_before_replace",
-							 ok, &passed, &failed);
 
 	/* Swapped to symlink before replacement. */
 	if (ok && !fun_test_ini_write_can_symlink()) {
@@ -9007,7 +9023,10 @@ static void test_config_remove_ini_target_races(void)
 	}
 
 	/* Swapped to directory before replacement. */
-	if (ok) {
+	if (ok && !test_config_delete_open_effective()) {
+		print_skip("test_config_remove_target_swapped_directory "
+				   "(deleting an open file is deferred on this filesystem)");
+	} else if (ok) {
 		(void)test_config_remove_file(target);
 		(void)int_write_text(target, fixture);
 		RaceCtx dir_race = { 3, target, NULL, 0 };

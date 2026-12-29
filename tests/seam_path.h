@@ -4,11 +4,10 @@
 #include "fundamental/filesystem/path.h"
 #include <stddef.h>
 
-/* Build a drive-qualified, drive-rooted or relative Windows Path from text
- * using library Path/string primitives while preserving the drive prefix.
- * Caller supplies scratch storage and components the same way as
- * fun_path_from_cstr. UNC and extended-length paths are out of scope for this
- * change (issue #35). */
+/* Build a Path from text by copying into the caller scratch buffer and
+ * delegating to fun_path_from_cstr(). Caller supplies scratch storage and
+ * components the same way as fun_path_from_cstr; drive, UNC, extended/device
+ * and rooted Windows prefixes are handled by the library parser. */
 int test_seam_path_from_cstr(const char *text, Path *path, char *scratch,
 							 size_t scratch_size, const char **components);
 

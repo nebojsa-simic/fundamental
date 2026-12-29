@@ -700,7 +700,8 @@ static void test_create_file(void)
 	Path path = { .components = components,
 				  .count = 0,
 				  .is_absolute = false,
-				  .capacity = FUN_PATH_MAX_COMPONENTS };
+				  .capacity = FUN_PATH_MAX_COMPONENTS,
+				  .root = NULL };
 
 	ErrorResult converted =
 		fun_path_from_cstr("_tmp_cf\\file.txt", buffer, sizeof(buffer), &path);
@@ -720,7 +721,8 @@ static void test_create_file(void)
 	Path missing = { .components = components,
 					 .count = 0,
 					 .is_absolute = false,
-					 .capacity = FUN_PATH_MAX_COMPONENTS };
+					 .capacity = FUN_PATH_MAX_COMPONENTS,
+					 .root = NULL };
 	ErrorResult missing_converted = fun_path_from_cstr(
 		"_tmp_cf_missing\\file.txt", buffer, sizeof(buffer), &missing);
 	ErrorResult missing_result = fun_filesystem_create_file(missing);
@@ -818,6 +820,379 @@ static void test_unsafe_filtered(void)
 		   "unsafe_filtered_skipped");
 }
 
+static int archive_make_path(const char *text, char *scratch,
+							 size_t scratch_size, const char **slots,
+							 size_t capacity, Path *out)
+{
+	if (fun_error_is_error(fun_string_copy(text, scratch, scratch_size).error))
+		return 0;
+	*out = (Path){ .components = slots,
+				   .count = 0,
+				   .is_absolute = false,
+				   .capacity = capacity,
+				   .root = NULL };
+	return fun_error_is_ok(fun_path_from_string(scratch, out));
+}
+
+static int archive_rooted_from_absolute(const char *absolute, const char *root,
+										char *out, size_t out_size)
+{
+	size_t root_len = (size_t)fun_string_length(root);
+	size_t abs_len = (size_t)fun_string_length(absolute);
+	if (abs_len <= root_len)
+		return 0;
+	char prefix[1024];
+	if (fun_error_is_error(
+			fun_string_substring(absolute, 0, root_len, prefix, sizeof(prefix))
+				.error) ||
+		fun_string_compare(prefix, root) != 0)
+		return 0;
+	return fun_error_is_ok(fun_string_substring(absolute, root_len,
+												abs_len - root_len, out,
+												out_size)
+							   .error);
+}
+
+static void archive_skip(const char *name)
+{
+	fun_console_write("- SKIP ");
+	fun_console_write_line(name);
+}
+
+static void test_create_file_targets(void)
+{
+	TestArchiveFixtureKind kinds[] = { TEST_ARCHIVE_FIXTURE_ABSOLUTE,
+									   TEST_ARCHIVE_FIXTURE_EXTENDED,
+									   TEST_ARCHIVE_FIXTURE_DEVICE,
+									   TEST_ARCHIVE_FIXTURE_UNC };
+	const char *create_names[] = { "create_file_absolute_target",
+								   "create_file_extended_target",
+								   "create_file_device_target",
+								   "create_file_unc_target" };
+	const char *truncate_names[] = { "truncate_absolute_target",
+									 "truncate_extended_target",
+									 "truncate_device_target",
+									 "truncate_unc_target" };
+	for (int i = 0; i < 4; i++) {
+		TestArchiveFixtureKind kind = kinds[i];
+		if (!test_archive_seam_fixture_available(kind)) {
+			archive_skip(create_names[i]);
+			continue;
+		}
+		char target[1024] = { 0 };
+		char root_expected[128] = { 0 };
+		char scratch[1024];
+		const char *slots[64];
+		Path path;
+		bool prepared =
+			test_archive_seam_fixture_path(kind, "", target, sizeof(target)) &&
+			test_archive_seam_expected_root(kind, root_expected,
+											sizeof(root_expected)) &&
+			archive_make_path(target, scratch, sizeof(scratch), slots, 64,
+							  &path);
+		if (prepared)
+			(void)test_archive_seam_native_delete_file(target);
+		int created = 0;
+		int truncated = 0;
+		uint64_t size = 99;
+		if (prepared && path.root != NULL &&
+			fun_string_compare(path.root, root_expected) == 0) {
+			created = fun_error_is_ok(fun_filesystem_create_file(path)) &&
+					  test_archive_seam_native_exists(target) &&
+					  test_archive_seam_native_file_size(target, &size) &&
+					  size == 0;
+			truncated =
+				test_archive_seam_native_write_file(target, "content", 7) &&
+				test_archive_seam_native_file_size(target, &size) &&
+				size == 7 &&
+				fun_error_is_ok(fun_filesystem_create_file(path)) &&
+				test_archive_seam_native_file_size(target, &size) && size == 0;
+		}
+		(void)test_archive_seam_native_delete_file(target);
+		int cleaned = !test_archive_seam_native_exists(target);
+		expect(created && cleaned, create_names[i]);
+		expect(truncated && cleaned, truncate_names[i]);
+		if (kind == TEST_ARCHIVE_FIXTURE_UNC) {
+			expect(!test_archive_seam_native_exists("localhost") &&
+					   !test_archive_seam_native_exists("server") &&
+					   !test_archive_seam_native_exists("share"),
+				   "create_file_unc_no_relative_tree");
+		}
+	}
+}
+
+static void test_create_file_rootless_cwd(void)
+{
+	if (!test_archive_seam_cwd_supported())
+		return;
+	TestArchiveFixtureKind kinds[] = { TEST_ARCHIVE_FIXTURE_ROOT_DRIVE,
+									   TEST_ARCHIVE_FIXTURE_ROOT_UNC };
+	const char *names[] = { "create_file_rootless_drive_cwd",
+							"create_file_rootless_unc_cwd" };
+	for (int i = 0; i < 2; i++) {
+		TestArchiveFixtureKind kind = kinds[i];
+		TestArchiveFixtureKind cwd_kind =
+			kind == TEST_ARCHIVE_FIXTURE_ROOT_DRIVE ?
+				TEST_ARCHIVE_FIXTURE_ABSOLUTE :
+				TEST_ARCHIVE_FIXTURE_UNC;
+		if (!test_archive_seam_root_available(kind) ||
+			!test_archive_seam_fixture_available(cwd_kind)) {
+			archive_skip(names[i]);
+			continue;
+		}
+		int passed = 1;
+		char saved_cwd[1024];
+		int cwd_changed = 0;
+		char root_expected[128] = { 0 };
+		char dir[1024] = { 0 };
+		char file[1024] = { 0 };
+		char rooted_dir[1024] = { 0 };
+		char rooted_file[1024] = { 0 };
+		char temp_cwd[1024] = { 0 };
+		char wrong_path[1024] = { 0 };
+		char scratch[1024];
+		const char *slots[64];
+		Path file_path;
+		Path dir_path;
+		Path temp_cwd_path;
+		if (!test_archive_seam_get_cwd(saved_cwd, sizeof(saved_cwd)) ||
+			!test_archive_seam_expected_root(kind, root_expected,
+											 sizeof(root_expected)) ||
+			!test_archive_seam_root_fixture_paths(kind, dir, sizeof(dir), file,
+												  sizeof(file)) ||
+			!archive_rooted_from_absolute(dir, root_expected, rooted_dir,
+										  sizeof(rooted_dir)) ||
+			!archive_rooted_from_absolute(file, root_expected, rooted_file,
+										  sizeof(rooted_file)))
+			passed = 0;
+		if (passed && !test_archive_seam_fixture_path(cwd_kind, "", temp_cwd,
+													  sizeof(temp_cwd)))
+			passed = 0;
+		if (passed && (!archive_make_path(temp_cwd, scratch, sizeof(scratch),
+										  slots, 64, &temp_cwd_path) ||
+					   fun_error_is_error(
+						   fun_filesystem_create_directory(temp_cwd_path))))
+			passed = 0;
+		if (passed) {
+			if (!test_archive_seam_set_cwd(temp_cwd))
+				passed = 0;
+			else
+				cwd_changed = 1;
+		}
+		if (passed &&
+			(!archive_make_path(dir, scratch, sizeof(scratch), slots, 64,
+								&dir_path) ||
+			 fun_error_is_error(fun_filesystem_create_directory(dir_path))))
+			passed = 0;
+		if (passed && !archive_make_path(rooted_file, scratch, sizeof(scratch),
+										 slots, 64, &file_path))
+			passed = 0;
+		if (passed && !test_archive_seam_append(temp_cwd, rooted_file + 1,
+												wrong_path, sizeof(wrong_path)))
+			passed = 0;
+		if (passed) {
+			char rendered[1024];
+			uint64_t size = 99;
+			if (!fun_error_is_ok(fun_filesystem_create_file(file_path)) ||
+				!test_archive_seam_native_exists(file) ||
+				!test_archive_seam_native_file_size(file, &size) || size != 0 ||
+				test_archive_seam_native_exists(wrong_path) ||
+				fun_error_is_error(fun_path_to_string(file_path, rendered,
+													  sizeof(rendered))) ||
+				fun_string_compare(rendered, file) != 0)
+				passed = 0;
+		}
+		(void)test_archive_seam_native_delete_file(file);
+		(void)test_archive_seam_native_remove_dir(dir);
+		if (cwd_changed) {
+			if (!test_archive_seam_restore_cwd(saved_cwd))
+				passed = 0;
+			cwd_changed = 0;
+		}
+		(void)test_archive_seam_native_remove_dir(temp_cwd);
+		if (test_archive_seam_native_exists(file) ||
+			test_archive_seam_native_exists(dir) ||
+			test_archive_seam_native_exists(temp_cwd))
+			passed = 0;
+		expect(passed && !test_archive_seam_native_exists(file) &&
+				   !test_archive_seam_native_exists(dir) &&
+				   !test_archive_seam_native_exists(temp_cwd),
+			   names[i]);
+	}
+}
+
+static void test_create_file_invalid_shapes(void)
+{
+	char relative_name[128] = { 0 };
+	int have_relative = test_archive_seam_relative_fixture_name(
+		relative_name, sizeof(relative_name));
+	if (!have_relative)
+		relative_name[0] = '\0';
+	const char *null_component[1] = { NULL };
+
+	// Empty relative Path with non-NULL components.
+	const char *empty_slots[4] = { NULL, NULL, NULL, NULL };
+	Path empty_relative = { empty_slots, 0, false, 4, NULL };
+	expect(fun_filesystem_create_file(empty_relative).code ==
+			   ERROR_CODE_PATH_INVALID,
+		   "create_file_empty_relative");
+
+	// count 0 with components == NULL leaves input unchanged.
+	Path null_components = { NULL, 0, false, 0, NULL };
+	ErrorResult result = fun_filesystem_create_file(null_components);
+	expect(result.code == ERROR_CODE_NULL_POINTER &&
+			   null_components.components == NULL &&
+			   null_components.count == 0 && null_components.capacity == 0 &&
+			   null_components.root == NULL &&
+			   null_components.is_absolute == false,
+		   "create_file_null_components");
+
+	Path null_invalid_root = { NULL, 0, true, 4, "C:/" };
+	expect(fun_filesystem_create_file(null_invalid_root).code ==
+			   ERROR_CODE_NULL_POINTER,
+		   "create_file_null_components_invalid_root_first");
+
+	Path null_overcap = { NULL, 5, false, 2, NULL };
+	expect(fun_filesystem_create_file(null_overcap).code ==
+			   ERROR_CODE_NULL_POINTER,
+		   "create_file_null_components_overcap_first");
+
+	const char *comps[] = { relative_name, "b" };
+	Path overcap = { comps, 2, false, 1, NULL };
+	expect(have_relative && fun_filesystem_create_file(overcap).code ==
+								ERROR_CODE_PATH_INVALID,
+		   "create_file_overcap");
+
+	// Over-512-byte target Path.
+	static char long_segs[20][40];
+	static const char *long_comps[20];
+	for (int i = 0; i < 20; i++) {
+		for (int j = 0; j < 30; j++)
+			long_segs[i][j] = (char)('a' + (i % 26));
+		long_segs[i][30] = '\0';
+		long_comps[i] = long_segs[i];
+	}
+	Path too_long = { long_comps, 20, false, 20, NULL };
+	expect(fun_filesystem_create_file(too_long).code ==
+				   ERROR_CODE_PATH_TOO_LONG &&
+			   !test_archive_seam_native_exists(long_segs[0]),
+		   "create_file_too_long_512");
+
+	// Invalid root invariants rejected without creating a relative file.
+	Path invalid_relative_root = { comps, 1, false, 1, "C:" };
+	Path invalid_empty_root = { comps, 1, true, 1, "" };
+	Path invalid_trailing_root = { comps, 1, true, 1, "C:/" };
+	if (have_relative)
+		(void)test_archive_seam_native_delete_file(relative_name);
+	expect(have_relative && !test_archive_seam_native_exists(relative_name) &&
+			   fun_filesystem_create_file(invalid_relative_root).code ==
+				   ERROR_CODE_PATH_INVALID &&
+			   fun_filesystem_create_file(invalid_empty_root).code ==
+				   ERROR_CODE_PATH_INVALID &&
+			   fun_filesystem_create_file(invalid_trailing_root).code ==
+				   ERROR_CODE_PATH_INVALID &&
+			   fun_filesystem_create_file(overcap).code ==
+				   ERROR_CODE_PATH_INVALID &&
+			   !test_archive_seam_native_exists(relative_name),
+		   "create_file_invalid_roots_rejected");
+
+	// The same invalid shapes must not truncate an existing relative canary.
+	uint64_t relative_size = 0;
+	int canary_ok = have_relative && test_archive_seam_native_write_file(
+										 relative_name, "keep", 4);
+	if (canary_ok) {
+		canary_ok =
+			fun_filesystem_create_file(invalid_relative_root).code ==
+				ERROR_CODE_PATH_INVALID &&
+			fun_filesystem_create_file(invalid_empty_root).code ==
+				ERROR_CODE_PATH_INVALID &&
+			fun_filesystem_create_file(invalid_trailing_root).code ==
+				ERROR_CODE_PATH_INVALID &&
+			fun_filesystem_create_file(overcap).code ==
+				ERROR_CODE_PATH_INVALID &&
+			test_archive_seam_native_file_size(relative_name, &relative_size) &&
+			relative_size == 4;
+	}
+	if (have_relative)
+		(void)test_archive_seam_native_delete_file(relative_name);
+	expect(canary_ok && have_relative &&
+			   !test_archive_seam_native_exists(relative_name),
+		   "create_file_invalid_roots_no_truncate_relative");
+
+	char canary[1024] = { 0 };
+	if (test_archive_seam_fixture_available(TEST_ARCHIVE_FIXTURE_ABSOLUTE) &&
+		test_archive_seam_fixture_path(TEST_ARCHIVE_FIXTURE_ABSOLUTE, "",
+									   canary, sizeof(canary))) {
+		char scratch[1024];
+		const char *slots[64];
+		Path canary_path;
+		int parsed = archive_make_path(canary, scratch, sizeof(scratch), slots,
+									   64, &canary_path);
+		uint64_t size = 0;
+		int ok = parsed &&
+				 test_archive_seam_native_write_file(canary, "data", 4);
+		if (ok) {
+			size_t len = (size_t)fun_string_length(canary);
+			size_t last_sep = 0;
+			for (size_t i = 0; i < len; i++) {
+				if (canary[i] == '\\')
+					last_sep = i;
+			}
+			char invalid_root[1024];
+			if (last_sep == 0 ||
+				fun_error_is_error(fun_string_substring(canary, 0, last_sep + 1,
+														invalid_root,
+														sizeof(invalid_root))
+									   .error)) {
+				ok = 0;
+			} else {
+				const char *file_comp[1];
+				file_comp[0] = canary_path.components[canary_path.count - 1];
+				Path trailing_root = { file_comp, 1, true, 1, invalid_root };
+				Path explicit_null_root = { null_component, 1, true, 1,
+											canary };
+				ok = fun_filesystem_create_file(trailing_root).code ==
+						 ERROR_CODE_PATH_INVALID &&
+					 fun_filesystem_create_file(explicit_null_root).code ==
+						 ERROR_CODE_PATH_INVALID &&
+					 test_archive_seam_native_file_size(canary, &size) &&
+					 size == 4;
+			}
+		}
+		(void)test_archive_seam_native_delete_file(canary);
+		expect(ok && !test_archive_seam_native_exists(canary),
+			   "create_file_invalid_root_no_truncate");
+	} else {
+		archive_skip("create_file_invalid_root_no_truncate");
+	}
+
+	char absent_target[1024] = { 0 };
+	if (test_archive_seam_fixture_available(TEST_ARCHIVE_FIXTURE_ABSOLUTE) &&
+		test_archive_seam_fixture_path(TEST_ARCHIVE_FIXTURE_ABSOLUTE, "",
+									   absent_target, sizeof(absent_target))) {
+		Path explicit_null_root = { null_component, 1, true, 1, absent_target };
+		ErrorResult explicit_result =
+			fun_filesystem_create_file(explicit_null_root);
+		expect(explicit_result.code == ERROR_CODE_PATH_INVALID &&
+				   !test_archive_seam_native_exists(absent_target),
+			   "create_file_explicit_root_all_null");
+		(void)test_archive_seam_native_delete_file(absent_target);
+	} else {
+		archive_skip("create_file_explicit_root_all_null");
+	}
+
+	if (test_archive_seam_hooks_supported()) {
+		const char *rootless_comps[] = { "fun_ar_unresolved_dir", "leaf" };
+		Path rootless = { rootless_comps, 2, true, 2, NULL };
+		test_archive_seam_set_current_root_failure(true);
+		ErrorResult failed = fun_filesystem_create_file(rootless);
+		test_archive_seam_reset_hooks();
+		expect(failed.code == ERROR_CODE_PATH_INVALID &&
+				   !test_archive_seam_native_exists("fun_ar_unresolved_dir"),
+			   "create_file_unresolved_current_root");
+	}
+}
+
 int main(void)
 {
 	test_string_with_length();
@@ -838,6 +1213,9 @@ int main(void)
 	test_default_alternate();
 	test_generic_reader();
 	test_create_file();
+	test_create_file_targets();
+	test_create_file_rootless_cwd();
+	test_create_file_invalid_shapes();
 
 	test_archive_remove_tree("_tmp");
 	test_archive_remove_tree("_tmp_cf");

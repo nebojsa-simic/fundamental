@@ -116,7 +116,8 @@ static void fixture_remove_directory(const char *path)
 	Path dir_path = { .components = components,
 					  .count = 0,
 					  .is_absolute = false,
-					  .capacity = FUN_PATH_MAX_COMPONENTS };
+					  .capacity = FUN_PATH_MAX_COMPONENTS,
+					  .root = NULL };
 	if (fun_error_is_ok(
 			fun_path_from_cstr(path, scratch, sizeof scratch, &dir_path)))
 		(void)fun_filesystem_remove_directory(dir_path);
@@ -208,7 +209,8 @@ void test_platform_cleanup_fixtures(void)
 	Path dir_path = { .components = components,
 					  .count = 0,
 					  .is_absolute = false,
-					  .capacity = FUN_PATH_MAX_COMPONENTS };
+					  .capacity = FUN_PATH_MAX_COMPONENTS,
+					  .root = NULL };
 	if (fun_error_is_ok(fun_path_from_cstr(g_fixture_dir, scratch,
 										   sizeof scratch, &dir_path))) {
 		char listing[4096];
@@ -336,7 +338,8 @@ TestCaseOutcome test_platform_fixture_long_path_probe(char *path_out,
 		Path control_dir = { .components = control_components,
 							 .count = 0,
 							 .is_absolute = false,
-							 .capacity = FUN_PATH_MAX_COMPONENTS };
+							 .capacity = FUN_PATH_MAX_COMPONENTS,
+							 .root = NULL };
 		char rendered[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
 		if (fun_error_is_error(fun_path_from_cstr(control_path, control_scratch,
 												  sizeof control_scratch,
@@ -367,7 +370,8 @@ TestCaseOutcome test_platform_fixture_long_path_probe(char *path_out,
 		Path root_dir = { .components = root_components,
 						  .count = 0,
 						  .is_absolute = false,
-						  .capacity = FUN_PATH_MAX_COMPONENTS };
+						  .capacity = FUN_PATH_MAX_COMPONENTS,
+						  .root = NULL };
 		char rendered[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
 		if (fun_error_is_error(fun_path_from_cstr(
 				root_path, root_scratch, sizeof root_scratch, &root_dir)) ||
