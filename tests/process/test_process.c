@@ -359,6 +359,14 @@ static void test_process_argv_executable_space(void)
 					  test_process_argv_executable_space_check());
 }
 
+static void test_process_startup_argv(void)
+{
+	int passed = 1;
+	if (test_process_startup_argv_applies())
+		passed = test_process_startup_argv_check();
+	print_test_result("test_process_startup_argv", passed);
+}
+
 int main(void)
 {
 	fun_console_write_line("Running process module tests:");
@@ -378,6 +386,7 @@ int main(void)
 	test_process_spawn_failure_handle_leak();
 	test_process_command_line_boundary();
 	test_process_argv_executable_space();
+	test_process_startup_argv();
 
 	if (g_failures == 0)
 		fun_console_write_line("All process module tests passed.");

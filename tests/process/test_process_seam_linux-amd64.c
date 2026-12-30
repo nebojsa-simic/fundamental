@@ -93,3 +93,13 @@ int test_process_argv_executable_space_check(void)
 {
 	return 1;
 }
+
+int test_process_startup_argv_applies(void)
+{
+	return 0;
+}
+
+int test_process_startup_argv_check(void)
+{
+	return 1;
+}

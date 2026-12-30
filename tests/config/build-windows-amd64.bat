@@ -18,6 +18,7 @@ set SOURCES=^
     %SCRIPT_DIR%test_config.c ^
     %SCRIPT_DIR%test_config_seam_windows-amd64.c ^
     %SCRIPT_DIR%test_env_fallback_windows-amd64.c ^
+    %SCRIPT_DIR%test_exe_dir_windows-amd64.c ^
     %SCRIPT_DIR%ini_write_fixture_windows-amd64.c ^
     %SCRIPT_DIR%..\seam_path_windows-amd64.c ^
     %SCRIPT_DIR%test_ini_write_windows-amd64.c ^

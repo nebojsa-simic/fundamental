@@ -11436,9 +11436,15 @@ static void test_config_validate_ini_isolation_and_lifetime(void)
  * ------------------------------------------------------------------ */
 int main(int argc, char **argv)
 {
+	/* Executable-directory regression test (platform unit).
+	 * Runs first: the Windows unit re-executes this binary and a child
+	 * must exit before the env-fallback hook, the banner and the rest of
+	 * the suite run again. */
+	fun_test_executable_dir_run(argc, argv, &passed, &failed);
+
 	/* Environment fallback regression test (platform unit, issue #9).
-	 * Runs first: the Linux unit re-executes this binary, and a child
-	 * must exit before the banner and the rest of the suite run again. */
+	 * The Linux unit re-executes this binary, and a child must exit
+	 * before the banner and the rest of the suite run again. */
 	fun_test_env_fallback_run(argc, argv, &passed, &failed);
 
 	fun_console_write_line("=== Config Module Tests ===");

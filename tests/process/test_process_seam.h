@@ -20,4 +20,8 @@ int test_process_spawn_failure_handle_check(void);
 int test_process_command_line_boundary_check(void);
 int test_process_argv_executable_space_check(void);
 
+/* Windows arch startup argv parsing checks (not applicable off Windows). */
+int test_process_startup_argv_applies(void);
+int test_process_startup_argv_check(void);
+
 #endif /* TESTS_PROCESS_SEAM_H */

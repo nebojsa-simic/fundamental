@@ -12,6 +12,19 @@
  */
 
 /*
+ * Executable-directory lookup test (Windows non-ASCII UTF-8 path and
+ * strip/buffer semantics).
+ *
+ * Called from main() BEFORE fun_test_env_fallback_run and before the suite
+ * banner. On Windows the unit re-executes the suite binary with
+ * --exe-dir-child, so the re-exec'd child must exit before the env-fallback
+ * hook runs or prints anything. The Linux unit is a no-op that reports
+ * nothing.
+ */
+void fun_test_executable_dir_run(int argc, char **argv, int *passed,
+								 int *failed);
+
+/*
  * Environment-fallback regression test (issue #9).
  *
  * The Linux unit re-executes the suite binary with custom environment

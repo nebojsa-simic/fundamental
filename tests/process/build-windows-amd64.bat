@@ -17,6 +17,25 @@ REM Strip unnecessary symbols
 strip --strip-unneeded argv_child.exe
 if errorlevel 1 exit /b 1
 
+REM Compile freestanding startup argv helper (links arch startup parser)
+gcc ^
+    --std=c17 -Os -nostdlib -ffreestanding -Wl,--subsystem,console ^
+    -I ../../include ^
+    startup_argv_child_windows-amd64.c ^
+    ../../arch/startup/windows-amd64/windows.c ^
+    ../../arch/memory/windows-amd64/memory.c ^
+    ../../src/string/stringOperations.c ^
+    ../../src/string/stringConversion.c ^
+    ../../src/console/console.c ^
+    ../../arch/console/windows-amd64/console.c ^
+    -lkernel32 ^
+    -o startup_argv_child.exe
+if errorlevel 1 exit /b 1
+
+REM Strip unnecessary symbols
+strip --strip-unneeded startup_argv_child.exe
+if errorlevel 1 exit /b 1
+
 REM Compile
 gcc ^
     --std=c17 -Os ^
