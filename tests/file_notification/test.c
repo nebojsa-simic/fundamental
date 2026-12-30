@@ -84,8 +84,10 @@ static bool test_register_and_unregister(void)
 	return success;
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running file notification module tests:");
 
 	if (!test_register_notification_success()) {

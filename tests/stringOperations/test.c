@@ -259,8 +259,10 @@ void test_fun_string_index_of()
 	print_test_result("fun_string_index_of");
 }
 
-int main()
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running stringOperations module tests:");
 	test_fun_string_compare();
 	test_fun_string_index_of();

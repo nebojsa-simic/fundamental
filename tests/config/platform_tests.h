@@ -8,20 +8,20 @@
 
 /*
  * Platform unit hooks for the config suite. Implemented once per platform
- * (test_<name>_<platform>.c) and called from main() in test_config.c.
+ * (test_<name>_<platform>.c) and called from cli_main() in test_config.c.
  */
 
 /*
  * Executable-directory lookup test (Windows non-ASCII UTF-8 path and
  * strip/buffer semantics).
  *
- * Called from main() BEFORE fun_test_env_fallback_run and before the suite
+ * Called from cli_main() BEFORE fun_test_env_fallback_run and before the suite
  * banner. On Windows the unit re-executes the suite binary with
  * --exe-dir-child, so the re-exec'd child must exit before the env-fallback
  * hook runs or prints anything. The Linux unit is a no-op that reports
  * nothing.
  */
-void fun_test_executable_dir_run(int argc, char **argv, int *passed,
+void fun_test_executable_dir_run(int argc, const char **argv, int *passed,
 								 int *failed);
 
 /*
@@ -33,7 +33,8 @@ void fun_test_executable_dir_run(int argc, char **argv, int *passed,
  * advisory per-check lines and exit with their failure count without
  * re-entering the suite; the parent records one result per child run.
  */
-void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed);
+void fun_test_env_fallback_run(int argc, const char **argv, int *passed,
+							   int *failed);
 
 /*
  * INI write platform scenarios (temp naming/replace/metadata/sync/owner);

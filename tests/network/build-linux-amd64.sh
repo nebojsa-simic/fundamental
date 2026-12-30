@@ -8,7 +8,7 @@ PROJECT_ROOT="$SCRIPT_DIR/../.."
 
 # Compiler flags
 CC=gcc
-CFLAGS="--std=c17 -D_POSIX_C_SOURCE=200809L -I$PROJECT_ROOT/include -I$PROJECT_ROOT/tests -Wall -Wextra -g -O0 -pthread"
+CFLAGS="--std=c17 -D_POSIX_C_SOURCE=200809L -I$PROJECT_ROOT/include -I$PROJECT_ROOT/tests -Wall -Wextra -g -O0 "
 
 # Source files
 SOURCES=(
@@ -69,6 +69,6 @@ SOURCES=(
 
 # Build
 echo "Building network tests..."
-$CC $CFLAGS "${SOURCES[@]}" -o "$SCRIPT_DIR/test"
+$CC -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../tests/test_sys_linux-amd64.c $CFLAGS "${SOURCES[@]}" -o "$SCRIPT_DIR/test"
 
 echo "Build successful!"

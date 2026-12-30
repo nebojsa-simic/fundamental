@@ -9,4 +9,4 @@ set INCLUDES=-I../../include
 set OUTPUT=test.exe
 set LIBS=-lkernel32 -ladvapi32
 
-%CC% %CFLAGS% %INCLUDES% %SOURCES% %CORE_FILES% %STRING_FILES% %CONSOLE_FILES% %LIBS% -o %OUTPUT%
+%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %INCLUDES% %SOURCES% %CORE_FILES% %STRING_FILES% %CONSOLE_FILES% %LIBS% -o %OUTPUT%

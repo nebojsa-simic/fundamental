@@ -51,8 +51,10 @@ static void test_idempotency(void)
 	print_test_skip("test_idempotency (would exit process)");
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running shutdown module tests:");
 
 	test_framework_compiles_and_links();

@@ -2,6 +2,7 @@
 
 REM Compile logging module tests
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     -D FUNDAMENTAL_LOG_LEVEL=LOG_LEVEL_TRACE ^

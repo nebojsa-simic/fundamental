@@ -2,6 +2,7 @@
 
 REM Compile DNS tests (Windows)
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     test_dns.c ^
@@ -14,7 +15,7 @@ gcc ^
     ../../src/string/stringTemplate.c ^
     ../../arch/memory/windows-amd64/memory.c ^
     -lws2_32 ^
-    -o test.exe
+    -o test.exe -lkernel32
 
 if %ERRORLEVEL% neq 0 (
     echo Build failed!

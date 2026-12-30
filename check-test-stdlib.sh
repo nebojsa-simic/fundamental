@@ -135,8 +135,10 @@ BEGIN {
     rules_path = ENVIRON["POLICY_RULES"]
     meta_path = ENVIRON["POLICY_META"]
     sub(/\/+$/, "", root)
+    BP_SENT = "\001ROOT\001"
+    hosted_entry_point = "main"
 
-    split("exempt_file banned_c_header allowed_std_header shared_forbidden_header platform_macro forbidden_call forbidden_object shared_forbidden_object shared_forbidden_symbol seam_allowed_call", known_keys, " ")
+    split("hosted_entry_point build_compile_required_flag build_link_required_flag build_link_required_flag_windows build_link_required_startup_source_windows build_link_required_startup_source_linux build_link_required_env_source_linux banned_c_header allowed_std_header shared_forbidden_header platform_macro forbidden_call forbidden_object shared_forbidden_object shared_forbidden_symbol seam_allowed_call build_allowed_import_lib build_forbidden_flag", known_keys, " ")
     for (i in known_keys)
         known[known_keys[i]] = 1
 
@@ -145,11 +147,12 @@ BEGIN {
     if (!read_meta(meta_path))
         exit 2
 
+    for (b = 1; b <= build_script_count; b++)
+        scan_build_script(build_scripts[b])
+
     audited = 0
     for (idx = 1; idx <= scanned_count; idx++) {
         rel = scanned[idx]
-        if (rel in exempt_file)
-            continue
         base = rel
         sub(/^.*\//, "", base)
         seam = (index(base, "_linux") > 0 || index(base, "_windows") > 0)
@@ -161,7 +164,7 @@ BEGIN {
     delete fp
     delete fr
     for (key in all_findings) {
-        sep = index(key, "	")
+        sep = index(key, "\t")
         p = substr(key, 1, sep - 1)
         r = substr(key, sep + 1)
         nfind++
@@ -191,7 +194,7 @@ BEGIN {
             print fp[i] ":" fr[i]
         exit 1
     }
-    print "Test source policy check passed (" audited " files audited)"
+    print "Test source policy check passed (" audited " files audited, " build_script_count " build scripts audited)"
     exit 0
 }
 
@@ -201,7 +204,17 @@ function trim(s) {
     return s
 }
 
-function read_rules(path,    line, key, val, eq, n, f, rc) {
+function is_single_key(k) {
+    return (k == "hosted_entry_point" ||
+            k == "build_compile_required_flag" ||
+            k == "build_link_required_flag" ||
+            k == "build_link_required_flag_windows" ||
+            k == "build_link_required_startup_source_windows" ||
+            k == "build_link_required_startup_source_linux" ||
+            k == "build_link_required_env_source_linux")
+}
+
+function read_rules(path,    line, key, val, eq, n, f, rc, seen_single) {
     if (!rules_loaded) {
         rules_loaded = 1
         rc = (getline line < path)
@@ -226,8 +239,24 @@ function read_rules(path,    line, key, val, eq, n, f, rc) {
                     close(path)
                     return 0
                 }
+                if (is_single_key(key)) {
+                    if (key in seen_single) {
+                        print "Duplicate single-valued rule key: " key > "/dev/stderr"
+                        close(path)
+                        return 0
+                    }
+                    seen_single[key] = 1
+                }
                 if (val != "") {
-                    if (key == "exempt_file") exempt_file[val] = 1
+                    if (key == "hosted_entry_point") hosted_entry_point = val
+                    else if (key == "build_compile_required_flag") bp_compile_flag = val
+                    else if (key == "build_link_required_flag") bp_link_flag = val
+                    else if (key == "build_link_required_flag_windows") bp_link_flag_win = val
+                    else if (key == "build_link_required_startup_source_windows") bp_startup_win = val
+                    else if (key == "build_link_required_startup_source_linux") bp_startup_linux = val
+                    else if (key == "build_link_required_env_source_linux") bp_env_linux = val
+                    else if (key == "build_allowed_import_lib") build_allowed_import_lib[val] = 1
+                    else if (key == "build_forbidden_flag") build_forbidden_flag[val] = 1
                     else if (key == "banned_c_header") banned_c_header[val] = 1
                     else if (key == "allowed_std_header") allowed_std_header[val] = 1
                     else if (key == "shared_forbidden_header") shared_forbidden_header[tolower(val)] = 1
@@ -346,8 +375,6 @@ function process_file(rel, seam,    path, text, base, dir, suite, parts, pc, p, 
         sub(/^tests\//, "", suite)
         sub(/\/.*$/, "", suite)
     }
-    load_suite_dirs(suite)
-
     delete file_rules
     scan_text(text, seam, dir, suite)
     finish_file(rel)
@@ -565,6 +592,8 @@ function scan_text(text, seam, dir, suite,    len, i, c, nextc, j, name, iscall,
                 j++
             name = substr(text, i, j - i)
             iscall = lookahead_call(text, j, len)
+            if (iscall && name == hosted_entry_point)
+                add_finding("hosted-main")
             if (iscall && (name in forbidden_call))
                 add_finding("forbidden-call")
             else if (iscall && (name in seam_allowed_call)) {
@@ -1032,6 +1061,1234 @@ function load_suite_dirs(suite,    b, rel, s2, fname, ok) {
         parse_build_script_dirs(suite, rel)
     }
 }
+function bp_trim(s) {
+    sub(/^[ \t\n\r]+/, "", s)
+    sub(/[ \t\n\r]+$/, "", s)
+    return s
+}
+
+function bp_finding(rule) {
+    all_findings[bp_rel "\t" rule] = 1
+}
+
+function bp_reset(suite, kind, rel) {
+    bp_suite = suite
+    bp_kind = kind
+    bp_rel = rel
+    bp_unsup = 0
+    bp_heredoc_bad = 0
+    delete bp_vars
+    delete bp_is_array
+    delete bp_scalar
+    delete bp_array_count
+    delete bp_array_vals
+    bp_tok_count = 0
+    bp_cur = ""
+    bp_cur_started = 0
+    bp_split_mode = 0
+    delete bp_tok
+}
+
+function bp_add_suite_dir(suite, dir,    k, dup) {
+    if (dir == "")
+        return
+    dup = 0
+    for (k = 1; k <= suite_dir_count[suite]; k++)
+        if (suite_dirs[suite, k] == dir)
+            dup = 1
+    if (!dup) {
+        suite_dir_count[suite]++
+        suite_dirs[suite, suite_dir_count[suite]] = dir
+    }
+}
+
+function bp_norm_path(value, suite,    s, anchored, parts, pc, k, p, st, stc, out, i) {
+    s = value
+    gsub(/\\/, "/", s)
+    anchored = 0
+    if (length(s) >= length(BP_SENT) && substr(s, 1, length(BP_SENT)) == BP_SENT) {
+        anchored = 1
+        s = substr(s, length(BP_SENT) + 1)
+    } else if (substr(s, 1, 1) == "/" || s ~ /^[A-Za-z]:\//) {
+        return ""
+    }
+    stc = 0
+    if (!anchored) {
+        if (suite != "") {
+            st[++stc] = "tests"
+            st[++stc] = suite
+        } else {
+            st[++stc] = "tests"
+        }
+    }
+    pc = split(s, parts, "/")
+    for (k = 1; k <= pc; k++) {
+        p = parts[k]
+        if (p == "" || p == ".")
+            continue
+        if (p == "..") {
+            if (stc > 0)
+                stc--
+            else
+                return ""
+        } else {
+            st[++stc] = p
+        }
+    }
+    out = ""
+    for (i = 1; i <= stc; i++) {
+        if (i > 1)
+            out = out "/"
+        out = out st[i]
+    }
+    return out
+}
+
+function bp_tok_reset() {
+    bp_tok_count = 0
+    bp_cur = ""
+    bp_cur_started = 0
+    delete bp_tok
+}
+
+function bp_tok_flush() {
+    if (bp_cur_started) {
+        bp_tok_count++
+        bp_tok[bp_tok_count] = bp_cur
+    }
+    bp_cur = ""
+    bp_cur_started = 0
+}
+
+function bp_tok_append(s) {
+    if (s != "") {
+        bp_cur = bp_cur s
+        bp_cur_started = 1
+    }
+}
+
+function bp_tok_append_scalar(val, quoted,    len, i, c, j, run) {
+    if (val == "") {
+        if (quoted)
+            bp_cur_started = 1
+        return
+    }
+    if (quoted || !bp_split_mode) {
+        bp_cur = bp_cur val
+        bp_cur_started = 1
+        return
+    }
+    len = length(val)
+    i = 1
+    while (i <= len) {
+        c = substr(val, i, 1)
+        if (c == " " || c == "\t" || c == "\n" || c == "\r") {
+            if (bp_cur_started)
+                bp_tok_flush()
+            i++
+            continue
+        }
+        j = i
+        while (j <= len) {
+            c = substr(val, j, 1)
+            if (c == " " || c == "\t" || c == "\n" || c == "\r")
+                break
+            j++
+        }
+        run = substr(val, i, j - i)
+        bp_cur = bp_cur run
+        bp_cur_started = 1
+        i = j
+        if (i <= len)
+            bp_tok_flush()
+    }
+}
+
+function bp_tok_expand_array(name, quoted,    cnt, k, val) {
+    cnt = bp_array_count[name]
+    if (cnt <= 0)
+        return
+    for (k = 1; k <= cnt; k++) {
+        val = bp_array_vals[name, k]
+        if (k == 1 && bp_cur_started) {
+            bp_cur = bp_cur val
+            bp_tok_flush()
+        } else {
+            bp_tok_count++
+            bp_tok[bp_tok_count] = val
+        }
+    }
+}
+
+function bp_lookup_scalar(name,    lname) {
+    if (name in bp_vars) {
+        if (bp_is_array[name]) {
+            bp_unsup = 1
+            return ""
+        }
+        return bp_scalar[name]
+    }
+    if (bp_kind == "sh") {
+        if (name == "SCRIPT_DIR")
+            return BP_SENT "/tests/" bp_suite
+        if (name == "PROJECT_ROOT" || name == "ROOT")
+            return BP_SENT
+    } else {
+        lname = tolower(name)
+        if (lname == "script_dir")
+            return BP_SENT "/tests/" bp_suite "/"
+        if (lname == "project_root" || lname == "root")
+            return BP_SENT
+    }
+    bp_unsup = 1
+    return ""
+}
+
+function sh_handle_dollar(text, i, quoted,    len, j, c, k, cc, depth, q, content, arr_sub, name, val, bt) {
+    len = length(text)
+    j = i + 1
+    if (j > len) {
+        bp_unsup = 1
+        bp_next_i = j
+        return
+    }
+    c = substr(text, j, 1)
+    if (c == "(") {
+        bp_unsup = 1
+        depth = 1
+        k = j + 1
+        q = 0
+        while (k <= len) {
+            cc = substr(text, k, 1)
+            if (q == 1) {
+                if (cc == "'")
+                    q = 0
+                k++
+                continue
+            }
+            if (q == 2) {
+                if (cc == "\\") {
+                    k += 2
+                    continue
+                }
+                if (cc == "\"")
+                    q = 0
+                k++
+                continue
+            }
+            if (cc == "'") {
+                q = 1
+                k++
+                continue
+            }
+            if (cc == "\"") {
+                q = 2
+                k++
+                continue
+            }
+            if (cc == "(")
+                depth++
+            else if (cc == ")") {
+                depth--
+                if (depth == 0) {
+                    k++
+                    break
+                }
+            }
+            k++
+        }
+        bp_next_i = k
+        return
+    }
+    if (c == "{") {
+        k = j + 1
+        while (k <= len && substr(text, k, 1) != "}")
+            k++
+        if (k > len) {
+            bp_unsup = 1
+            bp_next_i = len + 1
+            return
+        }
+        content = substr(text, j + 1, k - j - 1)
+        bp_next_i = k + 1
+        arr_sub = ""
+        if (content ~ /^[A-Za-z_][A-Za-z0-9_]*$/) {
+            name = content
+        } else if (content ~ /^[A-Za-z_][A-Za-z0-9_]*\[@\]$/) {
+            arr_sub = "@"
+            name = substr(content, 1, length(content) - 3)
+        } else if (content ~ /^[A-Za-z_][A-Za-z0-9_]*\[\*\]$/) {
+            arr_sub = "*"
+            name = substr(content, 1, length(content) - 3)
+        } else {
+            bp_unsup = 1
+            return
+        }
+        if (arr_sub != "") {
+            if (!(name in bp_vars) || !bp_is_array[name]) {
+                bp_unsup = 1
+                return
+            }
+            bp_tok_expand_array(name, quoted)
+            return
+        }
+        val = bp_lookup_scalar(name)
+        if (bp_unsup)
+            return
+        bp_tok_append_scalar(val, quoted)
+        return
+    }
+    if (c ~ /[A-Za-z_]/) {
+        k = j
+        while (k <= len && substr(text, k, 1) ~ /[A-Za-z0-9_]/)
+            k++
+        name = substr(text, j, k - j)
+        bp_next_i = k
+        val = bp_lookup_scalar(name)
+        if (bp_unsup)
+            return
+        bp_tok_append_scalar(val, quoted)
+        return
+    }
+    bp_unsup = 1
+    bp_next_i = j + 1
+}
+
+function sh_parse_value(text, split_ws,    len, i, c, state, nextc, bt) {
+    bp_tok_reset()
+    bp_split_mode = split_ws
+    len = length(text)
+    i = 1
+    state = 0
+    while (i <= len) {
+        c = substr(text, i, 1)
+        if (state == 1) {
+            if (c == "'") {
+                state = 0
+                i++
+            } else {
+                bp_cur = bp_cur c
+                bp_cur_started = 1
+                i++
+            }
+            continue
+        }
+        if (state == 2) {
+            if (c == "\"") {
+                state = 0
+                i++
+            } else if (c == "\\") {
+                if (i < len) {
+                    nextc = substr(text, i + 1, 1)
+                    if (nextc == "\n") {
+                        i += 2
+                        continue
+                    }
+                    if (nextc == "$" || nextc == "\"" || nextc == "\\" || nextc == "`") {
+                        bp_cur = bp_cur nextc
+                        bp_cur_started = 1
+                        i += 2
+                    } else {
+                        bp_cur = bp_cur c nextc
+                        bp_cur_started = 1
+                        i += 2
+                    }
+                } else {
+                    i++
+                }
+            } else if (c == "`") {
+                bp_unsup = 1
+                bt = index(substr(text, i + 1), "`")
+                if (bt > 0)
+                    i = i + bt + 1
+                else
+                    i = len + 1
+                bp_cur_started = 1
+            } else if (c == "$") {
+                sh_handle_dollar(text, i, 1)
+                i = bp_next_i
+            } else {
+                bp_cur = bp_cur c
+                bp_cur_started = 1
+                i++
+            }
+            continue
+        }
+        if (c == " " || c == "\t" || c == "\n" || c == "\r") {
+            if (split_ws) {
+                if (bp_cur_started)
+                    bp_tok_flush()
+                i++
+            } else {
+                if (bp_cur_started)
+                    bp_cur = bp_cur c
+                i++
+            }
+            continue
+        }
+        if (c == "'") {
+            state = 1
+            bp_cur_started = 1
+            i++
+            continue
+        }
+        if (c == "\"") {
+            state = 2
+            bp_cur_started = 1
+            i++
+            continue
+        }
+        if (c == "\\") {
+            if (i < len) {
+                nextc = substr(text, i + 1, 1)
+                if (nextc == "\n") {
+                    i += 2
+                    continue
+                }
+                bp_cur = bp_cur nextc
+                bp_cur_started = 1
+                i += 2
+            } else {
+                i++
+            }
+            continue
+        }
+        if (c == "`") {
+            bp_unsup = 1
+            bt = index(substr(text, i + 1), "`")
+            if (bt > 0)
+                i = i + bt + 1
+            else
+                i = len + 1
+            bp_cur_started = 1
+            continue
+        }
+        if (c == "$") {
+            sh_handle_dollar(text, i, 0)
+            i = bp_next_i
+            continue
+        }
+        if (c == ">" || c == "<" || c == "|" || c == "&") {
+            bp_unsup = 1
+            i++
+            continue
+        }
+        if (c == "(" || c == ")") {
+            bp_unsup = 1
+            i++
+            continue
+        }
+        if (c == "*" || c == "?" || c == "[") {
+            bp_unsup = 1
+            bp_cur = bp_cur c
+            bp_cur_started = 1
+            i++
+            continue
+        }
+        bp_cur = bp_cur c
+        bp_cur_started = 1
+        i++
+    }
+    if (state != 0)
+        bp_unsup = 1
+    if (split_ws) {
+        if (bp_cur_started)
+            bp_tok_flush()
+    } else {
+        if (bp_cur_started || bp_cur != "") {
+            bp_tok_count = 1
+            bp_tok[1] = bp_cur
+        }
+    }
+}
+
+function sh_is_script_dir_canon(rhs,    v) {
+    v = rhs
+    if (length(v) >= 2 && substr(v, 1, 1) == "\"" && substr(v, length(v), 1) == "\"")
+        v = substr(v, 2, length(v) - 2)
+    if (substr(v, 1, 5) != "$(cd ")
+        return 0
+    v = substr(v, 6)
+    if (substr(v, 1, 1) == "\"")
+        v = substr(v, 2)
+    if (substr(v, 1, 10) != "$(dirname ")
+        return 0
+    v = substr(v, 11)
+    if (substr(v, 1, 1) == "\"")
+        v = substr(v, 2)
+    if (substr(v, 1, 17) == "${BASH_SOURCE[0]}") {
+        v = substr(v, 18)
+    } else if (substr(v, 1, 14) == "${BASH_SOURCE}") {
+        v = substr(v, 15)
+    } else if (substr(v, 1, 12) == "$BASH_SOURCE") {
+        v = substr(v, 13)
+    } else if (substr(v, 1, 2) == "$0") {
+        v = substr(v, 3)
+    } else {
+        return 0
+    }
+    if (substr(v, 1, 1) == "\"")
+        v = substr(v, 2)
+    if (substr(v, 1, 1) != ")")
+        return 0
+    v = substr(v, 2)
+    if (substr(v, 1, 1) == "\"")
+        v = substr(v, 2)
+    if (v !~ /^[ \t]+&&[ \t]+pwd\)$/)
+        return 0
+    return 1
+}
+
+function sh_is_project_root_canon(rhs,    v) {
+    v = rhs
+    if (length(v) >= 2 && substr(v, 1, 1) == "\"" && substr(v, length(v), 1) == "\"")
+        v = substr(v, 2, length(v) - 2)
+    if (substr(v, 1, 5) != "$(cd ")
+        return 0
+    v = substr(v, 6)
+    if (substr(v, 1, 1) == "\"")
+        v = substr(v, 2)
+    if (substr(v, 1, 11) == "$SCRIPT_DIR") {
+        v = substr(v, 12)
+    } else if (substr(v, 1, 13) == "${SCRIPT_DIR}") {
+        v = substr(v, 14)
+    } else {
+        return 0
+    }
+    if (substr(v, 1, 6) != "/../..")
+        return 0
+    v = substr(v, 7)
+    if (substr(v, 1, 1) == "\"")
+        v = substr(v, 2)
+    if (v !~ /^[ \t]+&&[ \t]+pwd\)$/)
+        return 0
+    return 1
+}
+
+function sh_extract_first_word(cmd,    len, i, c, state) {
+    len = length(cmd)
+    i = 1
+    state = 0
+    while (i <= len) {
+        c = substr(cmd, i, 1)
+        if (state == 1) {
+            if (c == "'")
+                state = 0
+            i++
+            continue
+        }
+        if (state == 2) {
+            if (c == "\\") {
+                i += 2
+                continue
+            }
+            if (c == "\"")
+                state = 0
+            i++
+            continue
+        }
+        if (c == " " || c == "\t" || c == "\n" || c == "\r")
+            break
+        if (c == "'") {
+            state = 1
+            i++
+            continue
+        }
+        if (c == "\"") {
+            state = 2
+            i++
+            continue
+        }
+        if (c == "\\") {
+            i += 2
+            continue
+        }
+        i++
+    }
+    return substr(cmd, 1, i - 1)
+}
+
+function sh_process_command(cmd,    c, len, i, j, name, rhs, plus, endpos, depth, state, inner, k, val, raw) {
+    cmd = bp_trim(cmd)
+    if (cmd == "")
+        return
+    len = length(cmd)
+    c = substr(cmd, 1, 1)
+    if (c ~ /[A-Za-z_]/) {
+        i = 1
+        while (i <= len && substr(cmd, i, 1) ~ /[A-Za-z0-9_]/)
+            i++
+        name = substr(cmd, 1, i - 1)
+        if (substr(cmd, i, 1) == "=" || (substr(cmd, i, 1) == "+" && substr(cmd, i + 1, 1) == "=")) {
+            plus = (substr(cmd, i, 1) == "+")
+            if (plus) {
+                bp_finding("build-unsupported-construct")
+                return
+            }
+            rhs = substr(cmd, i + 1)
+            if (name == "SCRIPT_DIR" && sh_is_script_dir_canon(rhs)) {
+                bp_vars[name] = 1
+                bp_is_array[name] = 0
+                bp_scalar[name] = BP_SENT "/tests/" bp_suite
+                return
+            }
+            if (name == "PROJECT_ROOT" && sh_is_project_root_canon(rhs)) {
+                bp_vars[name] = 1
+                bp_is_array[name] = 0
+                bp_scalar[name] = BP_SENT
+                return
+            }
+            if (substr(rhs, 1, 1) == "(") {
+                depth = 0
+                state = 0
+                endpos = 0
+                for (i = 1; i <= length(rhs); i++) {
+                    c = substr(rhs, i, 1)
+                    if (state == 1) {
+                        if (c == "'")
+                            state = 0
+                        continue
+                    }
+                    if (state == 2) {
+                        if (c == "\\") {
+                            i++
+                            continue
+                        }
+                        if (c == "\"")
+                            state = 0
+                        continue
+                    }
+                    if (c == "'") {
+                        state = 1
+                        continue
+                    }
+                    if (c == "\"") {
+                        state = 2
+                        continue
+                    }
+                    if (c == "\\") {
+                        i++
+                        continue
+                    }
+                    if (c == "(")
+                        depth++
+                    else if (c == ")") {
+                        depth--
+                        if (depth == 0) {
+                            endpos = i
+                            break
+                        }
+                    }
+                }
+                if (endpos == 0 || bp_trim(substr(rhs, endpos + 1)) != "") {
+                    bp_finding("build-unsupported-construct")
+                    return
+                }
+                inner = substr(rhs, 2, endpos - 2)
+                bp_unsup = 0
+                sh_parse_value(inner, 1)
+                if (bp_unsup)
+                    bp_finding("build-unsupported-construct")
+                bp_vars[name] = 1
+                bp_is_array[name] = 1
+                bp_array_count[name] = bp_tok_count
+                for (k = 1; k <= bp_tok_count; k++)
+                    bp_array_vals[name, k] = bp_tok[k]
+                return
+            }
+            bp_unsup = 0
+            sh_parse_value(rhs, 0)
+            if (bp_unsup)
+                bp_finding("build-unsupported-construct")
+            val = ""
+            if (bp_tok_count > 0) {
+                val = bp_tok[1]
+                for (k = 2; k <= bp_tok_count; k++)
+                    val = val " " bp_tok[k]
+            }
+            bp_vars[name] = 1
+            bp_is_array[name] = 0
+            bp_scalar[name] = val
+            return
+        }
+    }
+    raw = sh_extract_first_word(cmd)
+    if (raw == "")
+        return
+    bp_unsup = 0
+    sh_parse_value(raw, 1)
+    if (bp_unsup) {
+        bp_finding("build-unsupported-construct")
+        return
+    }
+    if (bp_tok_count < 1 || bp_tok[1] != "gcc")
+        return
+    bp_unsup = 0
+    sh_parse_value(cmd, 1)
+    if (bp_unsup)
+        bp_finding("build-unsupported-construct")
+    bp_check_invocation()
+}
+
+function sh_skip_heredocs(text,    lines, n, i, line, rest, delim, re_matched, out) {
+    n = split(text, lines, "\n")
+    out = ""
+    i = 1
+    while (i <= n) {
+        line = lines[i]
+        if (match(line, /^[ \t]*cat[ \t]+>[ \t]*[^ \t]+[ \t]*<<[ \t]*/)) {
+            rest = substr(line, RLENGTH + 1)
+            sub(/[ \t]+$/, "", rest)
+            delim = ""
+            if (rest ~ /^'[^']*'$/)
+                delim = substr(rest, 2, length(rest) - 2)
+            else if (rest ~ /^"[^"]*"$/)
+                delim = substr(rest, 2, length(rest) - 2)
+            else if (rest ~ /^[^ \t]+$/)
+                delim = rest
+            if (delim != "") {
+                i++
+                while (i <= n && lines[i] != delim)
+                    i++
+                if (i <= n)
+                    i++
+                else
+                    bp_heredoc_bad = 1
+                continue
+            }
+        }
+        if (out != "")
+            out = out "\n"
+        out = out line
+        i++
+    }
+    return out
+}
+
+function sh_strip_comments(text,    len, i, c, state, nextc, out, prev) {
+    out = ""
+    state = 0
+    len = length(text)
+    i = 1
+    while (i <= len) {
+        c = substr(text, i, 1)
+        if (state == 1) {
+            out = out c
+            if (c == "'")
+                state = 0
+            i++
+            continue
+        }
+        if (state == 2) {
+            if (c == "\\") {
+                if (i < len) {
+                    nextc = substr(text, i + 1, 1)
+                    if (nextc == "\n") {
+                        i += 2
+                        continue
+                    }
+                    out = out c nextc
+                    i += 2
+                    continue
+                }
+                out = out c
+                i++
+                continue
+            }
+            out = out c
+            if (c == "\"")
+                state = 0
+            i++
+            continue
+        }
+        if (c == "#") {
+            prev = (i > 1) ? substr(text, i - 1, 1) : ""
+            if (i == 1 || prev ~ /[ \t\n;|&()<>]/) {
+                while (i <= len && substr(text, i, 1) != "\n")
+                    i++
+                continue
+            }
+        }
+        if (c == "'") {
+            state = 1
+            out = out c
+            i++
+            continue
+        }
+        if (c == "\"") {
+            state = 2
+            out = out c
+            i++
+            continue
+        }
+        if (c == "\\") {
+            if (i < len) {
+                nextc = substr(text, i + 1, 1)
+                if (nextc == "\n") {
+                    i += 2
+                    continue
+                }
+                out = out c nextc
+                i += 2
+                continue
+            }
+            out = out c
+            i++
+            continue
+        }
+        if (c == "<" && substr(text, i + 1, 1) == "<")
+            bp_heredoc_bad = 1
+        out = out c
+        i++
+    }
+    return out
+}
+
+function sh_split_commands(text,    len, i, c, nextc, state, depth, cur, cmd) {
+    delete bp_cmds
+    bp_cmds_count = 0
+    len = length(text)
+    i = 1
+    state = 0
+    depth = 0
+    cur = ""
+    while (i <= len) {
+        c = substr(text, i, 1)
+        if (state == 1) {
+            cur = cur c
+            if (c == "'")
+                state = 0
+            i++
+            continue
+        }
+        if (state == 2) {
+            cur = cur c
+            if (c == "\\") {
+                if (i < len) {
+                    cur = cur substr(text, i + 1, 1)
+                    i += 2
+                    continue
+                }
+                i++
+                continue
+            }
+            if (c == "\"")
+                state = 0
+            i++
+            continue
+        }
+        if (c == "'") {
+            state = 1
+            cur = cur c
+            i++
+            continue
+        }
+        if (c == "\"") {
+            state = 2
+            cur = cur c
+            i++
+            continue
+        }
+        if (c == "\\") {
+            cur = cur c
+            if (i < len) {
+                cur = cur substr(text, i + 1, 1)
+                i += 2
+                continue
+            }
+            i++
+            continue
+        }
+        if (c == "(") {
+            depth++
+            cur = cur c
+            i++
+            continue
+        }
+        if (c == ")") {
+            if (depth > 0)
+                depth--
+            cur = cur c
+            i++
+            continue
+        }
+        if (c == "&" && substr(text, i + 1, 1) == "&") {
+            if (depth == 0) {
+                cmd = bp_trim(cur)
+                if (cmd != "") {
+                    bp_cmds_count++
+                    bp_cmds[bp_cmds_count] = cmd
+                }
+                cur = ""
+                i += 2
+                continue
+            }
+            cur = cur "&&"
+            i += 2
+            continue
+        }
+        if (c == "|" && substr(text, i + 1, 1) == "|") {
+            if (depth == 0) {
+                cmd = bp_trim(cur)
+                if (cmd != "") {
+                    bp_cmds_count++
+                    bp_cmds[bp_cmds_count] = cmd
+                }
+                cur = ""
+                i += 2
+                continue
+            }
+            cur = cur "||"
+            i += 2
+            continue
+        }
+        if (depth == 0 && (c == "\n" || c == ";")) {
+            cmd = bp_trim(cur)
+            if (cmd != "") {
+                bp_cmds_count++
+                bp_cmds[bp_cmds_count] = cmd
+            }
+            cur = ""
+            i++
+            continue
+        }
+        cur = cur c
+        i++
+    }
+    cmd = bp_trim(cur)
+    if (cmd != "") {
+        bp_cmds_count++
+        bp_cmds[bp_cmds_count] = cmd
+    }
+}
+
+function bat_add_command(line,    first, idx) {
+    line = bp_trim(line)
+    if (line == "")
+        return
+    first = tolower(substr(line, 1, 3))
+    if (substr(line, 1, 2) == "::")
+        return
+    if (first == "rem" && (length(line) == 3 || substr(line, 4, 1) ~ /[ \t]/))
+        return
+    idx = 1
+    while (idx <= length(line) && (substr(line, idx, 1) == " " || substr(line, idx, 1) == "\t"))
+        idx++
+    if (substr(line, idx, 1) == "@")
+        line = substr(line, 1, idx - 1) substr(line, idx + 1)
+    line = bp_trim(line)
+    if (line == "")
+        return
+    bp_cmds_count++
+    bp_cmds[bp_cmds_count] = line
+}
+
+function bat_split_commands(text,    n, raw, i, line, cur) {
+    delete bp_cmds
+    bp_cmds_count = 0
+    n = split(text, raw, "\n")
+    cur = ""
+    for (i = 1; i <= n; i++) {
+        line = raw[i]
+        if (line ~ /\^[ \t]*$/) {
+            sub(/\^[ \t]*$/, "", line)
+            cur = cur line
+        } else {
+            cur = cur line
+            bat_add_command(cur)
+            cur = ""
+        }
+    }
+    if (cur != "")
+        bat_add_command(cur)
+}
+
+function bat_expand_string(text,    len, i, c, k, lname, name, val, quote) {
+    len = length(text)
+    i = 1
+    quote = 0
+    val = ""
+    while (i <= len) {
+        c = substr(text, i, 1)
+        if (c == "\"") {
+            quote = 1 - quote
+            val = val c
+            i++
+            continue
+        }
+        if (c == "!") {
+            bp_unsup = 1
+            val = val c
+            i++
+            continue
+        }
+        if (c == ">" || c == "<" || c == "|" || c == "&") {
+            if (!quote)
+                bp_unsup = 1
+            val = val c
+            i++
+            continue
+        }
+        if (c == "%") {
+            if (tolower(substr(text, i, 5)) == "%~dp0") {
+                val = val BP_SENT "/tests/" bp_suite "/"
+                i += 5
+                continue
+            }
+            if (substr(text, i, 2) == "%~") {
+                bp_unsup = 1
+                val = val c
+                i++
+                continue
+            }
+            k = index(substr(text, i + 1), "%")
+            if (k == 0) {
+                bp_unsup = 1
+                val = val c
+                i++
+                continue
+            }
+            name = substr(text, i + 1, k - 1)
+            i = i + k + 1
+            lname = tolower(name)
+            if (name == "") {
+                bp_unsup = 1
+                continue
+            }
+            if (lname in bp_vars) {
+                val = val bp_scalar[lname]
+            } else if (lname == "script_dir") {
+                val = val BP_SENT "/tests/" bp_suite "/"
+            } else if (lname == "project_root" || lname == "root") {
+                val = val BP_SENT
+            } else {
+                bp_unsup = 1
+            }
+            continue
+        }
+        val = val c
+        i++
+    }
+    return val
+}
+
+function bat_extract_first_word(cmd,    len, i, c, quote) {
+    len = length(cmd)
+    i = 1
+    quote = 0
+    while (i <= len) {
+        c = substr(cmd, i, 1)
+        if (c == "\"") {
+            quote = 1 - quote
+            i++
+            continue
+        }
+        if (!quote && (c == " " || c == "\t" || c == "\n" || c == "\r"))
+            break
+        i++
+    }
+    return substr(cmd, 1, i - 1)
+}
+
+function bat_tokenize(text,    len, i, c, quote) {
+    bp_tok_reset()
+    len = length(text)
+    i = 1
+    quote = 0
+    while (i <= len) {
+        c = substr(text, i, 1)
+        if (c == "\"") {
+            quote = 1 - quote
+            bp_cur_started = 1
+            i++
+            continue
+        }
+        if (!quote && (c == " " || c == "\t" || c == "\n" || c == "\r")) {
+            if (bp_cur_started)
+                bp_tok_flush()
+            i++
+            continue
+        }
+        if (!quote && (c == ">" || c == "<" || c == "|" || c == "&")) {
+            bp_unsup = 1
+            if (bp_cur_started)
+                bp_tok_flush()
+            i++
+            continue
+        }
+        bp_cur = bp_cur c
+        bp_cur_started = 1
+        i++
+    }
+    if (quote)
+        bp_unsup = 1
+    if (bp_cur_started)
+        bp_tok_flush()
+}
+
+function bat_process_command(cmd,    first_raw, first_word, rest, eq, left, value, expanded) {
+    cmd = bp_trim(cmd)
+    if (cmd == "")
+        return
+    first_raw = bat_extract_first_word(cmd)
+    first_word = tolower(bp_trim(first_raw))
+    if (first_word == "set") {
+        rest = cmd
+        sub(/^[ \t]*[Ss][Ee][Tt][ \t]*/, "", rest)
+        eq = index(rest, "=")
+        if (eq <= 1) {
+            bp_finding("build-unsupported-construct")
+            return
+        }
+        left = substr(rest, 1, eq - 1)
+        if (left !~ /^[A-Za-z_][A-Za-z0-9_]*$/) {
+            bp_finding("build-unsupported-construct")
+            return
+        }
+        left = tolower(left)
+        value = substr(rest, eq + 1)
+        bp_unsup = 0
+        expanded = bat_expand_string(value)
+        if (bp_unsup)
+            bp_finding("build-unsupported-construct")
+        bp_vars[left] = 1
+        bp_scalar[left] = expanded
+        return
+    }
+    bp_unsup = 0
+    first_word = bat_expand_string(first_raw)
+    if (bp_unsup) {
+        bp_finding("build-unsupported-construct")
+        return
+    }
+    gsub(/"/, "", first_word)
+    first_word = tolower(bp_trim(first_word))
+    if (first_word != "gcc")
+        return
+    bp_unsup = 0
+    expanded = bat_expand_string(cmd)
+    if (bp_unsup)
+        bp_finding("build-unsupported-construct")
+    bat_tokenize(expanded)
+    if (bp_unsup)
+        bp_finding("build-unsupported-construct")
+    bp_check_invocation()
+}
+
+function bp_has_token(tok,    k) {
+    for (k = 1; k <= bp_tok_count; k++)
+        if (bp_tok[k] == tok)
+            return 1
+    return 0
+}
+
+function bp_check_invocation(    is_c, k, tok, path, norm, req, name, req_startup, i) {
+    is_c = 0
+    for (k = 1; k <= bp_tok_count; k++) {
+        if (bp_tok[k] == "-c")
+            is_c = 1
+    }
+    if (bp_compile_flag != "" && !bp_has_token(bp_compile_flag))
+        bp_finding("build-missing-ffreestanding")
+    if (!is_c) {
+        if (bp_link_flag != "" && !bp_has_token(bp_link_flag))
+            bp_finding("build-missing-nostdlib")
+        req_startup = (bp_kind == "bat") ? bp_startup_win : bp_startup_linux
+        req = (bp_kind == "bat") ? bp_link_flag_win : bp_env_linux
+    }
+    for (k = 1; k <= bp_tok_count; k++)
+        bp_norm[k] = bp_norm_path(bp_tok[k], bp_suite)
+    if (!is_c) {
+        if (req_startup != "") {
+            found = 0
+            for (k = 1; k <= bp_tok_count; k++)
+                if (bp_norm[k] == req_startup)
+                    found = 1
+            if (!found)
+                bp_finding("build-missing-startup-source")
+        }
+        if (bp_kind == "sh") {
+            if (bp_env_linux != "") {
+                found = 0
+                for (k = 1; k <= bp_tok_count; k++)
+                    if (bp_norm[k] == bp_env_linux)
+                        found = 1
+                if (!found)
+                    bp_finding("build-missing-env-source")
+            }
+        } else {
+            if (req != "" && !bp_has_token(req))
+                bp_finding("build-missing-console-subsystem")
+        }
+    }
+    for (k = 1; k <= bp_tok_count; k++) {
+        tok = bp_tok[k]
+        if (tok in build_forbidden_flag)
+            bp_finding("build-forbidden-flag")
+    }
+    for (k = 1; k <= bp_tok_count; k++) {
+        tok = bp_tok[k]
+        name = ""
+        if (substr(tok, 1, 2) == "-l" && length(tok) > 2) {
+            name = substr(tok, 3)
+        } else if (tok == "-l" && k < bp_tok_count) {
+            name = bp_tok[k + 1]
+            k++
+        }
+        if (name != "") {
+            if (bp_kind == "sh") {
+                bp_finding("build-forbidden-import-lib")
+            } else if (!(name in build_allowed_import_lib)) {
+                bp_finding("build-forbidden-import-lib")
+            }
+        }
+    }
+    for (k = 1; k <= bp_tok_count; k++) {
+        tok = bp_tok[k]
+        path = ""
+        if (substr(tok, 1, 2) == "-I" && length(tok) > 2) {
+            path = substr(tok, 3)
+        } else if (tok == "-I" && k < bp_tok_count) {
+            path = bp_tok[k + 1]
+        } else if (substr(tok, 1, 2) == "/I" && length(tok) > 2) {
+            path = substr(tok, 3)
+        } else if (tok == "/I" && k < bp_tok_count) {
+            path = bp_tok[k + 1]
+        }
+        if (path != "") {
+            norm = bp_norm_path(path, bp_suite)
+            if (norm != "")
+                bp_add_suite_dir(bp_suite, norm)
+        }
+    }
+}
+
+function scan_build_script(rel,    path, text, kind, suite, s2, i, cmd) {
+    path = root "/" rel
+    text = read_whole_file(path)
+    kind = (rel ~ /\.bat$/) ? "bat" : "sh"
+    s2 = rel
+    sub(/^tests\//, "", s2)
+    sub(/\/.*$/, "", s2)
+    suite = s2
+    bp_reset(suite, kind, rel)
+    gsub(/\r\n/, "\n", text)
+    gsub(/\r/, "\n", text)
+    if (kind == "sh") {
+        text = sh_skip_heredocs(text)
+        text = sh_strip_comments(text)
+        if (bp_heredoc_bad)
+            bp_finding("build-unsupported-construct")
+        sh_split_commands(text)
+        for (i = 1; i <= bp_cmds_count; i++)
+            sh_process_command(bp_cmds[i])
+    } else {
+        bat_split_commands(text)
+        for (i = 1; i <= bp_cmds_count; i++)
+            bat_process_command(bp_cmds[i])
+    }
+}
+
 AWK
 
 run_scan() {

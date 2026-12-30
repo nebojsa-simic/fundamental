@@ -95,7 +95,13 @@ public static class PolicyGate
 {
     private sealed class Rules
     {
-        public HashSet<string> ExemptFile = new HashSet<string>(StringComparer.Ordinal);
+        public string HostedEntryPoint = "main";
+        public string CompileRequiredFlag = "";
+        public string LinkRequiredFlag = "";
+        public string LinkRequiredFlagWindows = "";
+        public string LinkRequiredStartupWindows = "";
+        public string LinkRequiredStartupLinux = "";
+        public string LinkRequiredEnvLinux = "";
         public HashSet<string> BannedCHeader = new HashSet<string>(StringComparer.Ordinal);
         public HashSet<string> AllowedStdHeader = new HashSet<string>(StringComparer.Ordinal);
         public HashSet<string> SharedForbiddenHeader = new HashSet<string>(StringComparer.Ordinal);
@@ -105,20 +111,34 @@ public static class PolicyGate
         public HashSet<string> SharedForbiddenObject = new HashSet<string>(StringComparer.Ordinal);
         public HashSet<string> SharedForbiddenSymbol = new HashSet<string>(StringComparer.Ordinal);
         public HashSet<string> SeamAllowedCall = new HashSet<string>(StringComparer.Ordinal);
+        public HashSet<string> BuildAllowedImportLib = new HashSet<string>(StringComparer.Ordinal);
+        public HashSet<string> BuildForbiddenFlag = new HashSet<string>(StringComparer.Ordinal);
     }
 
     private sealed class ScanResult
     {
         public int Audited;
+        public int BuildScriptCount;
         public List<string> Findings = new List<string>();
     }
 
     private static readonly HashSet<string> KnownKeys = new HashSet<string>(StringComparer.Ordinal)
     {
-        "exempt_file", "banned_c_header", "allowed_std_header",
+        "hosted_entry_point", "build_compile_required_flag", "build_link_required_flag",
+        "build_link_required_flag_windows", "build_link_required_startup_source_windows",
+        "build_link_required_startup_source_linux", "build_link_required_env_source_linux",
+        "build_allowed_import_lib", "build_forbidden_flag",
+        "banned_c_header", "allowed_std_header",
         "shared_forbidden_header", "platform_macro", "forbidden_call",
         "forbidden_object", "shared_forbidden_object", "shared_forbidden_symbol",
         "seam_allowed_call"
+    };
+
+    private static readonly HashSet<string> SingleValuedKeys = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "hosted_entry_point", "build_compile_required_flag", "build_link_required_flag",
+        "build_link_required_flag_windows", "build_link_required_startup_source_windows",
+        "build_link_required_startup_source_linux", "build_link_required_env_source_linux"
     };
 
     private static bool ReadRules(string path, Rules rules)
@@ -134,6 +154,7 @@ public static class PolicyGate
             return false;
         }
         text = text.Replace("\r\n", "\n").Replace("\r", "\n");
+        HashSet<string> seenSingle = new HashSet<string>(StringComparer.Ordinal);
         foreach (string rawLine in text.Split('\n'))
         {
             string line = TrimAscii(rawLine);
@@ -152,11 +173,28 @@ public static class PolicyGate
                 Console.Error.WriteLine("Unknown rule key: " + key);
                 return false;
             }
+            if (SingleValuedKeys.Contains(key))
+            {
+                if (seenSingle.Contains(key))
+                {
+                    Console.Error.WriteLine("Duplicate single-valued rule key: " + key);
+                    return false;
+                }
+                seenSingle.Add(key);
+            }
             if (val.Length == 0)
                 continue;
             switch (key)
             {
-                case "exempt_file": rules.ExemptFile.Add(val); break;
+                case "hosted_entry_point": rules.HostedEntryPoint = val; break;
+                case "build_compile_required_flag": rules.CompileRequiredFlag = val; break;
+                case "build_link_required_flag": rules.LinkRequiredFlag = val; break;
+                case "build_link_required_flag_windows": rules.LinkRequiredFlagWindows = val; break;
+                case "build_link_required_startup_source_windows": rules.LinkRequiredStartupWindows = val; break;
+                case "build_link_required_startup_source_linux": rules.LinkRequiredStartupLinux = val; break;
+                case "build_link_required_env_source_linux": rules.LinkRequiredEnvLinux = val; break;
+                case "build_allowed_import_lib": rules.BuildAllowedImportLib.Add(val); break;
+                case "build_forbidden_flag": rules.BuildForbiddenFlag.Add(val); break;
                 case "banned_c_header": rules.BannedCHeader.Add(val); break;
                 case "allowed_std_header": rules.AllowedStdHeader.Add(val); break;
                 case "shared_forbidden_header": rules.SharedForbiddenHeader.Add(val.ToLowerInvariant()); break;
@@ -210,6 +248,11 @@ public static class PolicyGate
                 AllFindings.Add(rel + "\t" + rule);
             FileRules.Clear();
         }
+
+        public void AddRawFinding(string rel, string rule)
+        {
+            AllFindings.Add(rel + "\t" + rule);
+        }
     }
 
     public static int Execute(string root, string rulesPath, bool parityMode, string parityDir)
@@ -236,7 +279,7 @@ public static class PolicyGate
                 Console.WriteLine(finding);
             return 1;
         }
-        Console.WriteLine("Test source policy check passed (" + result.Audited + " files audited)");
+        Console.WriteLine("Test source policy check passed (" + result.Audited + " files audited, " + result.BuildScriptCount + " build scripts audited)");
         return 0;
     }
 
@@ -289,20 +332,35 @@ public static class PolicyGate
         return ctx;
     }
 
+    private static void ScanBuildScript(ScanContext ctx, string rel)
+    {
+        string full = Path.Combine(ctx.Root.Replace('/', Path.DirectorySeparatorChar),
+                                   rel.Replace('/', Path.DirectorySeparatorChar));
+        string text = ReadWhole(full);
+        string kind = rel.EndsWith(".bat", StringComparison.Ordinal) ? "bat" : "sh";
+        string rest = rel.StartsWith("tests/", StringComparison.Ordinal) ? rel.Substring("tests/".Length) : rel;
+        int slash = rest.IndexOf('/');
+        string suite = slash > 0 ? rest.Substring(0, slash) : rest;
+        if (!ctx.SuiteIncludeDirs.ContainsKey(suite))
+            ctx.SuiteIncludeDirs[suite] = new List<string>();
+        BuildParser parser = new BuildParser(ctx, rel, suite, kind);
+        parser.Run(text);
+    }
+
     private static ScanResult Scan(string root, Rules rules)
     {
         ScanContext ctx = BuildContext(root, rules);
+        foreach (string rel in ctx.BuildScripts)
+            ScanBuildScript(ctx, rel);
         foreach (string rel in ctx.Scanned)
         {
-            if (rules.ExemptFile.Contains(rel))
-                continue;
             string baseName = rel.Substring(rel.LastIndexOf('/') + 1);
             bool seam = baseName.Contains("_linux", StringComparison.Ordinal) ||
                         baseName.Contains("_windows", StringComparison.Ordinal);
             ScanResultHolder.Audited++;
             ProcessFile(ctx, root, rel, seam);
         }
-        ScanResult result = new ScanResult { Audited = ScanResultHolder.Audited };
+        ScanResult result = new ScanResult { Audited = ScanResultHolder.Audited, BuildScriptCount = ctx.BuildScripts.Count };
         List<Finding> findings = new List<Finding>();
         foreach (string key in ctx.AllFindings)
         {
@@ -936,6 +994,8 @@ public static class PolicyGate
                 while (j < len && IsIdentChar(text[j])) j++;
                 string name = text.Substring(i, j - i);
                 bool isCall = LookaheadCall(text, j);
+                if (isCall && name == ctx.Rules.HostedEntryPoint)
+                    ctx.AddFinding("hosted-main");
                 if (isCall && ctx.Rules.ForbiddenCall.Contains(name))
                     ctx.AddFinding("forbidden-call");
                 else if (isCall && ctx.Rules.SeamAllowedCall.Contains(name))
@@ -953,6 +1013,1476 @@ public static class PolicyGate
             }
             lineOnlySpace = false;
             i++;
+        }
+    }
+
+    private sealed class BuildParser
+    {
+        private const string Sent = "\u0001ROOT\u0001";
+        private readonly ScanContext ctx;
+        private readonly string rel;
+        private readonly string suite;
+        private readonly string kind;
+        private readonly Dictionary<string, string> scalarVars = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly HashSet<string> arrayVars = new HashSet<string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<string>> arrayVals = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        private List<string> tokens = new List<string>();
+        private string cur = "";
+        private bool curStarted;
+        private bool splitMode;
+        private bool unsup;
+        private bool heredocBad;
+        private int nextI;
+
+        public BuildParser(ScanContext ctx, string rel, string suite, string kind)
+        {
+            this.ctx = ctx;
+            this.rel = rel;
+            this.suite = suite;
+            this.kind = kind;
+        }
+
+        private void AddRule(string rule)
+        {
+            ctx.AddRawFinding(rel, rule);
+        }
+
+        private static string TrimWs(string s)
+        {
+            return s.Trim(' ', '\t', '\n', '\r');
+        }
+
+        private static bool IsWs(char c)
+        {
+            return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+        }
+
+        private static bool IsAbsoluteDrive(string s)
+        {
+            return s.Length >= 3 &&
+                   ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) &&
+                   s[1] == ':' && s[2] == '/';
+        }
+
+        private static bool IsIdentifier(string s)
+        {
+            if (string.IsNullOrEmpty(s) || !IsIdentStart(s[0]))
+                return false;
+            for (int i = 1; i < s.Length; i++)
+            {
+                if (!IsIdentChar(s[i]))
+                    return false;
+            }
+            return true;
+        }
+
+        private string NormPath(string value, string suiteName)
+        {
+            string s = value.Replace('\\', '/');
+            bool anchored = false;
+            if (s.Length >= Sent.Length && s.StartsWith(Sent, StringComparison.Ordinal))
+            {
+                anchored = true;
+                s = s.Substring(Sent.Length);
+            }
+            else if (s.StartsWith("/", StringComparison.Ordinal) || IsAbsoluteDrive(s))
+            {
+                return "";
+            }
+            List<string> st = new List<string>();
+            if (!anchored)
+            {
+                if (!string.IsNullOrEmpty(suiteName))
+                {
+                    st.Add("tests");
+                    st.Add(suiteName);
+                }
+                else
+                {
+                    st.Add("tests");
+                }
+            }
+            foreach (string p in s.Split('/'))
+            {
+                if (p.Length == 0 || p == ".")
+                    continue;
+                if (p == "..")
+                {
+                    if (st.Count > 0)
+                        st.RemoveAt(st.Count - 1);
+                    else
+                        return "";
+                }
+                else
+                {
+                    st.Add(p);
+                }
+            }
+            return string.Join("/", st);
+        }
+
+        private void AddSuiteDir(string dir)
+        {
+            if (string.IsNullOrEmpty(dir))
+                return;
+            if (!ctx.SuiteIncludeDirs.TryGetValue(suite, out List<string> dirs))
+            {
+                dirs = new List<string>();
+                ctx.SuiteIncludeDirs[suite] = dirs;
+            }
+            if (!dirs.Contains(dir))
+                dirs.Add(dir);
+        }
+
+        private void TokReset()
+        {
+            tokens = new List<string>();
+            cur = "";
+            curStarted = false;
+        }
+
+        private void TokFlush()
+        {
+            if (curStarted)
+                tokens.Add(cur);
+            cur = "";
+            curStarted = false;
+        }
+
+        private void TokAppendScalar(string val, bool quoted)
+        {
+            if (val.Length == 0)
+            {
+                if (quoted)
+                    curStarted = true;
+                return;
+            }
+            if (quoted || !splitMode)
+            {
+                cur += val;
+                curStarted = true;
+                return;
+            }
+            int len = val.Length;
+            int i = 0;
+            while (i < len)
+            {
+                char c = val[i];
+                if (IsWs(c))
+                {
+                    if (curStarted)
+                        TokFlush();
+                    i++;
+                    continue;
+                }
+                int j = i;
+                while (j < len && !IsWs(val[j]))
+                    j++;
+                cur += val.Substring(i, j - i);
+                curStarted = true;
+                i = j;
+                if (i < len)
+                    TokFlush();
+            }
+        }
+
+        private void TokExpandArray(string name, bool quoted)
+        {
+            if (!arrayVals.TryGetValue(name, out List<string> elems) || elems.Count == 0)
+                return;
+            for (int k = 0; k < elems.Count; k++)
+            {
+                string val = elems[k];
+                if (k == 0 && curStarted)
+                {
+                    cur += val;
+                    TokFlush();
+                }
+                else
+                {
+                    tokens.Add(val);
+                }
+            }
+        }
+
+        private string LookupScalar(string name)
+        {
+            if (arrayVars.Contains(name))
+            {
+                unsup = true;
+                return "";
+            }
+            if (scalarVars.TryGetValue(name, out string val))
+                return val;
+            if (kind == "sh")
+            {
+                if (name == "SCRIPT_DIR")
+                    return Sent + "/tests/" + suite;
+                if (name == "PROJECT_ROOT" || name == "ROOT")
+                    return Sent;
+            }
+            else
+            {
+                string lname = name.ToLowerInvariant();
+                if (lname == "script_dir")
+                    return Sent + "/tests/" + suite + "/";
+                if (lname == "project_root" || lname == "root")
+                    return Sent;
+            }
+            unsup = true;
+            return "";
+        }
+
+        private void ShHandleDollar(string text, int i, bool quoted)
+        {
+            int len = text.Length;
+            int j = i + 1;
+            if (j >= len)
+            {
+                unsup = true;
+                nextI = j;
+                return;
+            }
+            char c = text[j];
+            if (c == '(')
+            {
+                unsup = true;
+                int depth = 1;
+                int k = j + 1;
+                int q = 0;
+                while (k < len)
+                {
+                    char cc = text[k];
+                    if (q == 1)
+                    {
+                        if (cc == '\'')
+                            q = 0;
+                        k++;
+                        continue;
+                    }
+                    if (q == 2)
+                    {
+                        if (cc == '\\')
+                        {
+                            k += 2;
+                            continue;
+                        }
+                        if (cc == '"')
+                            q = 0;
+                        k++;
+                        continue;
+                    }
+                    if (cc == '\'')
+                    {
+                        q = 1;
+                        k++;
+                        continue;
+                    }
+                    if (cc == '"')
+                    {
+                        q = 2;
+                        k++;
+                        continue;
+                    }
+                    if (cc == '(')
+                        depth++;
+                    else if (cc == ')')
+                    {
+                        depth--;
+                        if (depth == 0)
+                        {
+                            k++;
+                            break;
+                        }
+                    }
+                    k++;
+                }
+                nextI = k;
+                return;
+            }
+            if (c == '{')
+            {
+                int k = j + 1;
+                while (k < len && text[k] != '}')
+                    k++;
+                if (k >= len)
+                {
+                    unsup = true;
+                    nextI = len + 1;
+                    return;
+                }
+                string content = text.Substring(j + 1, k - j - 1);
+                nextI = k + 1;
+                string arrSub = "";
+                string name;
+                if (IsIdentifier(content))
+                {
+                    name = content;
+                }
+                else if (content.EndsWith("[@]", StringComparison.Ordinal) ||
+                         content.EndsWith("[*]", StringComparison.Ordinal))
+                {
+                    string cand = content.Substring(0, content.Length - 3);
+                    if (!IsIdentifier(cand))
+                    {
+                        unsup = true;
+                        return;
+                    }
+                    arrSub = content.Substring(content.Length - 2, 1);
+                    name = cand;
+                }
+                else
+                {
+                    unsup = true;
+                    return;
+                }
+                if (arrSub.Length != 0)
+                {
+                    if (!arrayVars.Contains(name))
+                    {
+                        unsup = true;
+                        return;
+                    }
+                    TokExpandArray(name, quoted);
+                    return;
+                }
+                string val = LookupScalar(name);
+                if (unsup)
+                    return;
+                TokAppendScalar(val, quoted);
+                return;
+            }
+            if (IsIdentStart(c))
+            {
+                int k = j;
+                while (k < len && IsIdentChar(text[k]))
+                    k++;
+                string name = text.Substring(j, k - j);
+                nextI = k;
+                string val = LookupScalar(name);
+                if (unsup)
+                    return;
+                TokAppendScalar(val, quoted);
+                return;
+            }
+            unsup = true;
+            nextI = j + 1;
+        }
+
+        private void ShParseValue(string text, bool splitWs)
+        {
+            TokReset();
+            splitMode = splitWs;
+            int len = text.Length;
+            int i = 0;
+            int state = 0;
+            while (i < len)
+            {
+                char c = text[i];
+                if (state == 1)
+                {
+                    if (c == '\'')
+                    {
+                        state = 0;
+                        i++;
+                    }
+                    else
+                    {
+                        cur += c;
+                        curStarted = true;
+                        i++;
+                    }
+                    continue;
+                }
+                if (state == 2)
+                {
+                    if (c == '"')
+                    {
+                        state = 0;
+                        i++;
+                    }
+                    else if (c == '\\')
+                    {
+                        if (i + 1 < len)
+                        {
+                            char next = text[i + 1];
+                            if (next == '\n')
+                            {
+                                i += 2;
+                                continue;
+                            }
+                            if (next == '$' || next == '"' || next == '\\' || next == '`')
+                            {
+                                cur += next;
+                                curStarted = true;
+                                i += 2;
+                            }
+                            else
+                            {
+                                cur += c;
+                                cur += next;
+                                curStarted = true;
+                                i += 2;
+                            }
+                        }
+                        else
+                        {
+                            i++;
+                        }
+                    }
+                    else if (c == '`')
+                    {
+                        unsup = true;
+                        int bt = text.IndexOf('`', i + 1);
+                        if (bt >= 0)
+                            i = bt + 1;
+                        else
+                            i = len;
+                        curStarted = true;
+                    }
+                    else if (c == '$')
+                    {
+                        ShHandleDollar(text, i, true);
+                        i = nextI;
+                    }
+                    else
+                    {
+                        cur += c;
+                        curStarted = true;
+                        i++;
+                    }
+                    continue;
+                }
+                if (IsWs(c))
+                {
+                    if (splitWs)
+                    {
+                        if (curStarted)
+                            TokFlush();
+                        i++;
+                    }
+                    else
+                    {
+                        if (curStarted)
+                            cur += c;
+                        i++;
+                    }
+                    continue;
+                }
+                if (c == '\'')
+                {
+                    state = 1;
+                    curStarted = true;
+                    i++;
+                    continue;
+                }
+                if (c == '"')
+                {
+                    state = 2;
+                    curStarted = true;
+                    i++;
+                    continue;
+                }
+                if (c == '\\')
+                {
+                    if (i + 1 < len)
+                    {
+                        char next = text[i + 1];
+                        if (next == '\n')
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        cur += next;
+                        curStarted = true;
+                        i += 2;
+                    }
+                    else
+                    {
+                        i++;
+                    }
+                    continue;
+                }
+                if (c == '`')
+                {
+                    unsup = true;
+                    int bt = text.IndexOf('`', i + 1);
+                    if (bt >= 0)
+                        i = bt + 1;
+                    else
+                        i = len;
+                    curStarted = true;
+                    continue;
+                }
+                if (c == '$')
+                {
+                    ShHandleDollar(text, i, false);
+                    i = nextI;
+                    continue;
+                }
+                if (c == '>' || c == '<' || c == '|' || c == '&')
+                {
+                    unsup = true;
+                    i++;
+                    continue;
+                }
+                if (c == '(' || c == ')')
+                {
+                    unsup = true;
+                    i++;
+                    continue;
+                }
+                if (c == '*' || c == '?' || c == '[')
+                {
+                    unsup = true;
+                    cur += c;
+                    curStarted = true;
+                    i++;
+                    continue;
+                }
+                cur += c;
+                curStarted = true;
+                i++;
+            }
+            if (state != 0)
+                unsup = true;
+            if (splitWs)
+            {
+                if (curStarted)
+                    TokFlush();
+            }
+            else
+            {
+                if (curStarted || cur.Length != 0)
+                    tokens = new List<string> { cur };
+            }
+        }
+
+        private static bool StartsWithDollarPhrase(string v, string phrase)
+        {
+            return v.StartsWith(phrase, StringComparison.Ordinal);
+        }
+
+        private static bool EndsWithWhitespaceAndPwd(string v)
+        {
+            int p = 0;
+            int len = v.Length;
+            int ws = p;
+            while (p < len && (v[p] == ' ' || v[p] == '\t'))
+                p++;
+            if (p == ws)
+                return false;
+            if (p + 1 >= len || v[p] != '&' || v[p + 1] != '&')
+                return false;
+            p += 2;
+            ws = p;
+            while (p < len && (v[p] == ' ' || v[p] == '\t'))
+                p++;
+            if (p == ws)
+                return false;
+            return v.Substring(p) == "pwd)";
+        }
+
+        private static bool ShIsScriptDirCanon(string rhs)
+        {
+            string v = rhs;
+            if (v.Length >= 2 && v[0] == '"' && v[v.Length - 1] == '"')
+                v = v.Substring(1, v.Length - 2);
+            if (!v.StartsWith("$(cd ", StringComparison.Ordinal))
+                return false;
+            v = v.Substring(5);
+            if (v.StartsWith("\"", StringComparison.Ordinal))
+                v = v.Substring(1);
+            if (!v.StartsWith("$(dirname ", StringComparison.Ordinal))
+                return false;
+            v = v.Substring(10);
+            if (v.StartsWith("\"", StringComparison.Ordinal))
+                v = v.Substring(1);
+            if (v.StartsWith("${BASH_SOURCE[0]}", StringComparison.Ordinal))
+                v = v.Substring(17);
+            else if (v.StartsWith("${BASH_SOURCE}", StringComparison.Ordinal))
+                v = v.Substring(14);
+            else if (v.StartsWith("$BASH_SOURCE", StringComparison.Ordinal))
+                v = v.Substring(12);
+            else if (v.StartsWith("$0", StringComparison.Ordinal))
+                v = v.Substring(2);
+            else
+                return false;
+            if (v.StartsWith("\"", StringComparison.Ordinal))
+                v = v.Substring(1);
+            if (v.Length == 0 || v[0] != ')')
+                return false;
+            v = v.Substring(1);
+            if (v.StartsWith("\"", StringComparison.Ordinal))
+                v = v.Substring(1);
+            return EndsWithWhitespaceAndPwd(v);
+        }
+
+        private static bool ShIsProjectRootCanon(string rhs)
+        {
+            string v = rhs;
+            if (v.Length >= 2 && v[0] == '"' && v[v.Length - 1] == '"')
+                v = v.Substring(1, v.Length - 2);
+            if (!v.StartsWith("$(cd ", StringComparison.Ordinal))
+                return false;
+            v = v.Substring(5);
+            if (v.StartsWith("\"", StringComparison.Ordinal))
+                v = v.Substring(1);
+            if (v.StartsWith("$SCRIPT_DIR", StringComparison.Ordinal))
+                v = v.Substring(11);
+            else if (v.StartsWith("${SCRIPT_DIR}", StringComparison.Ordinal))
+                v = v.Substring(13);
+            else
+                return false;
+            if (!v.StartsWith("/../..", StringComparison.Ordinal))
+                return false;
+            v = v.Substring(6);
+            if (v.StartsWith("\"", StringComparison.Ordinal))
+                v = v.Substring(1);
+            return EndsWithWhitespaceAndPwd(v);
+        }
+
+        private static string ShExtractFirstWord(string cmd)
+        {
+            int len = cmd.Length;
+            int i = 0;
+            int state = 0;
+            while (i < len)
+            {
+                char c = cmd[i];
+                if (state == 1)
+                {
+                    if (c == '\'')
+                        state = 0;
+                    i++;
+                    continue;
+                }
+                if (state == 2)
+                {
+                    if (c == '\\')
+                    {
+                        i += 2;
+                        continue;
+                    }
+                    if (c == '"')
+                        state = 0;
+                    i++;
+                    continue;
+                }
+                if (IsWs(c))
+                    break;
+                if (c == '\'')
+                {
+                    state = 1;
+                    i++;
+                    continue;
+                }
+                if (c == '"')
+                {
+                    state = 2;
+                    i++;
+                    continue;
+                }
+                if (c == '\\')
+                {
+                    i += 2;
+                    continue;
+                }
+                i++;
+            }
+            return cmd.Substring(0, Math.Min(i, len));
+        }
+
+        private void ShProcessCommand(string cmd)
+        {
+            cmd = TrimWs(cmd);
+            if (cmd.Length == 0)
+                return;
+            int len = cmd.Length;
+            char first = cmd[0];
+            if (IsIdentStart(first))
+            {
+                int i = 0;
+                while (i < len && IsIdentChar(cmd[i]))
+                    i++;
+                string name = cmd.Substring(0, i);
+                bool plus = i < len && cmd[i] == '+' && i + 1 < len && cmd[i + 1] == '=';
+                bool assign = i < len && cmd[i] == '=';
+                if (assign || plus)
+                {
+                    if (plus)
+                    {
+                        AddRule("build-unsupported-construct");
+                        return;
+                    }
+                    string rhs = cmd.Substring(i + 1);
+                    if (name == "SCRIPT_DIR" && ShIsScriptDirCanon(rhs))
+                    {
+                        scalarVars[name] = Sent + "/tests/" + suite;
+                        return;
+                    }
+                    if (name == "PROJECT_ROOT" && ShIsProjectRootCanon(rhs))
+                    {
+                        scalarVars[name] = Sent;
+                        return;
+                    }
+                    if (rhs.StartsWith("(", StringComparison.Ordinal))
+                    {
+                        int depth = 0;
+                        int state = 0;
+                        int endPos = -1;
+                        int ri = 0;
+                        while (ri < rhs.Length)
+                        {
+                            char c = rhs[ri];
+                            if (state == 1)
+                            {
+                                if (c == '\'')
+                                    state = 0;
+                                ri++;
+                                continue;
+                            }
+                            if (state == 2)
+                            {
+                                if (c == '\\')
+                                {
+                                    ri += 2;
+                                    continue;
+                                }
+                                if (c == '"')
+                                    state = 0;
+                                ri++;
+                                continue;
+                            }
+                            if (c == '\'')
+                            {
+                                state = 1;
+                                ri++;
+                                continue;
+                            }
+                            if (c == '"')
+                            {
+                                state = 2;
+                                ri++;
+                                continue;
+                            }
+                            if (c == '\\')
+                            {
+                                ri += 2;
+                                continue;
+                            }
+                            if (c == '(')
+                                depth++;
+                            else if (c == ')')
+                            {
+                                depth--;
+                                if (depth == 0)
+                                {
+                                    endPos = ri;
+                                    break;
+                                }
+                            }
+                            ri++;
+                        }
+                        if (endPos < 0 || TrimWs(rhs.Substring(endPos + 1)).Length != 0)
+                        {
+                            AddRule("build-unsupported-construct");
+                            return;
+                        }
+                        string inner = rhs.Substring(1, endPos - 1);
+                        unsup = false;
+                        ShParseValue(inner, true);
+                        if (unsup)
+                            AddRule("build-unsupported-construct");
+                        arrayVars.Add(name);
+                        arrayVals[name] = new List<string>(tokens);
+                        return;
+                    }
+                    unsup = false;
+                    ShParseValue(rhs, false);
+                    if (unsup)
+                        AddRule("build-unsupported-construct");
+                    string val = tokens.Count > 0 ? string.Join(" ", tokens) : "";
+                    scalarVars[name] = val;
+                    return;
+                }
+            }
+            string raw = ShExtractFirstWord(cmd);
+            if (raw.Length == 0)
+                return;
+            unsup = false;
+            ShParseValue(raw, true);
+            if (unsup)
+            {
+                AddRule("build-unsupported-construct");
+                return;
+            }
+            if (tokens.Count < 1 || tokens[0] != "gcc")
+                return;
+            unsup = false;
+            ShParseValue(cmd, true);
+            if (unsup)
+                AddRule("build-unsupported-construct");
+            CheckInvocation();
+        }
+
+        private string ShSkipHeredocs(string text)
+        {
+            string[] lines = text.Split('\n');
+            string outText = "";
+            int i = 0;
+            while (i < lines.Length)
+            {
+                string line = lines[i];
+                Match m = Regex.Match(line, "^[ \t]*cat[ \t]+>[ \t]*[^ \t]+[ \t]*<<[ \t]*");
+                if (m.Success)
+                {
+                    string rest = line.Substring(m.Length);
+                    rest = rest.TrimEnd(' ', '\t');
+                    string delim = "";
+                    if (Regex.IsMatch(rest, "^'[^']*'$"))
+                        delim = rest.Substring(1, rest.Length - 2);
+                    else if (Regex.IsMatch(rest, "^\"[^\"]*\"$"))
+                        delim = rest.Substring(1, rest.Length - 2);
+                    else if (Regex.IsMatch(rest, "^[^ \\t]+$"))
+                        delim = rest;
+                    if (delim.Length != 0)
+                    {
+                        i++;
+                        while (i < lines.Length && lines[i] != delim)
+                            i++;
+                        if (i < lines.Length)
+                            i++;
+                        else
+                            heredocBad = true;
+                        continue;
+                    }
+                }
+                if (outText.Length != 0)
+                    outText += "\n";
+                outText += line;
+                i++;
+            }
+            return outText;
+        }
+
+        private string ShStripComments(string text)
+        {
+            string outText = "";
+            int state = 0;
+            int len = text.Length;
+            int i = 0;
+            while (i < len)
+            {
+                char c = text[i];
+                if (state == 1)
+                {
+                    outText += c;
+                    if (c == '\'')
+                        state = 0;
+                    i++;
+                    continue;
+                }
+                if (state == 2)
+                {
+                    if (c == '\\')
+                    {
+                        if (i + 1 < len)
+                        {
+                            char next = text[i + 1];
+                            if (next == '\n')
+                            {
+                                i += 2;
+                                continue;
+                            }
+                            outText += c;
+                            outText += next;
+                            i += 2;
+                            continue;
+                        }
+                        outText += c;
+                        i++;
+                        continue;
+                    }
+                    outText += c;
+                    if (c == '"')
+                        state = 0;
+                    i++;
+                    continue;
+                }
+                if (c == '#')
+                {
+                    char prev = i > 0 ? text[i - 1] : '\0';
+                    if (i == 0 || prev == ' ' || prev == '\t' || prev == '\n' ||
+                        prev == ';' || prev == '|' || prev == '&' || prev == '(' ||
+                        prev == ')' || prev == '<' || prev == '>')
+                    {
+                        while (i < len && text[i] != '\n')
+                            i++;
+                        continue;
+                    }
+                }
+                if (c == '\'')
+                {
+                    state = 1;
+                    outText += c;
+                    i++;
+                    continue;
+                }
+                if (c == '"')
+                {
+                    state = 2;
+                    outText += c;
+                    i++;
+                    continue;
+                }
+                if (c == '\\')
+                {
+                    if (i + 1 < len)
+                    {
+                        char next = text[i + 1];
+                        if (next == '\n')
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        outText += c;
+                        outText += next;
+                        i += 2;
+                        continue;
+                    }
+                    outText += c;
+                    i++;
+                    continue;
+                }
+                if (c == '<' && i + 1 < len && text[i + 1] == '<')
+                    heredocBad = true;
+                outText += c;
+                i++;
+            }
+            return outText;
+        }
+
+        private static List<string> ShSplitCommands(string text)
+        {
+            List<string> commands = new List<string>();
+            int len = text.Length;
+            int i = 0;
+            int state = 0;
+            int depth = 0;
+            string curCmd = "";
+            while (i < len)
+            {
+                char c = text[i];
+                if (state == 1)
+                {
+                    curCmd += c;
+                    if (c == '\'')
+                        state = 0;
+                    i++;
+                    continue;
+                }
+                if (state == 2)
+                {
+                    curCmd += c;
+                    if (c == '\\')
+                    {
+                        if (i + 1 < len)
+                        {
+                            curCmd += text[i + 1];
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        continue;
+                    }
+                    if (c == '"')
+                        state = 0;
+                    i++;
+                    continue;
+                }
+                if (c == '\'')
+                {
+                    state = 1;
+                    curCmd += c;
+                    i++;
+                    continue;
+                }
+                if (c == '"')
+                {
+                    state = 2;
+                    curCmd += c;
+                    i++;
+                    continue;
+                }
+                if (c == '\\')
+                {
+                    curCmd += c;
+                    if (i + 1 < len)
+                    {
+                        curCmd += text[i + 1];
+                        i += 2;
+                        continue;
+                    }
+                    i++;
+                    continue;
+                }
+                if (c == '(')
+                {
+                    depth++;
+                    curCmd += c;
+                    i++;
+                    continue;
+                }
+                if (c == ')')
+                {
+                    if (depth > 0)
+                        depth--;
+                    curCmd += c;
+                    i++;
+                    continue;
+                }
+                if (c == '&' && i + 1 < len && text[i + 1] == '&')
+                {
+                    if (depth == 0)
+                    {
+                        string cmd = TrimWs(curCmd);
+                        if (cmd.Length != 0)
+                            commands.Add(cmd);
+                        curCmd = "";
+                        i += 2;
+                        continue;
+                    }
+                    curCmd += "&&";
+                    i += 2;
+                    continue;
+                }
+                if (c == '|' && i + 1 < len && text[i + 1] == '|')
+                {
+                    if (depth == 0)
+                    {
+                        string cmd = TrimWs(curCmd);
+                        if (cmd.Length != 0)
+                            commands.Add(cmd);
+                        curCmd = "";
+                        i += 2;
+                        continue;
+                    }
+                    curCmd += "||";
+                    i += 2;
+                    continue;
+                }
+                if (depth == 0 && (c == '\n' || c == ';'))
+                {
+                    string cmd = TrimWs(curCmd);
+                    if (cmd.Length != 0)
+                        commands.Add(cmd);
+                    curCmd = "";
+                    i++;
+                    continue;
+                }
+                curCmd += c;
+                i++;
+            }
+            string last = TrimWs(curCmd);
+            if (last.Length != 0)
+                commands.Add(last);
+            return commands;
+        }
+
+        private static void BatAddCommand(List<string> commands, string line)
+        {
+            line = TrimWs(line);
+            if (line.Length == 0)
+                return;
+            if (line.StartsWith("::", StringComparison.Ordinal))
+                return;
+            string first = line.Substring(0, Math.Min(3, line.Length)).ToLowerInvariant();
+            if (first == "rem" && (line.Length == 3 || line[3] == ' ' || line[3] == '\t'))
+                return;
+            int idx = 0;
+            while (idx < line.Length && (line[idx] == ' ' || line[idx] == '\t'))
+                idx++;
+            if (idx < line.Length && line[idx] == '@')
+                line = line.Substring(0, idx) + line.Substring(idx + 1);
+            line = TrimWs(line);
+            if (line.Length == 0)
+                return;
+            commands.Add(line);
+        }
+
+        private static List<string> BatSplitCommands(string text)
+        {
+            List<string> commands = new List<string>();
+            string[] raw = text.Split('\n');
+            string curLine = "";
+            foreach (string l in raw)
+            {
+                string line = l;
+                int p = line.Length - 1;
+                while (p >= 0 && (line[p] == ' ' || line[p] == '\t'))
+                    p--;
+                if (p >= 0 && line[p] == '^')
+                {
+                    line = line.Substring(0, p);
+                    curLine += line;
+                }
+                else
+                {
+                    curLine += line;
+                    BatAddCommand(commands, curLine);
+                    curLine = "";
+                }
+            }
+            if (curLine.Length != 0)
+                BatAddCommand(commands, curLine);
+            return commands;
+        }
+
+        private string BatExpandString(string text)
+        {
+            int len = text.Length;
+            int i = 0;
+            bool quote = false;
+            string val = "";
+            while (i < len)
+            {
+                char c = text[i];
+                if (c == '"')
+                {
+                    quote = !quote;
+                    val += c;
+                    i++;
+                    continue;
+                }
+                if (c == '!')
+                {
+                    unsup = true;
+                    val += c;
+                    i++;
+                    continue;
+                }
+                if (c == '>' || c == '<' || c == '|' || c == '&')
+                {
+                    if (!quote)
+                        unsup = true;
+                    val += c;
+                    i++;
+                    continue;
+                }
+                if (c == '%')
+                {
+                    if (i + 5 <= len && text.Substring(i, 5).ToLowerInvariant() == "%~dp0")
+                    {
+                        val += Sent + "/tests/" + suite + "/";
+                        i += 5;
+                        continue;
+                    }
+                    if (i + 2 <= len && text[i + 1] == '~')
+                    {
+                        unsup = true;
+                        val += c;
+                        i++;
+                        continue;
+                    }
+                    int next = text.IndexOf('%', i + 1);
+                    if (next < 0)
+                    {
+                        unsup = true;
+                        val += c;
+                        i++;
+                        continue;
+                    }
+                    string name = text.Substring(i + 1, next - i - 1);
+                    i = next + 1;
+                    if (name.Length == 0)
+                    {
+                        unsup = true;
+                        continue;
+                    }
+                    string lname = name.ToLowerInvariant();
+                    if (scalarVars.TryGetValue(lname, out string stored))
+                    {
+                        val += stored;
+                    }
+                    else if (lname == "script_dir")
+                    {
+                        val += Sent + "/tests/" + suite + "/";
+                    }
+                    else if (lname == "project_root" || lname == "root")
+                    {
+                        val += Sent;
+                    }
+                    else
+                    {
+                        unsup = true;
+                    }
+                    continue;
+                }
+                val += c;
+                i++;
+            }
+            return val;
+        }
+
+        private static string BatExtractFirstWord(string cmd)
+        {
+            int len = cmd.Length;
+            int i = 0;
+            bool quote = false;
+            while (i < len)
+            {
+                char c = cmd[i];
+                if (c == '"')
+                {
+                    quote = !quote;
+                    i++;
+                    continue;
+                }
+                if (!quote && IsWs(c))
+                    break;
+                i++;
+            }
+            return cmd.Substring(0, Math.Min(i, len));
+        }
+
+        private void BatTokenize(string text)
+        {
+            TokReset();
+            int len = text.Length;
+            int i = 0;
+            bool quote = false;
+            while (i < len)
+            {
+                char c = text[i];
+                if (c == '"')
+                {
+                    quote = !quote;
+                    curStarted = true;
+                    i++;
+                    continue;
+                }
+                if (!quote && IsWs(c))
+                {
+                    if (curStarted)
+                        TokFlush();
+                    i++;
+                    continue;
+                }
+                if (!quote && (c == '>' || c == '<' || c == '|' || c == '&'))
+                {
+                    unsup = true;
+                    if (curStarted)
+                        TokFlush();
+                    i++;
+                    continue;
+                }
+                cur += c;
+                curStarted = true;
+                i++;
+            }
+            if (quote)
+                unsup = true;
+            if (curStarted)
+                TokFlush();
+        }
+
+        private void BatProcessCommand(string cmd)
+        {
+            cmd = TrimWs(cmd);
+            if (cmd.Length == 0)
+                return;
+            string firstRaw = BatExtractFirstWord(cmd);
+            string firstWord = TrimWs(firstRaw).ToLowerInvariant();
+            if (firstWord == "set")
+            {
+                string rest = cmd;
+                int p = 0;
+                while (p < rest.Length && (rest[p] == ' ' || rest[p] == '\t'))
+                    p++;
+                rest = rest.Substring(p);
+                if (rest.Length < 3 ||
+                    rest.Substring(0, 3).ToLowerInvariant() != "set" ||
+                    (rest.Length > 3 && rest[3] != ' ' && rest[3] != '\t'))
+                {
+                    AddRule("build-unsupported-construct");
+                    return;
+                }
+                rest = rest.Substring(3);
+                while (rest.Length > 0 && (rest[0] == ' ' || rest[0] == '\t'))
+                    rest = rest.Substring(1);
+                int eq = rest.IndexOf('=');
+                if (eq < 1)
+                {
+                    AddRule("build-unsupported-construct");
+                    return;
+                }
+                string left = rest.Substring(0, eq);
+                if (!Regex.IsMatch(left, "^[A-Za-z_][A-Za-z0-9_]*$"))
+                {
+                    AddRule("build-unsupported-construct");
+                    return;
+                }
+                left = left.ToLowerInvariant();
+                string value = rest.Substring(eq + 1);
+                unsup = false;
+                string expanded = BatExpandString(value);
+                if (unsup)
+                    AddRule("build-unsupported-construct");
+                scalarVars[left] = expanded;
+                return;
+            }
+            unsup = false;
+            string firstExpanded = BatExpandString(firstRaw);
+            if (unsup)
+            {
+                AddRule("build-unsupported-construct");
+                return;
+            }
+            firstExpanded = firstExpanded.Replace("\"", "");
+            if (TrimWs(firstExpanded).ToLowerInvariant() != "gcc")
+                return;
+            unsup = false;
+            string whole = BatExpandString(cmd);
+            if (unsup)
+                AddRule("build-unsupported-construct");
+            BatTokenize(whole);
+            if (unsup)
+                AddRule("build-unsupported-construct");
+            CheckInvocation();
+        }
+
+        private bool HasToken(string tok)
+        {
+            foreach (string t in tokens)
+            {
+                if (t == tok)
+                    return true;
+            }
+            return false;
+        }
+
+        private void CheckInvocation()
+        {
+            Rules rules = ctx.Rules;
+            bool isC = false;
+            for (int k = 0; k < tokens.Count; k++)
+            {
+                if (tokens[k] == "-c")
+                    isC = true;
+            }
+            if (!string.IsNullOrEmpty(rules.CompileRequiredFlag) && !HasToken(rules.CompileRequiredFlag))
+                AddRule("build-missing-ffreestanding");
+            string reqStartup = null;
+            if (!isC)
+            {
+                if (!string.IsNullOrEmpty(rules.LinkRequiredFlag) && !HasToken(rules.LinkRequiredFlag))
+                    AddRule("build-missing-nostdlib");
+                reqStartup = kind == "bat" ? rules.LinkRequiredStartupWindows : rules.LinkRequiredStartupLinux;
+            }
+            string[] norm = new string[tokens.Count];
+            for (int k = 0; k < tokens.Count; k++)
+                norm[k] = NormPath(tokens[k], suite);
+            if (!isC)
+            {
+                if (!string.IsNullOrEmpty(reqStartup))
+                {
+                    bool found = false;
+                    for (int k = 0; k < tokens.Count; k++)
+                    {
+                        if (norm[k] == reqStartup)
+                            found = true;
+                    }
+                    if (!found)
+                        AddRule("build-missing-startup-source");
+                }
+                if (kind == "sh")
+                {
+                    if (!string.IsNullOrEmpty(rules.LinkRequiredEnvLinux))
+                    {
+                        bool found = false;
+                        for (int k = 0; k < tokens.Count; k++)
+                        {
+                            if (norm[k] == rules.LinkRequiredEnvLinux)
+                                found = true;
+                        }
+                        if (!found)
+                            AddRule("build-missing-env-source");
+                    }
+                }
+                else
+                {
+                    string console = rules.LinkRequiredFlagWindows;
+                    if (!string.IsNullOrEmpty(console) && !HasToken(console))
+                        AddRule("build-missing-console-subsystem");
+                }
+            }
+            for (int k = 0; k < tokens.Count; k++)
+            {
+                if (rules.BuildForbiddenFlag.Contains(tokens[k]))
+                    AddRule("build-forbidden-flag");
+            }
+            for (int k = 0; k < tokens.Count; k++)
+            {
+                string tok = tokens[k];
+                string name = null;
+                if (tok.StartsWith("-l", StringComparison.Ordinal) && tok.Length > 2)
+                {
+                    name = tok.Substring(2);
+                }
+                else if (tok == "-l" && k + 1 < tokens.Count)
+                {
+                    name = tokens[k + 1];
+                    k++;
+                }
+                if (!string.IsNullOrEmpty(name))
+                {
+                    if (kind == "sh")
+                        AddRule("build-forbidden-import-lib");
+                    else if (!rules.BuildAllowedImportLib.Contains(name))
+                        AddRule("build-forbidden-import-lib");
+                }
+            }
+            for (int k = 0; k < tokens.Count; k++)
+            {
+                string tok = tokens[k];
+                string path = null;
+                if (tok.StartsWith("-I", StringComparison.Ordinal) && tok.Length > 2)
+                    path = tok.Substring(2);
+                else if (tok == "-I" && k + 1 < tokens.Count)
+                    path = tokens[k + 1];
+                else if (tok.StartsWith("/I", StringComparison.Ordinal) && tok.Length > 2)
+                    path = tok.Substring(2);
+                else if (tok == "/I" && k + 1 < tokens.Count)
+                    path = tokens[k + 1];
+                if (!string.IsNullOrEmpty(path))
+                {
+                    string normPath = NormPath(path, suite);
+                    if (!string.IsNullOrEmpty(normPath))
+                        AddSuiteDir(normPath);
+                }
+            }
+        }
+
+        public void Run(string text)
+        {
+            text = text.Replace("\r\n", "\n").Replace("\r", "\n");
+            if (kind == "sh")
+            {
+                text = ShSkipHeredocs(text);
+                text = ShStripComments(text);
+                if (heredocBad)
+                    AddRule("build-unsupported-construct");
+                List<string> commands = ShSplitCommands(text);
+                foreach (string cmd in commands)
+                    ShProcessCommand(cmd);
+            }
+            else
+            {
+                List<string> commands = BatSplitCommands(text);
+                foreach (string cmd in commands)
+                    BatProcessCommand(cmd);
+            }
         }
     }
 
@@ -1014,9 +2544,9 @@ public static class PolicyGate
                 CopyTree(caseSrc, tempRoot);
                 ScanResult actual = Scan(tempRoot, rules);
                 int actualExit = (actual.Audited == 0 || actual.Findings.Count > 0) ? 1 : 0;
-                string actualFindings = actual.Findings.Count > 0
-                    ? string.Join(";", actual.Findings)
-                    : (actual.Audited == 0 ? "EMPTY_SCAN" : "-");
+                string actualFindings = actual.Audited == 0
+                    ? "EMPTY_SCAN"
+                    : (actual.Findings.Count > 0 ? string.Join(";", actual.Findings) : "-");
                 if (expectedExit != actualExit.ToString() || expectedFindings != actualFindings)
                 {
                     Console.WriteLine("PARITY MISMATCH " + caseId + ": expected_exit=" + expectedExit +

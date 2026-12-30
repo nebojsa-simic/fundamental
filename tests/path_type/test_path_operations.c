@@ -961,8 +961,10 @@ static void test_path_join_invalid_root_shapes_isolated(void)
 	print_test_result(test_name, passed);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Path Operations Tests");
 	fun_console_write_line("");
 

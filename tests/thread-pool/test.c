@@ -515,8 +515,10 @@ void test_concurrent_submits()
 #undef CONCURRENT_COUNT
 #undef NUM_SUBMIT_THREADS
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("");
 	fun_console_write_line("--- Thread Pool Tests ---");
 	fun_console_write_line("");

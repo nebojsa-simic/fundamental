@@ -161,8 +161,10 @@ static void test_console_write_null_parameter(void)
 	print_test_result("test_console_write_null_parameter");
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running console module tests:");
 
 	test_console_write_line_basic();

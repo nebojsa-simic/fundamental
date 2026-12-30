@@ -40,8 +40,10 @@ static void run_suite(const char *name, TestCount (*fn)(void), TestCount *total)
 
 extern void math_test_noop(void);
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	TestCount total = math_test_count_init();
 
 	fun_console_write_line("Math module tests:");

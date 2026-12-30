@@ -1,0 +1,5 @@
+/* main(void) */
+// int main(int argc, char **argv)
+const char *s = "main(";
+char c = 'm';
+int test_main(void) { return 0; }

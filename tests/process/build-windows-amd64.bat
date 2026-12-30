@@ -2,6 +2,7 @@
 
 REM Compile helper child
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     argv_child.c ^
@@ -10,7 +11,7 @@ gcc ^
     ../../src/string/stringConversion.c ^
     ../../src/console/console.c ^
     ../../arch/console/windows-amd64/console.c ^
-    -o argv_child.exe
+    -o argv_child.exe -lkernel32
 if errorlevel 1 exit /b 1
 
 REM Strip unnecessary symbols
@@ -38,6 +39,7 @@ if errorlevel 1 exit /b 1
 
 REM Compile
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     test_process.c ^
@@ -51,7 +53,7 @@ gcc ^
     ../../src/string/stringConversion.c ^
     ../../src/console/console.c ^
     ../../arch/console/windows-amd64/console.c ^
-    -o test.exe
+    -o test.exe -lkernel32
 if errorlevel 1 exit /b 1
 
 REM Strip unnecessary symbols

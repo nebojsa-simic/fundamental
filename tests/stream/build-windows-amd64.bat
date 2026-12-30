@@ -2,6 +2,7 @@
 
 REM Compile - no arch/stream unit: reads go through the handle API.
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     test.c ^
@@ -12,7 +13,6 @@ gcc ^
     ../../arch/file/windows-amd64/fileReadRing.c ^
     ../../arch/file/windows-amd64/fileRead.c ^
     ../../arch/file/windows-amd64/fileHandle.c ^
-    -lkernel32 ^
     ../../arch/memory/windows-amd64/memory.c ^
     ../../src/string/stringOperations.c ^
     ../../src/string/stringConversion.c ^
@@ -21,7 +21,7 @@ gcc ^
     ../../arch/async/windows-amd64/async.c ^
     ../../src/console/console.c ^
     ../../arch/console/windows-amd64/console.c ^
-    -o test.exe
+    -o test.exe -lkernel32
 if errorlevel 1 exit /b 1
 
 REM Strip unnecessary symbols

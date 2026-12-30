@@ -1,6 +1,7 @@
 @ECHO OFF
 
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -DFUNDAMENTAL_TEST_PATH_HOOKS ^
     -I ../../include ^

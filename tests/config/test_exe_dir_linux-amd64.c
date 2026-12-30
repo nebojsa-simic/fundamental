@@ -7,7 +7,7 @@
 
 #include "platform_tests.h"
 
-void fun_test_executable_dir_run(int argc, char **argv, int *passed,
+void fun_test_executable_dir_run(int argc, const char **argv, int *passed,
 								 int *failed)
 {
 	(void)argc;

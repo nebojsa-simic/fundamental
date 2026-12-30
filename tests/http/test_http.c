@@ -370,8 +370,10 @@ static void test_timed_out_tls_gets_release_slot(uint16_t live_port)
 	fun_test_peer_stop(peer);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	PeerMode mode = PEER_NORMAL;
 	TestPeer *peer;
 	uint16_t port = 0;

@@ -711,7 +711,8 @@ static int spawn_child(const char *self, const char *mode, char *const envp[])
 	return 0;
 }
 
-void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed)
+void fun_test_env_fallback_run(int argc, const char **argv, int *passed,
+							   int *failed)
 {
 	char self[4096];
 	char *envp[ENVP_CAPACITY];

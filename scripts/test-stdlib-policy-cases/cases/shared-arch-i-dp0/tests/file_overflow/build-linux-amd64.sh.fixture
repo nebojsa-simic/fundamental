@@ -1,1 +1,1 @@
-gcc -I%~dp0/../../arch/file/linux-amd64 test.c
+gcc -ffreestanding -nostdlib -I%~dp0/../../arch/file/linux-amd64 test.c ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c

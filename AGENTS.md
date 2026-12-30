@@ -203,35 +203,152 @@ Every suite-built `.c`/`.h` file under `tests/` follows the source policy
   `fun_read_file_in_memory`, `fun_filesystem_walk_*`) where they exist;
   `fun_filesystem_create_file` is not required (no Linux backend; Windows
   truncates). The banned C stdlib set still applies in seams.
-- **Host-only exemptions**: `tests/math/tools/generate_golden.c` and
-  `tests/math/debug_q8.c` are not built into suites and are not scanned.
+- **No test-source exemptions**: every `.c`/`.h` under `tests/` is audited,
+  including anything placed under `tests/math/tools/`. There is no
+  `exempt_file` rule table category or exempt path.
+- **Host-only math tools**: `tools/math/generate_golden.c` and
+  `tools/math/debug_q8.c` are host-only development tools outside `tests/`
+  and are neither built by suites nor scanned by the gate. They keep host C
+  stdlib usage. `generate_golden.c` has `OUTPUT_DIR` `"../../tests/math/test_data"`
+  and is run from `tools/math/` (so output targets `<repo>/tests/math/test_data`):
+  compile with `gcc -std=gnu17 -O2 tools/math/generate_golden.c -lm -o <temp>/generate_golden`
+  (gnu17/default host headers expose `M_PI` on glibc; `_USE_MATH_DEFINES` is
+  MSVC-only). `debug_q8.c` includes `"../../tests/math/test_harness.h"` and
+  `"../../tests/math/test_data/q8_dequant_f32_golden.h"`; compile from the
+  repo root with `gcc --std=c17 -I include tools/math/debug_q8.c src/math/math_scalar.c src/math/math_kernels.c src/math/math_init.c arch/math/linux-amd64/cpu_features.c arch/math/scalar/vector.c arch/math/scalar/vector_mxfp4.c -lm -o <temp>/debug_q8`.
+- **Freestanding test binaries**: every suite executable and helper built
+  from `tests/` is a freestanding binary: compiled with `-ffreestanding`,
+  linked with `-nostdlib` and the platform arch startup unit
+  (`arch/startup/windows-amd64/windows.c` or
+  `arch/startup/linux-amd64/linux.c`), and entered through
+  `int cli_main(int argc, const char **argv)` (never a hosted `main`). On
+  Windows each link also uses `-Wl,--subsystem,console` and only allowed OS
+  import libraries `-lkernel32`, `-ladvapi32`, `-lws2_32`, `-lmswsock`. On
+  Linux each link also includes `arch/config/linux-amd64/env.c` (startup
+  environment capture) and uses no `-l*` or `-pthread` flags (raw syscalls
+  only). Helpers (`argv_child`, `startup_argv_child`, the three `path_type`
+  binaries) follow the same rules. No hosted test binary and no hosted "pure
+  API suite" exception exists.
+- **Startup memory intrinsics**: both startup units define `memcpy`,
+  `memset`, `memmove` and `memcmp` with standard semantics so compiler-emitted
+  calls resolve without libc/libgcc; the implementations use volatile loops
+  and do not self-call. `tests/freestanding` exercises all four startup
+  symbols through asm-label wrappers (`test_startup_*`).
+- **Linux raw-syscall support unit**: `tests/test_sys_linux-amd64.c` is a
+  test-only seam unit supplying the closed POSIX symbol surface used by Linux
+  test seams (files, process, clone/futex/TLS threads, `getdents64`
+  directories, raw sockets/select/byte order, errno, `usleep`, `mkdtemp`) with
+  raw x86-64 syscalls and no banned C stdlib headers/calls. It lives under
+  `tests/` and is never vendored. The 18 seam suites link it; the
+  `tests/file_page_size` seam reads `AT_PAGESZ` from `/proc/self/auxv`
+  (no `sysconf`), and the `tests/filesystem` seam uses
+  `fun_arch_get_envp()` instead of `environ`.
+- **Windows file seams**: `tests/fileRead`, `tests/fileWrite` and
+  `tests/fileAppendRing` Windows seams use `CreateFileA`, `WriteFile`,
+  `CloseHandle`, `DeleteFileA` and `SetFileAttributesA` for fixture
+  create/write/delete/read-only handling instead of POSIX `open`/`write`/
+  `close`/`unlink`/`chmod`.
+- **Bounded build-script grammar**: every `tests/*/build-*-amd64*.sh`/`.bat`
+  must stay within the policy gate's bounded grammar. Shell normalization
+  strips `#` comments, removes backslash-newline continuations outside single
+  quotes, joins quoted strings across lines, and skips only the confined
+  `cat > <target> << 'DELIM'` / `<< DELIM` heredoc form; batch normalization
+  removes leading `@`, drops `REM`/`::` lines, joins `^` continuations, and
+  tokenizes in order. Top-level shell commands split on `;`, `&&`, `||` and
+  logical newlines; assignments evaluated in script order support shell
+  scalars and arrays (`NAME=(...)`, expanded as `"${NAME[@]}"`/`${NAME[*]}`)
+  and batch `set NAME=value` with recursive `%NAME%` substitution. Supported
+  expansions are `$NAME`/`${NAME}`, `%NAME%`, `%~dp0`, canonical
+  `SCRIPT_DIR`/`PROJECT_ROOT` forms and script variables derived from them;
+  shell `SCRIPT_DIR`/`%SCRIPT_DIR%` separator conventions are deterministic
+  (shell `$SCRIPT_DIR` has no trailing slash; batch `%~dp0`/`%SCRIPT_DIR%`
+  include the trailing separator so `%SCRIPT_DIR%test.exe` and
+  `%SCRIPT_DIR%..\..\arch\...` concatenate correctly). Required
+  source/include paths normalize textually without filesystem existence
+  checks; variable-expanded tokens are scan-root-anchored and never
+  double-prefixed with `tests/<suite>`, raw relative tokens resolve against
+  `tests/<suite>`. Compiler invocations are top-level `gcc` / `$CC` / `%CC%`
+  commands with `-c` detected as object-only; redirection/pipes/background
+  metacharacters, globs, command substitutions/backticks and unsupported
+  parameter or variable forms are reported as `build-unsupported-construct`
+  even when no compiler invocation follows. Inert commands (`echo`, `strip`,
+  `cd`, `chmod`, `setlocal`, `if`, `exit`, etc.) are ignored. A script with
+  zero compiler invocations and no unsupported assignment/construct is a no-op
+  placeholder (the five Linux-only Windows placeholders stay unchanged).
+- **Canonical rule table**: `scripts/test-stdlib-policy.txt` is LF-pinned and
+  read by both gates. Single-valued keys (`hosted_entry_point`,
+  `build_compile_required_flag`, `build_link_required_flag`,
+  `build_link_required_flag_windows`,
+  `build_link_required_startup_source_windows`,
+  `build_link_required_startup_source_linux`,
+  `build_link_required_env_source_linux`) appear at most once; a repeated
+  single-valued key is a rules-table error with identical non-zero exit on
+  both gates. List-valued keys may repeat and accumulate: existing source
+  lists plus `build_allowed_import_lib` (`kernel32`, `advapi32`, `ws2_32`,
+  `mswsock`) and `build_forbidden_flag` (`-pthread`, `-static-libgcc`,
+  `-shared-libgcc`, `-mwindows`, `-Wl,--subsystem,windows`). `exempt_file` is
+  removed. Alternate tables use `--rules <file>` / `-Rules <file>` (including
+  CRLF copies) without modifying the canonical file.
 - **Policy gate**: `./check-test-stdlib.sh` (Linux/WSL/Git Bash) and
-  `check-test-stdlib.ps1` (PowerShell 7) both read the canonical LF-pinned
-  rule table `scripts/test-stdlib-policy.txt` (with `--rules <file>` /
-  `-Rules <file>` for alternate tables) and walk `.c`/`.h` files under
-  `tests/` without consulting ignore files (ignored-looking files are still
-  audited). Options `--root <dir>` / `-Root <dir>` and optional
-  `--parity [<cases-dir>]` / `-Parity [<cases-dir>]` support alternate scan
-  roots and the checked-in parity fixture corpus (default
-  `scripts/test-stdlib-policy-cases/`). Parity mode always uses the repository
-  canonical rule table; `--rules`/`-Rules` overrides apply only to standalone
-  scans. Fixture payloads
-  use the `.fixture` suffix (outside the format gate, bytes pinned with
-  `scripts/test-stdlib-policy-cases/** -text` in `.gitattributes`) and
-  materialize `.h.fixture` stubs for project headers.
+  `check-test-stdlib.ps1` (PowerShell 7) walk `.c`/`.h` files under `tests/`
+  without consulting ignore files and audit every `tests/*/build-*-amd64*.sh`/
+  `.bat` script with the bounded grammar. Source rules add `hosted-main` for
+  whole-word `main` followed by `(` in code (comments/strings ignored, no
+  exemption). Build-script findings use the canonical names
+  `build-unsupported-construct`, `build-missing-ffreestanding`,
+  `build-missing-nostdlib`, `build-missing-startup-source`,
+  `build-missing-env-source`, `build-missing-console-subsystem`,
+  `build-forbidden-flag` and `build-forbidden-import-lib`. Options
+  `--root <dir>` / `-Root <dir>` and optional `--parity [<cases-dir>]` /
+  `-Parity [<cases-dir>]` support alternate scan roots and the checked-in
+  parity fixture corpus (default `scripts/test-stdlib-policy-cases/`);
+  fixture payloads use `.fixture` (outside the format gate, bytes pinned with
+  `scripts/test-stdlib-policy-cases/** -text` in `.gitattributes`).
 - **Output**: findings are deduplicated per `(path, rule)` and sorted
   byte-wise/ordinal as `<path>:<rule>` lines; a clean scan prints
-  `Test source policy check passed (<n> files audited)`, an empty scan prints
-  `No suite-built test source found to audit` and exits non-zero. The token
-  check matches direct `identifier(` calls; calls hidden behind function
-  pointers, parenthesized call casts or macro aliases are a documented
-  limitation.
-- **Runner preflight**: both `run-tests-linux-amd64.sh` and
-  `run-tests-windows-amd64.ps1` run the gate before the compile/suite phase;
-  a gate failure prints the policy diagnostic and exits non-zero without
-  launching any suite build or test.
-- Tests remain hosted executables; the policy is source-level only and no
-  full `-nostdlib` linkage is introduced.
+  `Test source policy check passed (<n> files audited, <m> build scripts audited)`,
+  an empty source scan prints `No suite-built test source found to audit` and
+  exits non-zero. The token check matches direct `identifier(` calls; calls
+  hidden behind function pointers, parenthesized call casts or macro aliases
+  are a documented limitation.
+- **Runner preflight and binary audit**: both `run-tests-linux-amd64.sh` and
+  `run-tests-windows-amd64.ps1` run the policy gate before compiling or
+  executing any suite; a gate failure prints the diagnostic and exits
+  non-zero without launching any suite build or test. Suites with a platform
+  build script first have existing candidate executables (Windows regular
+  `MZ` `.exe`; Linux ELF `ET_EXEC`/`ET_DYN`; `.o` excluded) and generated
+  `test`/`test.exe` deleted before build, never deleting sources, build
+  scripts, checked-in launchers (`test.bat`) or fixtures; suites without a
+  platform build script are skipped before build and never predeleted,
+  audited or executed. After compile, every fresh candidate executable
+  (including helpers and multi-binary suites) is audited using only tools
+  found on `PATH`: Windows `objdump -p` rejects imported DLLs outside the
+  allowed OS set (`kernel32.dll`, `advapi32.dll`, `ws2_32.dll`,
+  `mswsock.dll`, case-insensitive); Windows `nm` treats only defined code
+  symbols (`T`/`t`/`W`/`w`) as a symbol table, requiring defined `cli_main`
+  and `mainCRTStartup` and rejecting defined exact `main`,
+  `__tmainCRTStartup`, `__libc_start_main` and `__mingw_*` (never rejecting
+  `mainCRTStartup`); stripped PE with only `I`/`U` markers or empty `nm`
+  output relies on the DLL import allowlist. Linux `readelf` rejects any
+  `PT_INTERP` or `DT_NEEDED`; Linux `nm` with defined code symbols requires
+  `cli_main` and `_start`/`_start_c` and rejects `main`, `__libc_start_main`
+  and `__mingw_*`; stripped static ELF `no symbols`/empty output relies on
+  `readelf` only. Missing tools print independent notices
+  `Binary audit skipped: objdump not available (import check)` /
+  `Binary audit skipped: nm not available (symbol check)` (Linux:
+  `readelf ... (linkage check)` / `nm ... (symbol check)`); tool absence never
+  fails a run, and an available sibling still audits and can fail. Binary
+  violations report every offending artifact/reason, execute no test entry
+  point, and exit non-zero as a run-level policy failure.
+- **QA gate guidance**: before archive or merge, run the full matrix on both
+  platforms (`./run-tests-linux-amd64.sh` and the Windows runner), both policy
+  gates clean and in parity mode with identical verdicts and all 111 scripts
+  accepted, confirm runner binary audit reports no hosted artifacts and no
+  skipped-tool notices on the QA host (stripped freestanding binaries pass on
+  imports/no-symbols), run `check-format` and `check-build-scripts.sh`, vendor
+  into `../fundamental-cli` and run its Linux + Windows smoke tests (confirm
+  the vendored tree has no `tests/` scaffolding or `tests/test_sys_linux-amd64.c`),
+  and run `openspec validate "freestanding-test-policy" --strict`.
 
 ## OpenSpec Workflow
 
@@ -750,6 +867,8 @@ if (fun_error_is_error(fun_async_await_result(fun_something(...), -1))) {
   reference data may stay checked in. See
   `openspec/specs/test-fixtures/spec.md`.
 - Test names start with `test_` and follow function-under-test naming
+- Suite/helper entry points define `int cli_main(int argc, const char **argv)`
+  and mark unused parameters `(void)argc; (void)argv;`; hosted `main` is rejected
 - Include negative tests (expected failures) to verify error handling
 - Test output convention (match the existing suites, e.g. `tests/crypto`):
   use the console module + a green check helper, NOT `printf` with
@@ -766,4 +885,4 @@ if (fun_error_is_error(fun_async_await_result(fun_something(...), -1))) {
   }
   ```
 
-  `main()` ends with `fun_console_flush(); return g_failures ? 1 : 0;`.
+  `cli_main(...)` ends with `fun_console_flush(); return g_failures ? 1 : 0;`.

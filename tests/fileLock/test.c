@@ -94,8 +94,10 @@ static bool create_lock_targets(void)
 	return true;
 }
 
-int main()
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	int exit_code = 0;
 
 	fun_console_write_line("Running file lock module tests:");

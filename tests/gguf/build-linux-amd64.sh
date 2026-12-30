@@ -9,6 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$SCRIPT_DIR/../.."
 
 gcc --std=c17 -Os \
+    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c ../../tests/test_sys_linux-amd64.c \
     -I "$ROOT/include" \
     "$SCRIPT_DIR/test_gguf_close_linux.c" \
     "$SCRIPT_DIR/test_gguf_malformed.c" \

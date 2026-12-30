@@ -188,8 +188,10 @@ static void test_reinit(void)
 	fun_memory_free(&m);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	test_uninitialized();
 	test_register();
 	test_begin_end();

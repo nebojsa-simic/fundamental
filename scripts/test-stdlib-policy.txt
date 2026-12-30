@@ -1,7 +1,22 @@
 # Canonical test-source policy for the Fundamental test suites.
 # One key=value per line; # comments and blank lines are ignored.
-exempt_file=tests/math/tools/generate_golden.c
-exempt_file=tests/math/debug_q8.c
+# Single-valued keys appear at most once; list-valued categories may repeat.
+hosted_entry_point=main
+build_compile_required_flag=-ffreestanding
+build_link_required_flag=-nostdlib
+build_link_required_flag_windows=-Wl,--subsystem,console
+build_link_required_startup_source_windows=arch/startup/windows-amd64/windows.c
+build_link_required_startup_source_linux=arch/startup/linux-amd64/linux.c
+build_link_required_env_source_linux=arch/config/linux-amd64/env.c
+build_allowed_import_lib=kernel32
+build_allowed_import_lib=advapi32
+build_allowed_import_lib=ws2_32
+build_allowed_import_lib=mswsock
+build_forbidden_flag=-pthread
+build_forbidden_flag=-static-libgcc
+build_forbidden_flag=-shared-libgcc
+build_forbidden_flag=-mwindows
+build_forbidden_flag=-Wl,--subsystem,windows
 banned_c_header=assert.h
 banned_c_header=ctype.h
 banned_c_header=math.h

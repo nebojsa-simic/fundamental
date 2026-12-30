@@ -1193,8 +1193,10 @@ static void test_create_file_invalid_shapes(void)
 	}
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	test_string_with_length();
 	test_tar_iteration();
 	test_tar_prefix();

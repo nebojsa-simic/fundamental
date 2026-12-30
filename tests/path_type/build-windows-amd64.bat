@@ -19,13 +19,13 @@ set SOURCES=^
 
 echo Building path_type tests...
 
-%CC% %CFLAGS% %SCRIPT_DIR%test_path_conversion.c %SOURCES% -o %SCRIPT_DIR%test.exe
+%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SCRIPT_DIR%test_path_conversion.c %SOURCES% -o %SCRIPT_DIR%test.exe -lkernel32
 if %ERRORLEVEL% neq 0 ( echo Build failed! & exit /b 1 )
 
-%CC% %CFLAGS% %SCRIPT_DIR%test_path_operations.c %SOURCES% -o %SCRIPT_DIR%test_path_operations.exe
+%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SCRIPT_DIR%test_path_operations.c %SOURCES% -o %SCRIPT_DIR%test_path_operations.exe -lkernel32
 if %ERRORLEVEL% neq 0 ( echo Build failed! & exit /b 1 )
 
-%CC% %CFLAGS% %SCRIPT_DIR%test_path_component_access.c %SOURCES% -o %SCRIPT_DIR%test_path_component_access.exe
+%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SCRIPT_DIR%test_path_component_access.c %SOURCES% -o %SCRIPT_DIR%test_path_component_access.exe -lkernel32
 if %ERRORLEVEL% neq 0 ( echo Build failed! & exit /b 1 )
 
 echo Build successful!

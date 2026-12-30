@@ -134,8 +134,10 @@ static void test_fun_tsv_null(void)
 					  init_null_ok && data_null_ok && next_null_ok);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("=== TSV Module Tests ===");
 	fun_console_write_line("");
 

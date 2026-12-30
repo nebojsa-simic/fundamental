@@ -232,8 +232,10 @@ static bool test_append_with_sync_durability(void)
 	return success;
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running durability file tests:");
 
 	if (!test_write_with_async_durability()) {

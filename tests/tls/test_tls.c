@@ -206,8 +206,10 @@ static void test_client_hello(void)
 	fun_tls_handshake_destroy(hs);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	test_prf();
 	test_keys();
 	test_record();

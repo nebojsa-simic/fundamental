@@ -302,8 +302,10 @@ static void test_fun_path_exists_invalid_path(void)
 // Main
 // ============================================================================
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("=== File Existence Tests ===");
 	fun_console_write_line("");
 	setup_fixtures();

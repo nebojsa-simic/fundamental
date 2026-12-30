@@ -491,8 +491,10 @@ static void test_memory_error_codes(void)
 				 "reallocate_null_is_null_with_no_error");
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running error taxonomy tests:");
 
 	test_error_result_width();

@@ -1,0 +1,4 @@
+set CC=gcc
+set CFLAGS=-ffreestanding -nostdlib -Wl,--subsystem,console
+set ROOT=..\..\arch
+%CC% %CFLAGS% test.c %ROOT%\startup\windows-amd64\windows.c -lkernel32 -o test.exe

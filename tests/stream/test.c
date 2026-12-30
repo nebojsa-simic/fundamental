@@ -499,8 +499,10 @@ static void test_non_owning_close(void)
 	(void)fun_async_await_result(fun_file_close(&handle), -1);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running stream module tests:");
 
 	fill_pattern(g_memory, MEMORY_SIZE);

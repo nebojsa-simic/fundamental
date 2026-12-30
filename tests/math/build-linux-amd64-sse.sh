@@ -1,5 +1,6 @@
 #!/bin/bash
 gcc \
+    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
     --std=c17 -Os -fno-math-errno \
     -I ../../include \
     test_main.c \

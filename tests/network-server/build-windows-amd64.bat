@@ -3,6 +3,7 @@
 set PROJECT_ROOT=..\..
 
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I %PROJECT_ROOT%/include ^
     test.c ^
@@ -42,6 +43,6 @@ gcc ^
     %PROJECT_ROOT%/src/console/console.c ^
     %PROJECT_ROOT%/arch/console/windows-amd64/console.c ^
     -lws2_32 -ladvapi32 ^
-    -o test.exe
+    -o test.exe -lkernel32
 
 strip --strip-unneeded test.exe

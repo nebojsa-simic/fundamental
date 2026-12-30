@@ -2,6 +2,7 @@
 
 REM Compile TLS unit tests
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     test_tls.c ^
@@ -28,7 +29,7 @@ gcc ^
     ../../arch/console/windows-amd64/console.c ^
     ../../src/string/stringConversion.c ^
     ../../src/string/stringOperations.c ^
-    -o test.exe
+    -o test.exe -lkernel32
 
 if %ERRORLEVEL% neq 0 (
     echo Build failed!

@@ -186,8 +186,10 @@ static void test_read_directory(void)
 	print_test_result("read_directory", passed);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running file permission tests:");
 
 	test_read_nonexistent_file();

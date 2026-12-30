@@ -635,8 +635,10 @@ static void test_fun_async_await_result_timeout(void)
 /* -------------------------------------------------------------------------
  * Main
  */
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running async module tests:");
 
 	test_fun_async_await_success();

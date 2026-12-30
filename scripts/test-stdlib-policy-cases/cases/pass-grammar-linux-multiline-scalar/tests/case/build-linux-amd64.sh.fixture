@@ -1,0 +1,7 @@
+FLAGS="
+    -ffreestanding -nostdlib
+"
+SOURCES="
+    test.c
+"
+gcc $FLAGS $SOURCES ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c -o test

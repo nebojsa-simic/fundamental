@@ -10,6 +10,30 @@ fi
 
 SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 
+is_elf_executable() {
+    local file="$1" header
+    [ -f "$file" ] || return 1
+    header="$(od -An -v -tx1 -w18 -N 18 -- "$file" 2>/dev/null)" || return 1
+    local -a bytes
+    read -r -a bytes <<< "$header"
+    [ "${#bytes[@]}" -ge 18 ] || return 1
+    [ "${bytes[0]}" = "7f" ] && [ "${bytes[1]}" = "45" ] || return 1
+    [ "${bytes[2]}" = "4c" ] && [ "${bytes[3]}" = "46" ] || return 1
+    [ "${bytes[17]}" = "00" ] || return 1
+    [ "${bytes[16]}" = "02" ] || [ "${bytes[16]}" = "03" ]
+}
+
+cleanup_before_build() {
+    local dir="$1" file
+    for file in "$dir"/*; do
+        [ -f "$file" ] || continue
+        if is_elf_executable "$file"; then
+            rm -f -- "$file"
+        fi
+    done
+    rm -f -- "$dir/test"
+}
+
 compile_worker() {
     suite="$1"
     tmp_dir="$2"
@@ -18,7 +42,7 @@ compile_worker() {
     result_file="$tmp_dir/$suite.result"
 
     echo "Compiling tests in $label"
-    if ( cd "$test_dir" && rm -f ./test && bash ./build-linux-amd64.sh ); then
+    if ( cd "$test_dir" && cleanup_before_build "." && bash ./build-linux-amd64.sh ); then
         if [ -f "${test_dir}/test" ]; then
             printf '%s\t%s\n' "$label" "built" > "$result_file"
         else
@@ -146,6 +170,90 @@ else
         wait 2>/dev/null || true
     done
 fi
+
+audit_binaries() {
+    local have_readelf=0 have_nm=0
+    if command -v readelf >/dev/null 2>&1; then
+        have_readelf=1
+    else
+        echo "Binary audit skipped: readelf not available (linkage check)"
+    fi
+    if command -v nm >/dev/null 2>&1; then
+        have_nm=1
+    else
+        echo "Binary audit skipped: nm not available (symbol check)"
+    fi
+    local -a violations=()
+    local suite dir file rel
+    for suite in "${buildable[@]}"; do
+        dir="tests/$suite"
+        for file in "$dir"/*; do
+            [ -f "$file" ] || continue
+            is_elf_executable "$file" || continue
+            rel="$file"
+            if [ "$have_readelf" -eq 1 ]; then
+                local program_headers dynamic_headers
+                program_headers="$(LC_ALL=C readelf -lW "$file" 2>/dev/null || true)"
+                case "$program_headers" in
+                    *INTERP*) violations+=("$rel: PT_INTERP") ;;
+                esac
+                dynamic_headers="$(LC_ALL=C readelf -dW "$file" 2>/dev/null || true)"
+                case "$dynamic_headers" in
+                    *"(NEEDED)"*) violations+=("$rel: DT_NEEDED") ;;
+                esac
+            fi
+            if [ "$have_nm" -eq 1 ]; then
+                local nm_output line type sym
+                local has_code=0 has_cli=0 has_start=0
+                local -a bad=()
+                nm_output="$(LC_ALL=C nm "$file" 2>/dev/null || true)"
+                if [ -n "$nm_output" ]; then
+                    while IFS= read -r line; do
+                        [ -n "$line" ] || continue
+                        local -a parts
+                        read -r -a parts <<< "$line"
+                        if [ "${#parts[@]}" -ge 3 ]; then
+                            type="${parts[1]}"
+                            sym="${parts[2]}"
+                            case "$type" in
+                                T|t|W|w)
+                                    has_code=1
+                                    case "$sym" in
+                                        cli_main) has_cli=1 ;;
+                                        _start|_start_c) has_start=1 ;;
+                                        main|__libc_start_main|__mingw_*) bad+=("$sym") ;;
+                                    esac
+                                    ;;
+                            esac
+                        fi
+                    done <<< "$nm_output"
+                fi
+                if [ "$has_code" -eq 1 ]; then
+                    if [ "$has_cli" -eq 0 ]; then
+                        violations+=("$rel: missing defined cli_main")
+                    fi
+                    if [ "$has_start" -eq 0 ]; then
+                        violations+=("$rel: missing defined _start/_start_c")
+                    fi
+                    local badsym
+                    for badsym in "${bad[@]}"; do
+                        violations+=("$rel: forbidden symbol $badsym")
+                    done
+                fi
+            fi
+        done
+    done
+    if [ "${#violations[@]}" -gt 0 ]; then
+        local violation
+        for violation in "${violations[@]}"; do
+            echo "Binary policy violation: $violation"
+        done
+        echo "POLICY FAILURE: test binary audit failed; skipping all suites."
+        exit 1
+    fi
+}
+
+audit_binaries
 
 passed=0
 failed_count=0

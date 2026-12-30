@@ -15,6 +15,7 @@ set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -O0
 
 echo Building stringSubstring tests...
 %CC% %CFLAGS% ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     %SCRIPT_DIR%test.c ^
     %PROJECT_ROOT%\src\string\stringOperations.c ^
     %PROJECT_ROOT%\src\string\stringValidation.c ^
@@ -22,7 +23,7 @@ echo Building stringSubstring tests...
     %PROJECT_ROOT%\arch\console\windows-amd64\console.c ^
     %PROJECT_ROOT%\arch\memory\windows-amd64\memory.c ^
     %PROJECT_ROOT%\src\string\stringConversion.c ^
-    -o %SCRIPT_DIR%test.exe
+    -o %SCRIPT_DIR%test.exe -lkernel32
 
 if %ERRORLEVEL% neq 0 (
     echo Build failed!

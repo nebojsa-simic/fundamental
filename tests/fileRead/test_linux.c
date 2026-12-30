@@ -367,8 +367,10 @@ static bool test_fun_read_file_ring_past_end(void)
 	return success;
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running file read module tests:");
 
 	int failures = 0;

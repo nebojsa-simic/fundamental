@@ -4,6 +4,7 @@ REM Windows-only suite: the append IoRing strategy only exists on Windows.
 REM The shared tests/fileAppend/test.c stays platform-neutral.
 
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     test_windows-amd64.c ^

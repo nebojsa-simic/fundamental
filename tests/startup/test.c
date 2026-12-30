@@ -127,11 +127,3 @@ int cli_main(int argc, const char **argv)
 
 	return tests_failed > 0 ? 1 : 0;
 }
-
-int main(int argc, char **argv)
-{
-	/* The hosted entry point plays the role the arch entry points fill in
-	 * freestanding builds: run startup with argc/argv before cli_main. */
-	fun_startup_run(argc, (const char **)argv);
-	return cli_main(argc, (const char **)argv);
-}

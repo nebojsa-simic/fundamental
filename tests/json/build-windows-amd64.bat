@@ -18,7 +18,7 @@ set SOURCES=^
     %PROJECT_ROOT%\arch\timing\windows-amd64\timing.c
 
 echo Building json tests...
-%CC% %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe
+%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe -lkernel32
 if errorlevel 1 exit /b 1
 
 echo Build complete: test.exe

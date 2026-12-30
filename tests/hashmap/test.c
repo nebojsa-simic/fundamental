@@ -901,8 +901,10 @@ static void test_fun_hashmap_zero_initialised_map(void)
 	}
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running HashMap Module Unit Tests");
 	fun_console_write_line("=================================");
 	fun_console_write_line("");

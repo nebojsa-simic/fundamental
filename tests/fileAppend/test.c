@@ -174,8 +174,10 @@ bool test_fun_append_memory_to_file_large_data(void)
 	return success;
 }
 
-int main()
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running file append module tests:");
 
 	if (!test_fun_append_memory_to_file_basic()) {

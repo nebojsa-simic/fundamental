@@ -28,8 +28,10 @@ static bool model_fixture_present(void)
 	return size.QuadPart == MODEL_EXPECTED_SIZE;
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	int failures = fun_gguf_run_malformed_tests();
 
 	if (model_fixture_present()) {

@@ -1,8 +1,5 @@
 #include <stdint.h>
 #include <stdbool.h>
-#include <unistd.h> // For unlink
-#include <fcntl.h> // For open, O_WRONLY, O_CREAT, O_TRUNC
-#include <sys/stat.h> // For S_IRUSR, S_IWUSR
 
 // Include headers for the fundamental library components being tested or used
 #include "fundamental/console/console.h"
@@ -86,19 +83,21 @@ int memoryCompare(const void *s1, const void *s2, size_t n)
 bool create_test_file(const char *path, const char *content,
 					  size_t content_size)
 {
-	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
-	if (fd == -1)
+	HANDLE handle = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+								FILE_ATTRIBUTE_NORMAL, NULL);
+	if (handle == INVALID_HANDLE_VALUE)
 		return false;
+	bool ok = true;
 	if (content_size > 0) {
-		ssize_t written = write(fd, content, content_size);
-		if (written == -1 || (size_t)written != content_size) {
-			close(fd);
-			unlink(path); // Attempt cleanup
-			return false;
-		}
+		DWORD written = 0;
+		if (!WriteFile(handle, content, (DWORD)content_size, &written, NULL) ||
+			(size_t)written != content_size)
+			ok = false;
 	}
-	if (close(fd) == -1) {
-		unlink(path); // Attempt cleanup
+	if (!CloseHandle(handle))
+		ok = false;
+	if (!ok) {
+		(void)DeleteFileA(path);
 		return false;
 	}
 	return true;
@@ -107,7 +106,7 @@ bool create_test_file(const char *path, const char *content,
 // Deletes the test file.
 void delete_test_file(const char *path)
 {
-	(void)unlink(path);
+	(void)DeleteFileA(path);
 }
 
 // --- Test Cases for fun_read_file_in_memory ---
@@ -428,7 +427,7 @@ void test_fun_read_file_in_memory_null_file_path()
 //
 // These follow tests/fileRead/test_linux.c's harness rather than the CHECK_ASSERT()
 // style above: each case returns nothing, reports GREEN_CHECK or FAIL, and
-// main() counts the failures so the suite exits non-zero.
+// cli_main() counts the failures so the suite exits non-zero.
 
 static int g_ring_failures = 0;
 
@@ -1307,8 +1306,10 @@ static void test_fun_read_file_ring_concurrent_threads()
 
 // --- Main Test Runner ---
 
-int main()
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running file read module tests:");
 
 	// Setup (e.g., ensure test directory exists if needed)

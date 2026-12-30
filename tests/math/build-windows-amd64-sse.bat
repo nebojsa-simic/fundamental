@@ -1,5 +1,6 @@
 @echo off
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os -fno-math-errno ^
     -I ../../include ^
     test_main.c ^
@@ -21,6 +22,6 @@ gcc ^
     ../../arch/memory/windows-amd64/memory.c ^
     ../../src/string/stringConversion.c ^
     ../../src/string/stringOperations.c ^
-    -o test.exe
+    -o test.exe -lkernel32
 
 if %ERRORLEVEL% EQU 0 echo Build complete: test.exe

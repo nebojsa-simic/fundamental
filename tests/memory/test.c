@@ -459,8 +459,10 @@ void test_realloc_shrink_preserves_data()
 	print_test_result("test_realloc_shrink_preserves_data");
 }
 
-int main()
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running memory module tests:");
 	test_fun_memory_allocate();
 	test_fun_memory_reallocate();

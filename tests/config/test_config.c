@@ -11432,9 +11432,9 @@ static void test_config_validate_ini_isolation_and_lifetime(void)
 }
 
 /* ------------------------------------------------------------------
- * main
+ * cli_main
  * ------------------------------------------------------------------ */
-int main(int argc, char **argv)
+int cli_main(int argc, const char **argv)
 {
 	/* Executable-directory regression test (platform unit).
 	 * Runs first: the Windows unit re-executes this binary and a child

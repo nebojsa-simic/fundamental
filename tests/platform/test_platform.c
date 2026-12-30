@@ -191,8 +191,10 @@ static void test_fun_platform_to_string_null(void)
 // Main
 // ============================================================================
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("=== Platform Tests ===");
 	fun_console_write_line("");
 

@@ -4,6 +4,7 @@
 # Hosted build: arch TLS keeps the C runtime's thread-local storage.
 
 gcc \
+    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c ../../tests/test_sys_linux-amd64.c \
     --std=c17 -Os \
     -I ../../include \
     test.c \

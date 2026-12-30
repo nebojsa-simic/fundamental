@@ -401,8 +401,10 @@ static void test_bind(void)
 	fun_memory_free(&m);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	test_single_task();
 	test_chain();
 	test_parallel_roots();

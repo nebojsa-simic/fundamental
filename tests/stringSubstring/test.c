@@ -234,8 +234,10 @@ static void test_slice_empty_result(void)
 						  output[0] == '\0');
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running stringSubstring module tests:");
 
 	test_substring_basic();

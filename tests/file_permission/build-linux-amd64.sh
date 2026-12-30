@@ -1,5 +1,6 @@
 #!/bin/sh
 gcc \
+    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c ../../tests/test_sys_linux-amd64.c \
     --std=c17 -Os \
     -I ../../include \
     test.c \
@@ -21,7 +22,6 @@ gcc \
     ../../arch/memory/linux-amd64/memory.c \
     ../../src/console/console.c \
     ../../arch/console/linux-amd64/console.c \
-    -lpthread \
     -o test
 
 strip --strip-unneeded test

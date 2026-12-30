@@ -130,8 +130,10 @@ static void test_overflow_protection_large_sizes(void)
 	print_test_result("overflow_protection_large_sizes");
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running large file tests:");
 
 	test_create_file_larger_than_2gb();

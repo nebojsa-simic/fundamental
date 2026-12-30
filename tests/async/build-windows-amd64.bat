@@ -2,6 +2,7 @@
 
 REM Compile
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     test.c ^
@@ -13,7 +14,7 @@ gcc ^
     ../../src/string/stringConversion.c ^
     ../../src/string/stringOperations.c ^
     ../../arch/timing/windows-amd64/timing.c ^
-    -o test.exe 
+    -o test.exe -lkernel32
 
 REM Strip unnecessary symbols
 strip --strip-unneeded test.exe

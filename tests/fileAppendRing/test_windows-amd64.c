@@ -5,10 +5,7 @@
  * tests/fileAppend/test.c stays platform-neutral (AGENTS.md forbids platform
  * #ifdef in shared test sources).
  */
-#include <fcntl.h>
 #include <stdbool.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <windows.h>
 
 #include "fundamental/async/async.h"
@@ -49,21 +46,29 @@ static void expect(int condition, const char *name)
 
 static bool create_test_file(const char *path, const char *content, size_t size)
 {
-	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-	if (fd < 0)
+	HANDLE handle = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+								FILE_ATTRIBUTE_NORMAL, NULL);
+	if (handle == INVALID_HANDLE_VALUE)
 		return false;
-	if (size > 0 && write(fd, content, size) != (ssize_t)size) {
-		close(fd);
-		unlink(path);
+	bool ok = true;
+	if (size > 0) {
+		DWORD written = 0;
+		if (!WriteFile(handle, content, (DWORD)size, &written, NULL) ||
+			(size_t)written != size)
+			ok = false;
+	}
+	if (!CloseHandle(handle))
+		ok = false;
+	if (!ok) {
+		(void)DeleteFileA(path);
 		return false;
 	}
-	close(fd);
 	return true;
 }
 
 static void delete_test_file(const char *path)
 {
-	(void)unlink(path);
+	(void)DeleteFileA(path);
 }
 
 static bool file_has_content(const char *path, const char *expected,
@@ -320,8 +325,10 @@ static void test_append_ring_routes_by_owner()
 	}
 }
 
-int main()
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running Windows IoRing append tests:");
 
 	int ring = ring_probe();

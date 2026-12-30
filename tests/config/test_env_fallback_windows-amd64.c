@@ -48,7 +48,8 @@ static void restore_environment(void)
 		SetEnvironmentVariableA(FALLBACK_NAME, NULL);
 }
 
-void fun_test_env_fallback_run(int argc, char **argv, int *passed, int *failed)
+void fun_test_env_fallback_run(int argc, const char **argv, int *passed,
+							   int *failed)
 {
 	char out[FALLBACK_LONG_CHARS + 16];
 	char exact[FALLBACK_LONG_CHARS + 1];

@@ -159,8 +159,10 @@ static void test_log_buffer_size_config(void)
 	print_test_result("test_log_buffer_size_config", passed);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	char count[32];
 
 	fun_console_write_line("Running logging module tests:");

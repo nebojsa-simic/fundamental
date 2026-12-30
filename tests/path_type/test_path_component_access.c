@@ -326,8 +326,10 @@ static void test_path_root_invariant_access_and_validation(void)
 	print_test_result(test_name, passed);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Path Component Access Tests");
 	fun_console_write_line("");
 

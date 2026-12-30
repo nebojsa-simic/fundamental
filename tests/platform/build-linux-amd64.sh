@@ -28,6 +28,6 @@ SOURCES="
 
 # Build
 echo "Building platform tests..."
-$CC $CFLAGS $SOURCES -o "$SCRIPT_DIR/test"
+$CC -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c $CFLAGS $SOURCES -o "$SCRIPT_DIR/test"
 
 echo "Build successful!"

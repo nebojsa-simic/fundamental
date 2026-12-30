@@ -3,6 +3,7 @@ REM Shutdown Framework Tests - Build Script
 REM Dependencies: shutdown, console, memory, atomic, string
 
 gcc --std=c17 -Os -I ../../include test.c ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     ../../src/shutdown/shutdown.c ^
     ../../src/console/console.c ^
     ../../src/string/stringOperations.c ^

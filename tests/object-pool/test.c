@@ -407,8 +407,10 @@ void test_typed_macro()
 	print_test_result("test_typed_macro");
 }
 
-int main()
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running object pool tests:");
 	test_pool_create_valid();
 	test_pool_create_too_small();

@@ -1,9 +1,10 @@
 #!/bin/bash
-gcc -c --std=c17 -Os -fno-math-errno -mavx2 -mfma -I ../../include ../../arch/math/avx2/vector.c -o vector_avx2.o || exit 1
+gcc -ffreestanding -c --std=c17 -Os -fno-math-errno -mavx2 -mfma -I ../../include ../../arch/math/avx2/vector.c -o vector_avx2.o || exit 1
 
-gcc -c --std=c17 -Os -fno-math-errno -mavx2 -mfma -I ../../include ../../arch/math/avx2/vector_mxfp4.c -o vector_avx2_mxfp4.o || exit 1
+gcc -ffreestanding -c --std=c17 -Os -fno-math-errno -mavx2 -mfma -I ../../include ../../arch/math/avx2/vector_mxfp4.c -o vector_avx2_mxfp4.o || exit 1
 
 gcc \
+    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
     --std=c17 -Os -fno-math-errno -mavx2 -mfma \
     -I ../../include \
     test_main.c \

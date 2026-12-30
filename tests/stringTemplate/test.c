@@ -146,8 +146,10 @@ void test_fun_string_template()
 	print_test_result("fun_string_template");
 }
 
-int main()
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running fun_string_template module tests:");
 	test_fun_string_template();
 	fun_console_write_line("All tests passed!");

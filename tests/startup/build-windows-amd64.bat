@@ -55,7 +55,7 @@ set SOURCES=^
 
 REM Build
 echo Building startup tests...
-gcc %CFLAGS% %SOURCES% -lws2_32 -lkernel32 -ladvapi32 -o %SCRIPT_DIR%test.exe
+gcc -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SOURCES% -lws2_32 -ladvapi32 -o %SCRIPT_DIR%test.exe -lkernel32
 
 if %ERRORLEVEL% neq 0 (
     echo Build failed!

@@ -751,8 +751,10 @@ static void test_tls_upgrade_failure_keeps_connection(void)
  * main
  * ================================================================ */
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	test_address_parse();
 	test_address_format();
 	test_connect_fails();

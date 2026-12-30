@@ -257,8 +257,10 @@ static void test_modinv_edges(void)
 	}
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	BigNumber p = make_p256();
 	BigNumber e8 = fun_bignumber_from_u32(NL, 8);
 	BigNumber e2 = fun_bignumber_from_u32(NL, 2);

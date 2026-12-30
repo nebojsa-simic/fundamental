@@ -1,7 +1,7 @@
 #include "fundamental/console/console.h"
 #include "fundamental/string/string.h"
 
-int main(int argc, char **argv)
+int cli_main(int argc, const char **argv)
 {
 	int argument_count = argc > 0 ? argc - 1 : 0;
 	char count[16];

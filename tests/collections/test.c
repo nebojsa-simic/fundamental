@@ -411,8 +411,10 @@ void test_custom_type_point_array(void)
 	print_test_result("custom_type_point_array");
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running Collections Module Unit Tests");
 	fun_console_write_line("=====================================");
 	fun_console_write_line("");

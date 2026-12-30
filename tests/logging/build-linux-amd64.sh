@@ -1,6 +1,7 @@
 #!/bin/bash
 
 gcc \
+    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
     --std=c17 -Os \
     -I ../../include \
     -D FUNDAMENTAL_LOG_LEVEL=LOG_LEVEL_TRACE \

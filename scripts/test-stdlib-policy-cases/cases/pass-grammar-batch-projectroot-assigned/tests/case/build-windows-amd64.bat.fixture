@@ -1,0 +1,2 @@
+set PROJECT_ROOT=..\..
+gcc -ffreestanding -nostdlib -Wl,--subsystem,console test.c %PROJECT_ROOT%\arch\startup\windows-amd64\windows.c -lkernel32 -o test.exe

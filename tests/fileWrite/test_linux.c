@@ -139,8 +139,10 @@ static bool test_fun_write_memory_to_file_offset(void)
 	return success;
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running file write module tests:");
 
 	int failures = 0;

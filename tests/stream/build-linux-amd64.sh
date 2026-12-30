@@ -1,6 +1,7 @@
 #!/bin/sh
 # Compile - no arch/stream unit: reads go through the handle API.
 gcc \
+    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
     --std=c17 -Os \
     -I ../../include \
     test.c \

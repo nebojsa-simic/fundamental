@@ -1,6 +1,7 @@
 @ECHO OFF
 
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     test.c ^
@@ -13,6 +14,6 @@ gcc ^
     ../../src/string/stringTemplate.c ^
     ../../src/console/console.c ^
     ../../arch/console/windows-amd64/console.c ^
-    -o test.exe
+    -o test.exe -lkernel32
 
 strip --strip-unneeded test.exe

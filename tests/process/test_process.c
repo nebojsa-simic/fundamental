@@ -367,8 +367,10 @@ static void test_process_startup_argv(void)
 	print_test_result("test_process_startup_argv", passed);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running process module tests:");
 
 	test_process_spawn_success();

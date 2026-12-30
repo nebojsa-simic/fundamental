@@ -11,6 +11,9 @@ tests/*/test_*
 # Test output files
 **/testData/
 
+# Test helper binaries (extensionless Linux build outputs)
+tests/*/argv_child
+
 # Demo build outputs. Linux binaries are extensionless; Windows adds .exe.
 # Every entry stays demos/-scoped so a same-named file elsewhere is not hidden.
 demos/*/demo

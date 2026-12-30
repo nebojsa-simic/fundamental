@@ -326,8 +326,10 @@ void test_condvar_broadcast()
 	print_test_result(__func__);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("");
 	fun_console_write_line("--- Sync Module Tests ---");
 

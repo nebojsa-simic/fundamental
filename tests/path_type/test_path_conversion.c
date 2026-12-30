@@ -557,8 +557,10 @@ static void test_path_all_null_components_render(void)
 	print_test_result(test_name, passed);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Path Conversion Tests");
 	fun_console_write_line("");
 

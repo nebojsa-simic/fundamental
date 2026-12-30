@@ -74,8 +74,10 @@ static void test_parse_response(void)
 	}
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	test_build_query();
 	test_parse_response();
 

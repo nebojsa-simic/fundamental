@@ -3245,8 +3245,10 @@ static void cleanup_tests(void)
 	remove_dir("test_output");
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("=== Filesystem Module Tests (Path Type API) ===");
 	fun_console_write_line("");
 

@@ -1,6 +1,7 @@
 @ECHO OFF
 
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     test_compression.c ^
@@ -13,7 +14,7 @@ gcc ^
     ../../src/string/stringOperations.c ^
     ../../src/console/console.c ^
     ../../arch/console/windows-amd64/console.c ^
-    -o test.exe
+    -o test.exe -lkernel32
 
 if %ERRORLEVEL% neq 0 (
     echo Build failed!

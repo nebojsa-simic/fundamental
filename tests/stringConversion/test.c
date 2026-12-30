@@ -255,8 +255,10 @@ void test_fun_string_from_hex()
 		print_test_result("fun_string_from_hex");
 }
 
-int main()
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running stringConversion module tests:");
 	test_fun_string_from_int();
 	test_fun_string_from_double();

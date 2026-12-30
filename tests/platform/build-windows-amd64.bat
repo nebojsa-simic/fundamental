@@ -24,7 +24,7 @@ set SOURCES=^
 
 REM Build
 echo Building platform tests...
-gcc %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe
+gcc -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe -lkernel32
 
 if %ERRORLEVEL% neq 0 (
     echo Build failed!

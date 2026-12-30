@@ -11,6 +11,7 @@ CFLAGS="-I$PROJECT_ROOT/include -Wall -Wextra -g -O0"
 
 echo "Building stringSubstring tests..."
 $CC $CFLAGS \
+    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
     "$SCRIPT_DIR/test.c" \
     "$PROJECT_ROOT/src/string/stringOperations.c" \
     "$PROJECT_ROOT/src/string/stringValidation.c" \

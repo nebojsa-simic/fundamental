@@ -2,6 +2,7 @@
 
 REM Compile console module tests
 gcc ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     test.c ^
@@ -12,7 +13,7 @@ gcc ^
     ../../src/string/stringTemplate.c ^
     ../../src/string/stringValidation.c ^
     ../../arch/memory/windows-amd64/memory.c ^
-    -o test.exe
+    -o test.exe -lkernel32
 
 REM Strip unnecessary symbols
 strip --strip-unneeded test.exe

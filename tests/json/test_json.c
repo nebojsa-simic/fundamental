@@ -3765,8 +3765,10 @@ static void test_double_validation_errors(void)
 	print_test_result("double extraction validation and error codes", ok);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("=== JSON Module Tests ===");
 	fun_console_write_line("");
 

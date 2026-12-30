@@ -4,7 +4,8 @@ set -e
 PROJECT_ROOT=../..
 
 gcc \
-    --std=c17 -D_POSIX_C_SOURCE=200809L -O0 -g -pthread \
+    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../tests/test_sys_linux-amd64.c \
+    --std=c17 -D_POSIX_C_SOURCE=200809L -O0 -g \
     -I "$PROJECT_ROOT/include" \
     -I "$PROJECT_ROOT/tests" \
     test_http.c \

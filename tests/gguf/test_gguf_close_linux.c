@@ -146,8 +146,10 @@ static bool write_minimal_gguf(void)
 	return written == 24;
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	expect(write_minimal_gguf(), "minimal GGUF file written");
 
 	GGufFileHandleResult opened = fun_gguf_open(TEST_FILE);

@@ -10,7 +10,7 @@
 
 #define SEAM_CAPACITY 1024
 
-extern char **environ;
+extern const char **fun_arch_get_envp(void);
 
 static unsigned long g_fixture_counter;
 static int g_posix_probe_state = -1;
@@ -42,12 +42,13 @@ static bool seam_join(const char *left, const char *right, char *out,
 static bool seam_temp_root(char *out, size_t out_size)
 {
 	const char *value = NULL;
-	if (environ != NULL) {
-		for (size_t i = 0; environ[i] != NULL; i++) {
-			if (fun_string_index_of(environ[i], "TMPDIR=", 0) == 0) {
-				size_t len = (size_t)fun_string_length(environ[i]);
-				if (len > 7 && environ[i][7] != '\0')
-					value = environ[i] + 7;
+	const char **envp = fun_arch_get_envp();
+	if (envp != NULL) {
+		for (size_t i = 0; envp[i] != NULL; i++) {
+			if (fun_string_index_of(envp[i], "TMPDIR=", 0) == 0) {
+				size_t len = (size_t)fun_string_length(envp[i]);
+				if (len > 7 && envp[i][7] != '\0')
+					value = envp[i] + 7;
 				break;
 			}
 		}

@@ -903,8 +903,10 @@ static void test_platform_cancelled_ring(void)
 		expect(outcome == TEST_CASE_PASS, "platform_cancelled_ring_close");
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	char fixture_dir[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
 	test_platform_fixture_dir(fixture_dir, sizeof fixture_dir);
 

@@ -5,6 +5,7 @@ REM model is present under models/, the model-dependent suite. The malformed
 REM suite is shared with the Linux binary (build-linux-amd64.sh) and needs no
 REM model fixture.
 gcc --std=c17 -Os -I ../../include test_main_windows-amd64.c test_gguf_malformed.c test_gguf_fixture_seam_windows-amd64.c test_gguf.c ^
+    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     ../../src/gguf/gguf.c ^
     ../../src/gguf/gguf_dequant.c ^
     ../../arch/gguf/windows-amd64/mmap.c ^
@@ -16,5 +17,5 @@ gcc --std=c17 -Os -I ../../include test_main_windows-amd64.c test_gguf_malformed
     ../../arch/memory/windows-amd64/memory.c ^
     ../../src/string/stringConversion.c ^
     ../../src/string/stringOperations.c ^
-    -o test.exe
+    -o test.exe -lkernel32
 if %ERRORLEVEL% EQU 0 echo Build complete: test.exe

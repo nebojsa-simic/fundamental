@@ -1,0 +1,6 @@
+gcc "-ffreestanding" \
+    "-nostdlib" \
+    "test.c" \
+    "../../arch/startup/linux-amd64/linux.c" \
+    "../../arch/config/linux-amd64/env.c" \
+    -o test

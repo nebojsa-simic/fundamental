@@ -1,0 +1,2 @@
+cat > test << 'EOF'
+gcc hosted.c -o test

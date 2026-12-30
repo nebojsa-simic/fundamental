@@ -451,8 +451,10 @@ static void test_x509_p384_chain(void)
 		   "test_x509_p384_chain_valid");
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	/* ---- SHA-256 ---- */
 	{
 		static const uint8_t exp[32] = {

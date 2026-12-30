@@ -78,8 +78,10 @@ void test_page_size_alignment(void)
 	print_test_result("page_size_alignment", passed);
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running file page size tests:");
 
 	test_get_page_size_returns_positive();

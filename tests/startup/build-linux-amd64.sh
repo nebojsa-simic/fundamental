@@ -59,6 +59,6 @@ SOURCES="
 
 # Build
 echo "Building startup tests..."
-$CC $CFLAGS $SOURCES -o "$SCRIPT_DIR/test"
+$CC -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c $CFLAGS $SOURCES -o "$SCRIPT_DIR/test"
 
 echo "Build successful!"

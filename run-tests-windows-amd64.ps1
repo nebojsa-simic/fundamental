@@ -11,6 +11,42 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 $repoRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $testsRoot = Join-Path $repoRoot 'tests'
 
+function Find-PathTool([string]$Name) {
+    $pathValue = $env:PATH
+    if ([string]::IsNullOrEmpty($pathValue)) {
+        return $null
+    }
+    foreach ($rawDir in ($pathValue -split ';')) {
+        $dir = $rawDir.Trim().Trim('"')
+        if ([string]::IsNullOrWhiteSpace($dir)) {
+            continue
+        }
+        foreach ($ext in @('.exe', '.cmd', '.bat', '.com')) {
+            $candidate = Join-Path $dir ($Name + $ext)
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                return $candidate
+            }
+        }
+        $plain = Join-Path $dir $Name
+        if (Test-Path -LiteralPath $plain -PathType Leaf) {
+            return $plain
+        }
+    }
+    return $null
+}
+
+function Test-IsMzExe([string]$File) {
+    try {
+        $stream = [System.IO.File]::OpenRead($File)
+        $b1 = $stream.ReadByte()
+        $b2 = $stream.ReadByte()
+        $stream.Close()
+        return ($b1 -eq 0x4D -and $b2 -eq 0x5A)
+    } catch {
+        return $false
+    }
+}
+
 $gateScript = Join-Path $repoRoot 'check-test-stdlib.ps1'
 $pwshExe = [System.Environment]::ProcessPath
 if ([string]::IsNullOrEmpty($pwshExe)) {
@@ -130,6 +166,28 @@ try {
         try {
             Push-Location -LiteralPath $suiteDir -ErrorAction Stop
             $entered = $true
+            Get-ChildItem -LiteralPath $suiteDir -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                $candidate = $_
+                if ($candidate.Name -ieq 'test.exe') {
+                    return
+                }
+                if ($candidate.Name.EndsWith('.exe', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $isMz = $false
+                    try {
+                        $stream = [System.IO.File]::OpenRead($candidate.FullName)
+                        $b1 = $stream.ReadByte()
+                        $b2 = $stream.ReadByte()
+                        $stream.Close()
+                        if ($b1 -eq 0x4D -and $b2 -eq 0x5A) {
+                            $isMz = $true
+                        }
+                    } catch {
+                    }
+                    if ($isMz) {
+                        Remove-Item -LiteralPath $candidate.FullName -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            }
             Remove-Item -LiteralPath '.\test.exe' -Force -ErrorAction SilentlyContinue
 
             $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -207,6 +265,97 @@ try {
             }
         }
     }
+}
+
+$objdumpTool = Find-PathTool 'objdump'
+$nmTool = Find-PathTool 'nm'
+if ($null -eq $objdumpTool) {
+    Write-Output 'Binary audit skipped: objdump not available (import check)'
+}
+if ($null -eq $nmTool) {
+    Write-Output 'Binary audit skipped: nm not available (symbol check)'
+}
+$allowedDlls = @('kernel32.dll', 'advapi32.dll', 'ws2_32.dll', 'mswsock.dll')
+$binaryViolations = [System.Collections.Generic.List[string]]::new()
+$buildScriptSuites = @($suiteNames | Where-Object {
+    Test-Path -LiteralPath (Join-Path (Join-Path $testsRoot $_) 'build-windows-amd64.bat') -PathType Leaf
+})
+foreach ($suiteName in $buildScriptSuites) {
+    $suiteDir = Join-Path $testsRoot $suiteName
+    $exeFiles = @(Get-ChildItem -LiteralPath $suiteDir -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name.EndsWith('.exe', [System.StringComparison]::OrdinalIgnoreCase) } |
+        Sort-Object Name)
+    foreach ($exeFile in $exeFiles) {
+        if (-not (Test-IsMzExe $exeFile.FullName)) {
+            continue
+        }
+        $rel = "tests/$suiteName/$($exeFile.Name)"
+        if ($null -ne $objdumpTool) {
+            $objOut = @(& $objdumpTool -p $exeFile.FullName 2>$null)
+            foreach ($line in $objOut) {
+                $text = [string]$line
+                if ($text -match '^\s*DLL Name:\s*(\S+)') {
+                    $dll = $Matches[1].Trim().ToLowerInvariant()
+                    if ($allowedDlls -notcontains $dll) {
+                        $binaryViolations.Add("${rel}: disallowed import $dll")
+                    }
+                }
+            }
+        }
+        if ($null -ne $nmTool) {
+            $nmOut = @(& $nmTool $exeFile.FullName 2>$null)
+            $hasCode = $false
+            $hasCli = $false
+            $hasStartup = $false
+            $badSymbols = [System.Collections.Generic.List[string]]::new()
+            foreach ($line in $nmOut) {
+                $text = [string]$line
+                if ([string]::IsNullOrWhiteSpace($text)) {
+                    continue
+                }
+                $parts = @($text.Trim() -split '\s+')
+                $type = ''
+                $sym = ''
+                if ($parts.Count -ge 3) {
+                    $type = $parts[1]
+                    $sym = $parts[2]
+                } elseif ($parts.Count -ge 2) {
+                    $type = $parts[0]
+                    $sym = $parts[1]
+                }
+                if ($type -ceq 'T' -or $type -ceq 't' -or $type -ceq 'W' -or $type -ceq 'w') {
+                    $hasCode = $true
+                    if ($sym -ceq 'cli_main') {
+                        $hasCli = $true
+                    } elseif ($sym -ceq 'mainCRTStartup') {
+                        $hasStartup = $true
+                    } elseif ($sym -ceq 'main' -or $sym -ceq '__tmainCRTStartup' -or
+                              $sym -ceq '__libc_start_main' -or
+                              $sym.StartsWith('__mingw_', [System.StringComparison]::Ordinal)) {
+                        $badSymbols.Add($sym)
+                    }
+                }
+            }
+            if ($hasCode) {
+                if (-not $hasCli) {
+                    $binaryViolations.Add("${rel}: missing defined cli_main")
+                }
+                if (-not $hasStartup) {
+                    $binaryViolations.Add("${rel}: missing defined mainCRTStartup")
+                }
+                foreach ($bad in $badSymbols) {
+                    $binaryViolations.Add("${rel}: forbidden symbol $bad")
+                }
+            }
+        }
+    }
+}
+if ($binaryViolations.Count -gt 0) {
+    foreach ($v in $binaryViolations) {
+        Write-Output "Binary policy violation: $v"
+    }
+    Write-Output 'POLICY FAILURE: test binary audit failed; skipping all suites.'
+    exit 1
 }
 
 $passed = 0

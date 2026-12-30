@@ -218,8 +218,10 @@ static void test_dispatch(void)
 		   "null_input");
 }
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	test_checksums();
 	test_raw();
 	test_zlib();

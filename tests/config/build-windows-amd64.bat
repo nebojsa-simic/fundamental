@@ -57,7 +57,7 @@ set SOURCES=^
 
 REM Build
 echo Building config tests...
-%CC% %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe -ladvapi32
+%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe -ladvapi32 -lkernel32
 
 if %ERRORLEVEL% neq 0 (
     echo Build failed!

@@ -11,4 +11,4 @@ set CONSOLE_DEPS=../../src/console/console.c ../../arch/console/windows-amd64/co
 set OUTPUT=test.exe
 set LIBS=-lkernel32 -ladvapi32
 
-%CC% %CFLAGS% %INCLUDES% %SOURCES% %ARCH_FILES% %DEPENDENCIES% %OTHER_DEPS% %STRING_DEPS% %CONSOLE_DEPS% %LIBS% -o %OUTPUT%
+%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %INCLUDES% %SOURCES% %ARCH_FILES% %DEPENDENCIES% %OTHER_DEPS% %STRING_DEPS% %CONSOLE_DEPS% %LIBS% -o %OUTPUT%

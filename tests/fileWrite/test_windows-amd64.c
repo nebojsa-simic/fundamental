@@ -1,7 +1,3 @@
-#include <unistd.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-
 // Include headers for the fundamental library components
 #include "fundamental/console/console.h"
 #include "fundamental/file/file.h"
@@ -106,21 +102,24 @@ bool read_file_content(const char *path, char **content, size_t *size)
 bool create_test_file(const char *path, const char *content,
 					  size_t content_size)
 {
-	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
-	if (fd == -1)
+	HANDLE handle = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+								FILE_ATTRIBUTE_NORMAL, NULL);
+	if (handle == INVALID_HANDLE_VALUE)
 		return false;
 
+	bool ok = true;
 	if (content_size > 0) {
-		ssize_t written = write(fd, content, content_size);
-		if (written == -1 || (size_t)written != content_size) {
-			close(fd);
-			unlink(path);
-			return false;
-		}
+		DWORD written = 0;
+		if (!WriteFile(handle, content, (DWORD)content_size, &written, NULL) ||
+			(size_t)written != content_size)
+			ok = false;
 	}
 
-	if (close(fd) == -1) {
-		unlink(path);
+	if (!CloseHandle(handle))
+		ok = false;
+
+	if (!ok) {
+		(void)DeleteFileA(path);
 		return false;
 	}
 
@@ -130,7 +129,7 @@ bool create_test_file(const char *path, const char *content,
 // Deletes the test file
 void delete_test_file(const char *path)
 {
-	(void)unlink(path);
+	(void)DeleteFileA(path);
 }
 
 // --- Test Cases for fun_write_memory_to_file ---
@@ -502,7 +501,8 @@ void test_fun_write_memory_to_file_readonly_file()
 	// Create file and make it read-only
 	CHECK_ASSERT(
 		create_test_file(TEST_FILE_PATH, initial_content, initial_size));
-	chmod(TEST_FILE_PATH, S_IRUSR); // Read-only permission
+	CHECK_ASSERT(SetFileAttributesA(TEST_FILE_PATH, FILE_ATTRIBUTE_READONLY) !=
+				 0); // Read-only permission
 
 	MemoryResult mem_res = fun_memory_allocate(new_size);
 	CHECK_ASSERT(mem_res.error.code == 0 && mem_res.value != NULL);
@@ -519,7 +519,8 @@ void test_fun_write_memory_to_file_readonly_file()
 	ASSERT_ERROR(write_res); // Should fail due to read-only permissions
 
 	// Verify original content is unchanged
-	chmod(TEST_FILE_PATH, S_IRUSR | S_IWUSR); // Restore permissions for cleanup
+	CHECK_ASSERT(SetFileAttributesA(TEST_FILE_PATH, FILE_ATTRIBUTE_NORMAL) !=
+				 0); // Restore attributes for cleanup
 	char *file_content;
 	size_t file_size;
 	CHECK_ASSERT(read_file_content(TEST_FILE_PATH, &file_content, &file_size));
@@ -801,8 +802,10 @@ static void test_fun_write_memory_to_file_ring_routes_by_owner()
 
 // --- Main Test Runner ---
 
-int main()
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("Running file write module tests:");
 
 	// Basic functionality tests

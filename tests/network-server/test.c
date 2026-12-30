@@ -845,8 +845,10 @@ void test_udp_null_callback_returns_error()
  * Main
  * ---------------------------------------------------------------- */
 
-int main(void)
+int cli_main(int argc, const char **argv)
 {
+	(void)argc;
+	(void)argv;
 	fun_console_write_line("");
 	fun_console_write_line("--- Network Server Tests ---");
 

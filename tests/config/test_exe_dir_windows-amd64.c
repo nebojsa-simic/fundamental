@@ -126,7 +126,7 @@ static int win_write_text_file(const wchar_t *path, const char *text)
 	return ok;
 }
 
-static void run_exe_dir_child(int argc, char **argv)
+static void run_exe_dir_child(int argc, const char **argv)
 {
 	int passed = 0;
 	int failed = 0;
@@ -137,8 +137,7 @@ static void run_exe_dir_child(int argc, char **argv)
 	fun_arch_set_envp(empty_env);
 	Config config = { 0 };
 	ErrorResult init_error = fun_async_await_result(
-		fun_config_init(&config, EXE_DIR_APP_NAME, argc, (const char **)argv),
-		-1);
+		fun_config_init(&config, EXE_DIR_APP_NAME, argc, argv), -1);
 	int init_ok = fun_error_is_ok(init_error);
 	int greeting_ok = 0;
 	int ini_path_ok = 0;
@@ -327,7 +326,7 @@ static int run_parent_exe_dir_child_scenario(void)
 	return ok;
 }
 
-void fun_test_executable_dir_run(int argc, char **argv, int *passed,
+void fun_test_executable_dir_run(int argc, const char **argv, int *passed,
 								 int *failed)
 {
 	if (argc >= 2 && argv[1] != NULL &&
