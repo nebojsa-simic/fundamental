@@ -19,11 +19,12 @@ typedef enum {
 
 /*
  * Shared UTF-8 fixture-path storage for the suite and both platform seams.
- * Windows worst case: GetTempPathW/GetTempFileNameW render at most 259 wide
- * content units (MAX_PATH 260 including NUL); at most 3 UTF-8 bytes per wide
- * unit gives 777 bytes, plus the NUL terminator = 778 bytes total. That exact
- * worst-case bound is TEST_PLATFORM_FIXTURE_PATH_MIN_CAPACITY; the shared
- * capacity 1024 leaves headroom.
+ * Windows worst case: GetTempPathW plus the generated 11-character fixture
+ * leaf render at most 259 wide content units (MAX_PATH 260 including NUL); at
+ * most 3 UTF-8 bytes per wide unit gives 777 bytes, plus the NUL terminator =
+ * 778 bytes total. That exact worst-case bound is
+ * TEST_PLATFORM_FIXTURE_PATH_MIN_CAPACITY; the shared capacity 1024 leaves
+ * headroom.
  */
 #define TEST_PLATFORM_FIXTURE_PATH_CAPACITY 1024
 #define TEST_PLATFORM_FIXTURE_PATH_MIN_CAPACITY 778

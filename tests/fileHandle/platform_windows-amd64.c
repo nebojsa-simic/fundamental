@@ -140,13 +140,6 @@ static void fixture_remove_directory(const char *path)
 	}
 }
 
-/*
- * Shared fixture-child helper for test_platform_fixture_dir and the probe:
- * create one unique fhdXXXX.tmp directory under root_wide, reject before
- * creating it when its UTF-8 path does not fit capacity, round-trip it through
- * the library Path primitives and copy the rendered path into path_out.
- * unique_wide_out (optional, MAX_PATH units) receives the created wide path.
- */
 /* True when a rendered path preserves a drive or UNC root prefix. */
 static bool fixture_path_root_preserved(const char *path)
 {
@@ -161,52 +154,129 @@ static bool fixture_path_root_preserved(const char *path)
 	return false;
 }
 
+/*
+ * Fixture leaf names keep the 11-character length of the legacy
+ * GetTempFileNameW name ("fhd" + 4 lowercase hex digits + ".tmp") so the path
+ * budgets and PROBE_FIXTURE_SAMPLE remain exact. Each attempt mixes the
+ * process id with the attempt counter; CreateDirectoryW is the atomic
+ * uniqueness check, and a name collision retries with a fresh attempt.
+ */
+#define FIXTURE_LEAF_LENGTH 11
+#define FIXTURE_CREATE_ATTEMPTS 256
+
+static bool fixture_format_leaf(wchar_t *leaf, uint32_t value)
+{
+	char digits[8];
+	if (fun_error_is_error(fun_string_from_int((int64_t)(value & 0xFFFFu), 16,
+											   digits, sizeof digits)
+							   .error))
+		return false;
+	size_t digit_count = (size_t)fun_string_length(digits);
+	if (digit_count > 4)
+		return false;
+	size_t padding = 4 - digit_count;
+	leaf[0] = L'f';
+	leaf[1] = L'h';
+	leaf[2] = L'd';
+	for (size_t i = 0; i < padding; i++)
+		leaf[3 + i] = L'0';
+	for (size_t i = 0; i < digit_count; i++)
+		leaf[3 + padding + i] = (wchar_t)digits[i];
+	leaf[7] = L'.';
+	leaf[8] = L't';
+	leaf[9] = L'm';
+	leaf[10] = L'p';
+	leaf[FIXTURE_LEAF_LENGTH] = L'\0';
+	return true;
+}
+
+static bool fixture_join_leaf(const wchar_t *root_wide, const wchar_t *leaf,
+							  wchar_t *out)
+{
+	size_t position = 0;
+	for (size_t i = 0; root_wide[i] != L'\0'; i++) {
+		if (position + 1 >= MAX_PATH)
+			return false;
+		out[position++] = root_wide[i];
+	}
+	if (position > 0 && out[position - 1] != L'\\') {
+		if (position + 1 >= MAX_PATH)
+			return false;
+		out[position++] = L'\\';
+	}
+	for (size_t i = 0; leaf[i] != L'\0'; i++) {
+		if (position + 1 >= MAX_PATH)
+			return false;
+		out[position++] = leaf[i];
+	}
+	out[position] = L'\0';
+	return true;
+}
+
+/*
+ * Shared fixture-child helper for test_platform_fixture_dir and the probe:
+ * atomically create one unique fhdXXXX.tmp directory under root_wide, reject
+ * before creating it when its UTF-8 path does not fit capacity, round-trip it
+ * through the library Path primitives and copy the rendered path into
+ * path_out. unique_wide_out (optional, MAX_PATH units) receives the created
+ * wide path.
+ */
 static bool fixture_create_child(const wchar_t *root_wide,
 								 wchar_t *unique_wide_out, char *path_out,
 								 size_t capacity)
 {
 	if (capacity > 0 && path_out)
 		path_out[0] = '\0';
-	wchar_t unique_wide[MAX_PATH];
-	if (GetTempFileNameW(root_wide, L"fhd", 0, unique_wide) == 0)
-		return false;
-	if (!DeleteFileW(unique_wide))
-		return false;
-	char unique[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
-	if (!test_seam_wide_to_utf8(unique_wide, unique, sizeof unique))
-		return false;
-	if (fun_string_length(unique) >= capacity)
-		return false;
+	for (unsigned attempt = 0; attempt < FIXTURE_CREATE_ATTEMPTS; attempt++) {
+		wchar_t leaf[FIXTURE_LEAF_LENGTH + 1];
+		uint32_t value = ((uint32_t)GetCurrentProcessId() + attempt) & 0xFFFFu;
+		if (!fixture_format_leaf(leaf, value))
+			return false;
+		wchar_t unique_wide[MAX_PATH];
+		if (!fixture_join_leaf(root_wide, leaf, unique_wide))
+			return false;
+		char unique[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+		if (!test_seam_wide_to_utf8(unique_wide, unique, sizeof unique))
+			return false;
+		if (fun_string_length(unique) >= capacity)
+			return false;
 
-	char scratch[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
-	const char *components[FUN_PATH_MAX_COMPONENTS];
-	Path dir_path;
-	if (!test_seam_path_from_cstr(unique, &dir_path, scratch, sizeof scratch,
-								  components) ||
-		fun_error_is_error(fun_filesystem_create_directory(dir_path)))
-		return false;
-	char rendered[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
-	if (fun_error_is_error(
-			fun_path_to_string(dir_path, rendered, sizeof rendered)) ||
-		!fixture_path_root_preserved(rendered) ||
-		fun_string_compare(rendered, unique) != 0) {
-		(void)fun_filesystem_remove_directory(dir_path);
-		return false;
+		char scratch[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+		const char *components[FUN_PATH_MAX_COMPONENTS];
+		Path dir_path;
+		if (!test_seam_path_from_cstr(unique, &dir_path, scratch,
+									  sizeof scratch, components))
+			return false;
+		if (!CreateDirectoryW(unique_wide, NULL)) {
+			DWORD error = GetLastError();
+			if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS)
+				continue;
+			return false;
+		}
+		char rendered[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
+		if (fun_error_is_error(
+				fun_path_to_string(dir_path, rendered, sizeof rendered)) ||
+			!fixture_path_root_preserved(rendered) ||
+			fun_string_compare(rendered, unique) != 0) {
+			(void)fun_filesystem_remove_directory(dir_path);
+			return false;
+		}
+		if (fun_error_is_error(
+				fun_string_copy(rendered, path_out, capacity).error)) {
+			(void)fun_filesystem_remove_directory(dir_path);
+			if (capacity > 0 && path_out)
+				path_out[0] = '\0';
+			return false;
+		}
+		if (unique_wide_out != NULL) {
+			size_t i = 0;
+			for (; i + 1 < MAX_PATH && unique_wide[i] != L'\0'; i++)
+				unique_wide_out[i] = unique_wide[i];
+			unique_wide_out[i] = L'\0';
+		}
+		return true;
 	}
-	if (fun_error_is_error(
-			fun_string_copy(rendered, path_out, capacity).error)) {
-		(void)fun_filesystem_remove_directory(dir_path);
-		if (capacity > 0 && path_out)
-			path_out[0] = '\0';
-		return false;
-	}
-	if (unique_wide_out != NULL) {
-		size_t i = 0;
-		for (; i + 1 < MAX_PATH && unique_wide[i] != L'\0'; i++)
-			unique_wide_out[i] = unique_wide[i];
-		unique_wide_out[i] = L'\0';
-	}
-	return true;
+	return false;
 }
 
 void test_platform_fixture_dir(char *path_out, size_t capacity)
@@ -309,7 +379,7 @@ void test_platform_cleanup_fixtures(void)
 
 /* U+3042 HIRAGANA LETTER A: 1 UTF-16 code unit, 3 UTF-8 bytes. */
 static const char PROBE_CHAR_UTF8[] = "\xE3\x81\x82";
-/* GetTempFileNameW always appends an 11-character fhdXXXX.tmp name. */
+/* fixture_create_child appends an 11-character fhdXXXX.tmp leaf name. */
 #define PROBE_FIXTURE_SAMPLE "fhdXXXX.tmp"
 
 static bool probe_build_component(char *out, size_t out_size, size_t repeat,
@@ -370,8 +440,6 @@ TestCaseOutcome test_platform_fixture_long_path_probe(char *path_out,
 	char control_path[TEST_PLATFORM_FIXTURE_PATH_CAPACITY] = { 0 };
 	char root_path[TEST_PLATFORM_FIXTURE_PATH_CAPACITY] = { 0 };
 	char fixture_path[TEST_PLATFORM_FIXTURE_PATH_CAPACITY] = { 0 };
-	wchar_t control_wide[MAX_PATH];
-	bool have_control_wide = false;
 
 	char temp_root[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
 	if (!test_seam_get_temp_path_utf8(temp_root, sizeof temp_root))
@@ -382,13 +450,8 @@ TestCaseOutcome test_platform_fixture_long_path_probe(char *path_out,
 
 	/* Precondition (a): a short-ASCII control directory directly under the
 	   temp root proves the root is writable and the path pipeline works. */
-	if (GetTempFileNameW(temp_wide, L"fhl", 0, control_wide) == 0)
-		goto cleanup;
-	have_control_wide = true;
-	if (!DeleteFileW(control_wide))
-		goto cleanup;
-	if (!test_seam_wide_to_utf8(control_wide, control_path,
-								sizeof control_path))
+	if (!fixture_create_child(temp_wide, NULL, control_path,
+							  sizeof control_path))
 		goto cleanup;
 	{
 		char control_scratch[TEST_PLATFORM_FIXTURE_PATH_CAPACITY];
@@ -398,7 +461,6 @@ TestCaseOutcome test_platform_fixture_long_path_probe(char *path_out,
 		if (!test_seam_path_from_cstr(control_path, &control_dir,
 									  control_scratch, sizeof control_scratch,
 									  control_components) ||
-			fun_error_is_error(fun_filesystem_create_directory(control_dir)) ||
 			!probe_render_matches(control_path, &control_dir, rendered,
 								  sizeof rendered) ||
 			fun_error_is_error(fun_filesystem_remove_directory(control_dir)))
@@ -508,8 +570,6 @@ TestCaseOutcome test_platform_fixture_long_path_probe(char *path_out,
 cleanup:
 	fixture_remove_directory(fixture_path);
 	fixture_remove_directory(root_path);
-	if (have_control_wide)
-		(void)DeleteFileW(control_wide);
 	fixture_remove_directory(control_path);
 	return outcome;
 }
