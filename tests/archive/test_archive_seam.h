@@ -43,6 +43,10 @@ bool test_archive_seam_root_fixture_paths(TestArchiveFixtureKind kind,
 /* Unique relative fixture name under the current directory. */
 bool test_archive_seam_relative_fixture_name(char *out, size_t out_size);
 
+/* Unique per-run relative fixture directory name (PID + counter). */
+bool test_archive_seam_unique_relative_dir(const char *prefix, char *out,
+										   size_t out_size);
+
 bool test_archive_seam_append(const char *base, const char *suffix, char *out,
 							  size_t out_size);
 bool test_archive_seam_expected_root(TestArchiveFixtureKind kind, char *out,

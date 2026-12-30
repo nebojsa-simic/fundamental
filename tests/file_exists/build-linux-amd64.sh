@@ -16,6 +16,7 @@ CFLAGS="-I$PROJECT_ROOT/include -I$PROJECT_ROOT/arch/filesystem/linux-amd64 -Wal
 # Source files
 SOURCES="
     $SCRIPT_DIR/test_file_exists.c
+    $SCRIPT_DIR/test_file_exists_seam_linux-amd64.c
     $PROJECT_ROOT/tests/file_fixture_linux-amd64.c
     $PROJECT_ROOT/src/filesystem/file_exists.c
     $PROJECT_ROOT/src/filesystem/directory.c
@@ -28,6 +29,7 @@ SOURCES="
     $PROJECT_ROOT/src/string/stringOperations.c
     $PROJECT_ROOT/src/console/console.c
     $PROJECT_ROOT/arch/console/linux-amd64/console.c
+    $PROJECT_ROOT/src/string/stringConversion.c
 "
 
 # Build

@@ -380,9 +380,26 @@ static void build_extract_fixture(TarBuffer *buffer)
 	add_end(buffer);
 }
 
+static int archive_make_target(char *target, size_t target_size)
+{
+	if (target_size > 0)
+		target[0] = '\0';
+	return test_archive_seam_unique_relative_dir("fun_ar_tmp_", target,
+												 target_size);
+}
+
+static int archive_target_path(const char *target, const char *suffix,
+							   char *out, size_t out_size)
+{
+	if (out_size > 0)
+		out[0] = '\0';
+	return test_archive_seam_append(target, suffix, out, out_size);
+}
+
 static void test_extract_basic(void)
 {
-	test_archive_remove_tree("_tmp");
+	char target[256];
+	archive_make_target(target, sizeof(target));
 	TarBuffer buffer = { 0 };
 	build_extract_fixture(&buffer);
 
@@ -390,49 +407,63 @@ static void test_extract_basic(void)
 	fun_archive_tar_init(&reader, buffer.data, buffer.length);
 	FunArchiveReader generic = fun_archive_tar_reader(&reader);
 
-	FunArchiveExtractOptions options = { .target_directory = "_tmp" };
+	FunArchiveExtractOptions options = { .target_directory = target };
 	FunArchiveStats stats;
 	ErrorResult error = fun_archive_extract(&generic, &options, &stats);
 
 	char content[64];
 	size_t length = 0;
+	char path[512];
 
 	expect(fun_error_is_ok(error), "extract_basic_ok");
 	expect(stats.files == 3 && stats.directories == 1 &&
 			   stats.entries_skipped == 1 && stats.bytes_written == 16,
 		   "extract_stats");
 	expect(
-		test_archive_read_file("_tmp\\out\\a.txt", content, sizeof(content),
-							   &length) &&
+		archive_target_path(target, "out\\a.txt", path, sizeof(path)) &&
+			test_archive_read_file(path, content, sizeof(content), &length) &&
 			length == 5 &&
 			fun_memory_compare((Memory)(content), (Memory)("hello"), 5).value ==
 				0,
 		"extract_file_content");
-	expect(test_archive_read_file("_tmp\\out\\sub\\b.txt", content,
-								  sizeof(content), &length) &&
-			   length == 11 &&
-			   fun_memory_compare((Memory)(content), (Memory)("hello world"),
-								  11)
-					   .value == 0,
-		   "extract_nested_file");
-	expect(test_archive_read_file("_tmp\\out\\empty.txt", content,
-								  sizeof(content), &length) &&
+	expect(
+		archive_target_path(target, "out\\sub\\b.txt", path, sizeof(path)) &&
+			test_archive_read_file(path, content, sizeof(content), &length) &&
+			length == 11 &&
+			fun_memory_compare((Memory)(content), (Memory)("hello world"), 11)
+					.value == 0,
+		"extract_nested_file");
+	expect(archive_target_path(target, "out\\empty.txt", path, sizeof(path)) &&
+			   test_archive_read_file(path, content, sizeof(content),
+									  &length) &&
 			   length == 0,
 		   "extract_empty_file");
-	expect(!test_archive_file_exists("_tmp\\out\\link"),
+	expect(!test_archive_file_exists(
+			   archive_target_path(target, "out\\link", path, sizeof(path)) ?
+				   path :
+				   target),
 		   "extract_skip_symlink");
+	test_archive_remove_tree(target);
 }
 
 static void test_extract_overwrite(void)
 {
-	test_archive_remove_tree("_tmp");
-	int prepared = test_archive_create_directory("_tmp") &&
-				   test_archive_create_directory("_tmp\\out");
+	char target[256];
+	archive_make_target(target, sizeof(target));
+	char path[512];
+	char out_dir[512];
+	int prepared = test_archive_create_directory(target);
+	if (prepared) {
+		prepared =
+			archive_target_path(target, "out", out_dir, sizeof(out_dir)) &&
+			test_archive_create_directory(out_dir);
+	}
 	int wrote = 0;
 	if (prepared) {
 		const char *long_content = "this is much longer than hello";
 		wrote =
-			test_archive_write_fixture("_tmp\\out\\a.txt", long_content,
+			archive_target_path(target, "out\\a.txt", path, sizeof(path)) &&
+			test_archive_write_fixture(path, long_content,
 									   (size_t)fun_string_length(long_content));
 	}
 	expect(prepared && wrote, "extract_overwrite_setup");
@@ -443,19 +474,20 @@ static void test_extract_overwrite(void)
 	fun_archive_tar_init(&reader, buffer.data, buffer.length);
 	FunArchiveReader generic = fun_archive_tar_reader(&reader);
 
-	FunArchiveExtractOptions options = { .target_directory = "_tmp" };
+	FunArchiveExtractOptions options = { .target_directory = target };
 	ErrorResult error = fun_archive_extract(&generic, &options, NULL);
 
 	char content[64];
 	size_t length = 0;
 	expect(fun_error_is_ok(error), "extract_overwrite_ok");
 	expect(
-		test_archive_read_file("_tmp\\out\\a.txt", content, sizeof(content),
-							   &length) &&
+		archive_target_path(target, "out\\a.txt", path, sizeof(path)) &&
+			test_archive_read_file(path, content, sizeof(content), &length) &&
 			length == 5 &&
 			fun_memory_compare((Memory)(content), (Memory)("hello"), 5).value ==
 				0,
 		"extract_overwrite_truncates");
+	test_archive_remove_tree(target);
 }
 
 static bool filter_sub(StringWithLength path, void *context)
@@ -472,7 +504,8 @@ static bool filter_sub(StringWithLength path, void *context)
 
 static void test_extract_filter(void)
 {
-	test_archive_remove_tree("_tmp");
+	char target[256];
+	archive_make_target(target, sizeof(target));
 	TarBuffer buffer = { 0 };
 	build_extract_fixture(&buffer);
 
@@ -480,19 +513,23 @@ static void test_extract_filter(void)
 	fun_archive_tar_init(&reader, buffer.data, buffer.length);
 	FunArchiveReader generic = fun_archive_tar_reader(&reader);
 
-	FunArchiveExtractOptions options = { .target_directory = "_tmp",
+	FunArchiveExtractOptions options = { .target_directory = target,
 										 .filter = filter_sub };
 	FunArchiveStats stats;
 	ErrorResult error = fun_archive_extract(&generic, &options, &stats);
 
+	char path[512];
 	expect(fun_error_is_ok(error), "extract_filter_ok");
 	expect(stats.files == 1 && stats.directories == 0 &&
 			   stats.entries_skipped == 4 && stats.bytes_written == 11,
 		   "extract_filter_stats");
-	expect(!test_archive_file_exists("_tmp\\out\\a.txt"),
+	expect(archive_target_path(target, "out\\a.txt", path, sizeof(path)) &&
+			   !test_archive_file_exists(path),
 		   "extract_filter_excludes");
-	expect(test_archive_file_exists("_tmp\\out\\sub\\b.txt"),
+	expect(archive_target_path(target, "out\\sub\\b.txt", path, sizeof(path)) &&
+			   test_archive_file_exists(path),
 		   "extract_filter_includes");
+	test_archive_remove_tree(target);
 }
 
 static ErrorResult map_strip(StringWithLength alternate, StringWithLength name,
@@ -521,7 +558,8 @@ static ErrorResult map_strip(StringWithLength alternate, StringWithLength name,
 
 static void test_extract_mapper(void)
 {
-	test_archive_remove_tree("_tmp");
+	char target[256];
+	archive_make_target(target, sizeof(target));
 	TarBuffer buffer = { 0 };
 	build_extract_fixture(&buffer);
 
@@ -529,19 +567,26 @@ static void test_extract_mapper(void)
 	fun_archive_tar_init(&reader, buffer.data, buffer.length);
 	FunArchiveReader generic = fun_archive_tar_reader(&reader);
 
-	FunArchiveExtractOptions options = { .target_directory = "_tmp",
+	FunArchiveExtractOptions options = { .target_directory = target,
 										 .map_path = map_strip };
 	FunArchiveStats stats;
 	ErrorResult error = fun_archive_extract(&generic, &options, &stats);
 
+	char path[512];
 	expect(fun_error_is_ok(error), "extract_mapper_ok");
 	expect(stats.files == 3 && stats.directories == 0 &&
 			   stats.entries_skipped == 2 && stats.bytes_written == 16,
 		   "extract_mapper_stats");
-	expect(test_archive_file_exists("_tmp\\a.txt"), "extract_mapper_file");
-	expect(test_archive_file_exists("_tmp\\sub\\b.txt"),
+	expect(archive_target_path(target, "a.txt", path, sizeof(path)) &&
+			   test_archive_file_exists(path),
+		   "extract_mapper_file");
+	expect(archive_target_path(target, "sub\\b.txt", path, sizeof(path)) &&
+			   test_archive_file_exists(path),
 		   "extract_mapper_nested");
-	expect(test_archive_file_exists("_tmp\\empty.txt"), "extract_mapper_empty");
+	expect(archive_target_path(target, "empty.txt", path, sizeof(path)) &&
+			   test_archive_file_exists(path),
+		   "extract_mapper_empty");
+	test_archive_remove_tree(target);
 }
 
 static ErrorResult fail_map(StringWithLength alternate, StringWithLength name,
@@ -558,7 +603,8 @@ static ErrorResult fail_map(StringWithLength alternate, StringWithLength name,
 
 static void test_extract_map_error(void)
 {
-	test_archive_remove_tree("_tmp");
+	char target[256];
+	archive_make_target(target, sizeof(target));
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, "a.txt", NULL, "x", 1);
 	add_end(&buffer);
@@ -566,17 +612,19 @@ static void test_extract_map_error(void)
 	FunArchiveTarReader reader;
 	fun_archive_tar_init(&reader, buffer.data, buffer.length);
 	FunArchiveReader generic = fun_archive_tar_reader(&reader);
-	FunArchiveExtractOptions options = { .target_directory = "_tmp",
+	FunArchiveExtractOptions options = { .target_directory = target,
 										 .map_path = fail_map };
 	ErrorResult error = fun_archive_extract(&generic, &options, NULL);
 	expect(fun_error_is_error(error) &&
 			   error.code == ERROR_CODE_BUFFER_TOO_SMALL,
 		   "extract_map_error");
+	test_archive_remove_tree(target);
 }
 
 static void test_empty_mapped_path(void)
 {
-	test_archive_remove_tree("_tmp");
+	char target[256];
+	archive_make_target(target, sizeof(target));
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, "a.txt", NULL, "x", 1);
 	add_end(&buffer);
@@ -584,19 +632,21 @@ static void test_empty_mapped_path(void)
 	FunArchiveTarReader reader;
 	fun_archive_tar_init(&reader, buffer.data, buffer.length);
 	FunArchiveReader generic = fun_archive_tar_reader(&reader);
-	FunArchiveExtractOptions options = { .target_directory = "_tmp",
+	FunArchiveExtractOptions options = { .target_directory = target,
 										 .map_path = map_strip };
 	FunArchiveStats stats;
 	ErrorResult error = fun_archive_extract(&generic, &options, &stats);
 	expect(fun_error_is_ok(error) && stats.files == 0 &&
 			   stats.entries_skipped == 1,
 		   "extract_empty_mapped_path");
+	test_archive_remove_tree(target);
 }
 
 static void check_unsafe(const char *name, const char *path, const char *data,
 						 size_t size)
 {
-	test_archive_remove_tree("_tmp");
+	char target[256];
+	archive_make_target(target, sizeof(target));
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, path, NULL, data, size);
 	add_end(&buffer);
@@ -604,11 +654,12 @@ static void check_unsafe(const char *name, const char *path, const char *data,
 	FunArchiveTarReader reader;
 	fun_archive_tar_init(&reader, buffer.data, buffer.length);
 	FunArchiveReader generic = fun_archive_tar_reader(&reader);
-	FunArchiveExtractOptions options = { .target_directory = "_tmp" };
+	FunArchiveExtractOptions options = { .target_directory = target };
 	ErrorResult error = fun_archive_extract(&generic, &options, NULL);
 	expect(fun_error_is_error(error) &&
 			   error.code == ERROR_CODE_ARCHIVE_PATH_UNSAFE,
 		   name);
+	test_archive_remove_tree(target);
 }
 
 static void test_unsafe_paths(void)
@@ -620,18 +671,20 @@ static void test_unsafe_paths(void)
 	check_unsafe("unsafe_drive", "C:\\evil.txt", "x", 1);
 	check_unsafe("unsafe_unc", "\\\\server\\share\\evil.txt", "x", 1);
 
-	test_archive_remove_tree("_tmp");
+	char target[256];
+	archive_make_target(target, sizeof(target));
 	TarBuffer buffer = { 0 };
 	add_symlink(&buffer, "../evil-link");
 	add_end(&buffer);
 	FunArchiveTarReader reader;
 	fun_archive_tar_init(&reader, buffer.data, buffer.length);
 	FunArchiveReader generic = fun_archive_tar_reader(&reader);
-	FunArchiveExtractOptions options = { .target_directory = "_tmp" };
+	FunArchiveExtractOptions options = { .target_directory = target };
 	FunArchiveStats stats;
 	ErrorResult error = fun_archive_extract(&generic, &options, &stats);
 	expect(fun_error_is_ok(error) && stats.entries_skipped == 1,
 		   "unsafe_symlink_skipped");
+	test_archive_remove_tree(target);
 }
 
 typedef struct {
@@ -664,38 +717,45 @@ static boolResult fake_next(void *state, FunArchiveEntry *entry)
 
 static void test_generic_reader(void)
 {
-	test_archive_remove_tree("_tmp");
+	char target[256];
+	archive_make_target(target, sizeof(target));
 	static const FunArchiveReaderVTable vtable = { .next = fake_next };
 	FakeReaderState state = { 0 };
 	FunArchiveReader reader = { .vtable = &vtable, .state = &state };
 
-	FunArchiveExtractOptions options = { .target_directory = "_tmp" };
+	FunArchiveExtractOptions options = { .target_directory = target };
 	FunArchiveStats stats;
 	ErrorResult error = fun_archive_extract(&reader, &options, &stats);
 
 	char content[8];
 	size_t length = 0;
+	char path[512];
 	expect(fun_error_is_ok(error), "generic_reader_ok");
 	expect(stats.files == 2 && stats.bytes_written == 3,
 		   "generic_reader_stats");
-	expect(test_archive_read_file("_tmp\\a.txt", content, sizeof(content),
-								  &length) &&
+	expect(archive_target_path(target, "a.txt", path, sizeof(path)) &&
+			   test_archive_read_file(path, content, sizeof(content),
+									  &length) &&
 			   length == 1 && content[0] == 'x',
 		   "generic_reader_first");
-	expect(test_archive_read_file("_tmp\\b.txt", content, sizeof(content),
-								  &length) &&
-			   length == 2 &&
-			   fun_memory_compare((Memory)(content), (Memory)("yy"), 2).value ==
-				   0,
-		   "generic_reader_second");
+	expect(
+		archive_target_path(target, "b.txt", path, sizeof(path)) &&
+			test_archive_read_file(path, content, sizeof(content), &length) &&
+			length == 2 &&
+			fun_memory_compare((Memory)(content), (Memory)("yy"), 2).value == 0,
+		"generic_reader_second");
+	test_archive_remove_tree(target);
 }
 
 static void test_create_file(void)
 {
-	test_archive_remove_tree("_tmp_cf");
-	test_archive_create_directory("_tmp_cf");
+	char target[256];
+	char path_text[512];
+	test_archive_seam_unique_relative_dir("fun_ar_cf_", target, sizeof(target));
+	test_archive_create_directory(target);
+	archive_target_path(target, "file.txt", path_text, sizeof(path_text));
 
-	char buffer[64];
+	char buffer[256];
 	const char *components[FUN_PATH_MAX_COMPONENTS];
 	Path path = { .components = components,
 				  .count = 0,
@@ -704,33 +764,40 @@ static void test_create_file(void)
 				  .root = NULL };
 
 	ErrorResult converted =
-		fun_path_from_cstr("_tmp_cf\\file.txt", buffer, sizeof(buffer), &path);
+		fun_path_from_cstr(path_text, buffer, sizeof(buffer), &path);
 	expect(fun_error_is_ok(converted), "create_file_path");
 
-	test_archive_write_fixture("_tmp_cf\\file.txt", "content", 7);
+	test_archive_write_fixture(path_text, "content", 7);
 
 	ErrorResult created = fun_filesystem_create_file(path);
 	char content[16];
 	size_t length = 0;
 	expect(fun_error_is_ok(created), "create_file_truncates");
-	expect(test_archive_read_file("_tmp_cf\\file.txt", content, sizeof(content),
+	expect(test_archive_read_file(path_text, content, sizeof(content),
 								  &length) &&
 			   length == 0,
 		   "create_file_empty");
 
+	char missing_target[256];
+	char missing_text[512];
+	missing_target[0] = '\0';
+	test_archive_seam_unique_relative_dir("fun_ar_cfmiss_", missing_target,
+										  sizeof(missing_target));
+	archive_target_path(missing_target, "file.txt", missing_text,
+						sizeof(missing_text));
 	Path missing = { .components = components,
 					 .count = 0,
 					 .is_absolute = false,
 					 .capacity = FUN_PATH_MAX_COMPONENTS,
 					 .root = NULL };
-	ErrorResult missing_converted = fun_path_from_cstr(
-		"_tmp_cf_missing\\file.txt", buffer, sizeof(buffer), &missing);
+	ErrorResult missing_converted =
+		fun_path_from_cstr(missing_text, buffer, sizeof(buffer), &missing);
 	ErrorResult missing_result = fun_filesystem_create_file(missing);
 	expect(fun_error_is_ok(missing_converted) &&
 			   fun_error_is_error(missing_result),
 		   "create_file_missing_parent");
 
-	test_archive_remove_tree("_tmp_cf");
+	test_archive_remove_tree(target);
 }
 
 static void test_pax_malformed(void)
@@ -753,7 +820,8 @@ static void test_pax_malformed(void)
 
 static void test_hardlink_skipped(void)
 {
-	test_archive_remove_tree("_tmp");
+	char target[256];
+	archive_make_target(target, sizeof(target));
 	TarBuffer buffer = { 0 };
 	add_hardlink(&buffer, "link.txt");
 	add_end(&buffer);
@@ -761,19 +829,23 @@ static void test_hardlink_skipped(void)
 	FunArchiveTarReader reader;
 	fun_archive_tar_init(&reader, buffer.data, buffer.length);
 	FunArchiveReader generic = fun_archive_tar_reader(&reader);
-	FunArchiveExtractOptions options = { .target_directory = "_tmp" };
+	FunArchiveExtractOptions options = { .target_directory = target };
 	FunArchiveStats stats;
 	ErrorResult error = fun_archive_extract(&generic, &options, &stats);
 
+	char path[512];
 	expect(fun_error_is_ok(error) && stats.files == 0 &&
 			   stats.entries_skipped == 1 &&
-			   !test_archive_file_exists("_tmp\\link.txt"),
+			   archive_target_path(target, "link.txt", path, sizeof(path)) &&
+			   !test_archive_file_exists(path),
 		   "hardlink_skipped");
+	test_archive_remove_tree(target);
 }
 
 static void test_default_alternate(void)
 {
-	test_archive_remove_tree("_tmp");
+	char target[256];
+	archive_make_target(target, sizeof(target));
 	uint8_t record[128];
 	size_t record_length = pax_record(record, "path", "pax/name.txt");
 
@@ -785,14 +857,18 @@ static void test_default_alternate(void)
 	FunArchiveTarReader reader;
 	fun_archive_tar_init(&reader, buffer.data, buffer.length);
 	FunArchiveReader generic = fun_archive_tar_reader(&reader);
-	FunArchiveExtractOptions options = { .target_directory = "_tmp" };
+	FunArchiveExtractOptions options = { .target_directory = target };
 	ErrorResult error = fun_archive_extract(&generic, &options, NULL);
 
+	char path[512];
 	expect(fun_error_is_ok(error), "default_alternate_ok");
-	expect(test_archive_file_exists("_tmp\\pax\\name.txt"),
+	expect(archive_target_path(target, "pax\\name.txt", path, sizeof(path)) &&
+			   test_archive_file_exists(path),
 		   "default_alternate_used");
-	expect(!test_archive_file_exists("_tmp\\short.txt"),
+	expect(archive_target_path(target, "short.txt", path, sizeof(path)) &&
+			   !test_archive_file_exists(path),
 		   "default_alternate_header_ignored");
+	test_archive_remove_tree(target);
 }
 
 static bool reject_all(StringWithLength path, void *context)
@@ -804,7 +880,8 @@ static bool reject_all(StringWithLength path, void *context)
 
 static void test_unsafe_filtered(void)
 {
-	test_archive_remove_tree("_tmp");
+	char target[256];
+	archive_make_target(target, sizeof(target));
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, "../evil.txt", NULL, "x", 1);
 	add_end(&buffer);
@@ -812,12 +889,13 @@ static void test_unsafe_filtered(void)
 	FunArchiveTarReader reader;
 	fun_archive_tar_init(&reader, buffer.data, buffer.length);
 	FunArchiveReader generic = fun_archive_tar_reader(&reader);
-	FunArchiveExtractOptions options = { .target_directory = "_tmp",
+	FunArchiveExtractOptions options = { .target_directory = target,
 										 .filter = reject_all };
 	FunArchiveStats stats;
 	ErrorResult error = fun_archive_extract(&generic, &options, &stats);
 	expect(fun_error_is_ok(error) && stats.entries_skipped == 1,
 		   "unsafe_filtered_skipped");
+	test_archive_remove_tree(target);
 }
 
 static int archive_make_path(const char *text, char *scratch,
@@ -1182,13 +1260,17 @@ static void test_create_file_invalid_shapes(void)
 	}
 
 	if (test_archive_seam_hooks_supported()) {
-		const char *rootless_comps[] = { "fun_ar_unresolved_dir", "leaf" };
+		char unresolved[128];
+		unresolved[0] = '\0';
+		test_archive_seam_unique_relative_dir("fun_ar_unresolved_", unresolved,
+											  sizeof(unresolved));
+		const char *rootless_comps[] = { unresolved, "leaf" };
 		Path rootless = { rootless_comps, 2, true, 2, NULL };
 		test_archive_seam_set_current_root_failure(true);
 		ErrorResult failed = fun_filesystem_create_file(rootless);
 		test_archive_seam_reset_hooks();
 		expect(failed.code == ERROR_CODE_PATH_INVALID &&
-				   !test_archive_seam_native_exists("fun_ar_unresolved_dir"),
+				   !test_archive_seam_native_exists(unresolved),
 			   "create_file_unresolved_current_root");
 	}
 }
@@ -1218,10 +1300,6 @@ int cli_main(int argc, const char **argv)
 	test_create_file_targets();
 	test_create_file_rootless_cwd();
 	test_create_file_invalid_shapes();
-
-	test_archive_remove_tree("_tmp");
-	test_archive_remove_tree("_tmp_cf");
-	test_archive_remove_tree("_tmp_cf_missing");
 
 	fun_console_flush();
 	return g_failures ? 1 : 0;

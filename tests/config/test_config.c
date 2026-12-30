@@ -928,11 +928,53 @@ static void test_config_has_does_not_return_value(void)
  * INI enumeration tests
  * ------------------------------------------------------------------ */
 
-/* Unique app names so fixtures cannot affect other config tests */
-#define INI_FIXTURE_APP "cfgenumfixture"
-#define CFG_WRITE_FIXTURE_APP "cfgwritefixture"
-#define CFG_MISSING_FIXTURE_APP "cfgmissingfixture"
-#define INI_FIXTURE_MAX_PATH (CONFIG_PATH_MAX + 32)
+/* Fixture app names are suffixed with the process id so concurrent suite runs
+ * never share the INI files written next to the test binary. */
+#define FIXTURE_APP_SLOTS 160
+static char g_fixture_app_names[FIXTURE_APP_SLOTS][64];
+static const char *g_fixture_app_bases[FIXTURE_APP_SLOTS];
+static unsigned g_fixture_app_count;
+
+static const char *fixture_app(const char *base)
+{
+	if (base == NULL)
+		return base;
+	for (unsigned i = 0; i < g_fixture_app_count; i++) {
+		if (fun_string_compare(g_fixture_app_bases[i], base) == 0)
+			return g_fixture_app_names[i];
+	}
+	if (g_fixture_app_count >= FIXTURE_APP_SLOTS)
+		return base;
+	char pid_text[32];
+	if (fun_error_is_error(
+			fun_string_from_int((int64_t)fun_test_ini_write_current_pid(), 10,
+								pid_text, sizeof(pid_text))
+				.error))
+		return base;
+	unsigned slot = g_fixture_app_count;
+	StringTemplateParam params[] = {
+		{ "base", { .stringValue = base } },
+		{ "pid", { .stringValue = pid_text } },
+	};
+	voidResult templated = fun_string_template(
+		"${base}_${pid}", params, 2, g_fixture_app_names[slot],
+		sizeof(g_fixture_app_names[slot]));
+	if (fun_error_is_error(templated.error))
+		return base;
+	g_fixture_app_bases[slot] = base;
+	g_fixture_app_count++;
+	return g_fixture_app_names[slot];
+}
+
+/* Unique app names so fixtures cannot affect other config tests or concurrent
+ * suite processes. */
+#define INI_FIXTURE_APP fixture_app("cfgenumfixture")
+#define CFG_WRITE_FIXTURE_APP fixture_app("cfgwritefixture")
+#define CFG_MISSING_FIXTURE_APP fixture_app("cfgmissingfixture")
+#define INI_FIXTURE_MAX_PATH (CONFIG_PATH_MAX + 64)
+
+static void test_build_env_name(const char *app_name, const char *key,
+								char *out);
 
 /* Build the fixture path next to the test binary (where config looks) */
 static int ini_fixture_path_for(const char *app, char *out, size_t out_size)
@@ -1091,7 +1133,9 @@ static void test_config_for_each_ini_matches_fixture(void)
 static void test_config_for_each_ini_excludes_cli_and_env(void)
 {
 	init_mock_env();
-	set_mock_env("CFGENUMFIXTURE_ENV_ONLY", "from-env");
+	char env_name[256];
+	test_build_env_name(INI_FIXTURE_APP, "env_only", env_name);
+	set_mock_env(env_name, "from-env");
 	fun_arch_set_envp(mock_env);
 
 	const char *argv[] = { "prog", "--config:cli.only=from-cli" };
@@ -2176,7 +2220,7 @@ static bool test_fixed_exe_dir(char *out_dir, size_t buf_size, void *context);
 
 static void test_config_set_ini_without_ini_path(void)
 {
-	const char *app = "cfgnopathfixture";
+	const char *app = fixture_app("cfgnopathfixture");
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
 	remove_ini_fixture_for(app);
@@ -2498,8 +2542,8 @@ static void test_config_ini_load_symlink_no_follow(void)
 {
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
-	const char *app = "cfgloadsymlink";
-	const char *victim_app = "cfgloadsymlinkvictim";
+	const char *app = fixture_app("cfgloadsymlink");
+	const char *victim_app = fixture_app("cfgloadsymlinkvictim");
 	if (!fun_test_ini_write_can_symlink()) {
 		print_skip("test_config_ini_load_symlink_no_follow "
 				   "(symlink privilege unavailable)");
@@ -4440,12 +4484,13 @@ static void test_config_env_prefix_sanitised(void)
 
 static void test_config_identity_traversal_ini_not_loaded(void)
 {
+	const char *traversal = fixture_app("../cfgtraversalfixture");
 	init_mock_env();
-	set_mock_env("FUNDAMENTAL_APP_NAME", "../cfgtraversalfixture");
+	set_mock_env("FUNDAMENTAL_APP_NAME", traversal);
 	fun_arch_set_envp(mock_env);
 
-	int fixture_ok = write_ini_fixture_content_for("../cfgtraversalfixture",
-												   "traversal.only = leaked\n");
+	int fixture_ok =
+		write_ini_fixture_content_for(traversal, "traversal.only = leaked\n");
 	Config cfg = { 0 };
 	ErrorResult err = test_config_init(&cfg, NULL, 0, NULL);
 	int ok = 0;
@@ -4455,7 +4500,7 @@ static void test_config_identity_traversal_ini_not_loaded(void)
 	}
 	if (fun_error_is_ok(err))
 		fun_config_destroy(&cfg);
-	remove_ini_fixture_for("../cfgtraversalfixture");
+	remove_ini_fixture_for(traversal);
 	print_result("test_config_identity_traversal_ini_not_loaded", ok);
 }
 
@@ -4843,7 +4888,7 @@ static int test_config_is_zeroed(const Config *cfg)
 
 static void test_config_env_pool_pressure_uses_env_not_ini(void)
 {
-	const char *app = "cfgenvpressure";
+	const char *app = fixture_app("cfgenvpressure");
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
 
@@ -4851,12 +4896,14 @@ static void test_config_env_pool_pressure_uses_env_not_ini(void)
 	test_fill_repeat(fill_val, 900, 'e');
 	for (int i = 0; i < 12; i++) {
 		char key[32];
-		char env_key[64];
+		char env_key[128];
 		cfg_join_int(key, sizeof(key), "fill", i, "");
-		cfg_join_int(env_key, sizeof(env_key), "CFGENVPRESSURE_FILL", i, "");
+		test_build_env_name(app, key, env_key);
 		set_mock_env(env_key, fill_val);
 	}
-	set_mock_env("CFGENVPRESSURE_TARGET", "env_value");
+	char target_env[128];
+	test_build_env_name(app, "target", target_env);
+	set_mock_env(target_env, "env_value");
 	int fixture_ok = write_ini_fixture_content_for(app, "target = ini_value\n");
 
 	Config cfg = { 0 };
@@ -4887,7 +4934,7 @@ static void test_config_env_pool_pressure_uses_env_not_ini(void)
 
 static void test_config_cli_pool_pressure_keeps_target(void)
 {
-	const char *app = "cfgclipressure";
+	const char *app = fixture_app("cfgclipressure");
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
 
@@ -5222,7 +5269,7 @@ static void test_config_app_name_filename_bound(void)
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
 
-	const char *short_app = "cfgshortfixture";
+	const char *short_app = fixture_app("cfgshortfixture");
 	int fixture_ok =
 		write_ini_fixture_content_for(short_app, "key = from-ini\n");
 	Config short_cfg = { 0 };
@@ -6339,7 +6386,7 @@ static void lazy_build_restart_sequence(ConfigIniChangeStamp seq[14],
 
 static void test_config_lazy_deferred_open_deleted(void)
 {
-	const char *app = "cfglazydeleted";
+	const char *app = fixture_app("cfglazydeleted");
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
 	int ok = lazy_prepare_app(app, "early = from-init\n", &cfg, &init_err);
@@ -6363,7 +6410,7 @@ static void test_config_lazy_deferred_open_deleted(void)
 
 static void test_config_lazy_atomic_replace_before_open(void)
 {
-	const char *app = "cfglazyreplace";
+	const char *app = fixture_app("cfglazyreplace");
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
 	int ok = lazy_prepare_app(app, "value = old\n", &cfg, &init_err);
@@ -6425,7 +6472,7 @@ static void test_config_lazy_cli_env_hit_skips_unreadable(void)
 
 static void test_config_lazy_resumable_chunks_crlf_split(void)
 {
-	const char *app = "cfglazychunk";
+	const char *app = fixture_app("cfglazychunk");
 	const char *line = "splitkey = splitval\r\n";
 	const char *suffix = "after = ok\n";
 	size_t filler = 4076; /* '\r' lands on byte 4095, '\n' on byte 4096 */
@@ -6466,7 +6513,7 @@ static void test_config_lazy_resumable_chunks_crlf_split(void)
 
 static void test_config_lazy_duplicate_first_wins_chunks(void)
 {
-	const char *app = "cfglazydupchunks";
+	const char *app = fixture_app("cfglazydupchunks");
 	char *content =
 		lazy_build_gap_content("dup = first\n", 6144, "dup = second\n");
 	Config cfg = { 0 };
@@ -6493,8 +6540,8 @@ static void test_config_lazy_duplicate_first_wins_chunks(void)
 
 static void test_config_lazy_absent_missing_and_directory(void)
 {
-	const char *missing_app = "cfglazyabsentmissing";
-	const char *dir_app = "cfglazyabsentdir";
+	const char *missing_app = fixture_app("cfglazyabsentmissing");
+	const char *dir_app = fixture_app("cfglazyabsentdir");
 	Config missing_cfg = { 0 };
 	ErrorResult missing_err = { 0 };
 	remove_ini_fixture_for(missing_app);
@@ -6550,8 +6597,8 @@ static void test_config_lazy_absent_symlink(void)
 				   "(symlink privilege unavailable)");
 		return;
 	}
-	const char *app = "cfglazyabsentlink";
-	const char *victim = "cfglazyvictim";
+	const char *app = fixture_app("cfglazyabsentlink");
+	const char *victim = fixture_app("cfglazyvictim");
 	char link_path[LAZY_TEST_MAX_PATH];
 	char victim_path[LAZY_TEST_MAX_PATH];
 	int ok = ini_fixture_path_for(app, link_path, sizeof(link_path)) &&
@@ -6631,7 +6678,7 @@ static void test_config_lazy_unreadable_sticky_and_drain(void)
 
 static void test_config_lazy_cached_hit_ignores_sticky(void)
 {
-	const char *app = "cfglazycachedsticky";
+	const char *app = fixture_app("cfglazycachedsticky");
 	fun_config_test_reset_ini_seams();
 	char *content =
 		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
@@ -6668,7 +6715,7 @@ static void test_config_lazy_cached_hit_ignores_sticky(void)
 
 static void test_config_lazy_cached_mismatch_reset_miss(void)
 {
-	const char *app = "cfglazycachedreset";
+	const char *app = fixture_app("cfglazycachedreset");
 	fun_config_test_reset_ini_seams();
 	char *content =
 		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
@@ -6705,7 +6752,7 @@ static void test_config_lazy_cached_mismatch_reset_miss(void)
 
 static void test_config_lazy_stream_alloc_failure_retried(void)
 {
-	const char *app = "cfglazystreamalloc";
+	const char *app = fixture_app("cfglazystreamalloc");
 	fun_config_test_reset_ini_seams();
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
@@ -6730,7 +6777,7 @@ static void test_config_lazy_stream_alloc_failure_retried(void)
 
 static void test_config_lazy_entry_alloc_failure_sticky(void)
 {
-	const char *app = "cfglazyentrysticky";
+	const char *app = fixture_app("cfglazyentrysticky");
 	fun_config_test_reset_ini_seams();
 	char *content =
 		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
@@ -6772,7 +6819,7 @@ static void test_config_lazy_entry_alloc_failure_sticky(void)
 
 static void test_config_lazy_open_time_stamp_failure(void)
 {
-	const char *app = "cfglazystampopen";
+	const char *app = fixture_app("cfglazystampopen");
 	fun_config_test_reset_ini_seams();
 	ErrorResult seam_err =
 		fun_error_result(ERROR_CODE_FILE_IO_FAILED, "seam open stamp failure");
@@ -6835,7 +6882,7 @@ static void test_config_lazy_open_time_stamp_failure(void)
 
 static void test_config_lazy_guard_stamp_query_failure(void)
 {
-	const char *app = "cfglazystampguard";
+	const char *app = fixture_app("cfglazystampguard");
 	fun_config_test_reset_ini_seams();
 	ErrorResult seam_err =
 		fun_error_result(ERROR_CODE_FILE_IO_FAILED, "seam guard stamp failure");
@@ -6923,7 +6970,7 @@ static void test_config_lazy_guard_stamp_query_failure(void)
 
 static void test_config_lazy_reinit_clears_sticky(void)
 {
-	const char *app = "cfglazyreinit";
+	const char *app = fixture_app("cfglazyreinit");
 	fun_config_test_reset_ini_seams();
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
@@ -6966,7 +7013,7 @@ static void test_config_lazy_reinit_clears_sticky(void)
 
 static void test_config_lazy_basic_destroy_closes_handle(void)
 {
-	const char *app = "cfglazydestroybasic";
+	const char *app = fixture_app("cfglazydestroybasic");
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
 	int ok = lazy_prepare_app(app, "k = v\n", &cfg, &init_err);
@@ -6988,7 +7035,7 @@ static void test_config_lazy_basic_destroy_closes_handle(void)
 
 static void test_config_lazy_set_ini_zero_stream(void)
 {
-	const char *app = "cfglazysetnostream";
+	const char *app = fixture_app("cfglazysetnostream");
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
 	int ok = lazy_prepare_app(app, "k = old\n", &cfg, &init_err);
@@ -7008,9 +7055,9 @@ static void test_config_lazy_set_ini_zero_stream(void)
 
 static void test_config_lazy_set_ini_stop_vs_drain(void)
 {
-	const char *stop_app = "cfglazysetstop";
-	const char *has_app = "cfglazysethas";
-	const char *walk_app = "cfglazysetwalk";
+	const char *stop_app = fixture_app("cfglazysetstop");
+	const char *has_app = fixture_app("cfglazysethas");
+	const char *walk_app = fixture_app("cfglazysetwalk");
 	char *content =
 		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
 	int ok = content != NULL;
@@ -7098,7 +7145,7 @@ static void test_config_lazy_set_ini_stop_vs_drain(void)
 
 static void test_config_lazy_set_ini_failed_write_untouched(void)
 {
-	const char *app = "cfglazysetfailed";
+	const char *app = fixture_app("cfglazysetfailed");
 	char *content =
 		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
 	Config cfg = { 0 };
@@ -7134,7 +7181,7 @@ static void test_config_lazy_set_ini_failed_write_untouched(void)
 
 static void test_config_lazy_set_ini_absence_snapshot_stale(void)
 {
-	const char *app = "cfglazysetabsent";
+	const char *app = fixture_app("cfglazysetabsent");
 	remove_ini_fixture_for(app);
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
@@ -7168,7 +7215,7 @@ static void test_config_lazy_set_ini_absence_snapshot_stale(void)
 
 static void test_config_lazy_post_write_inplace_undetected(void)
 {
-	const char *app = "cfglazywritepost";
+	const char *app = fixture_app("cfglazywritepost");
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
 	int ok = lazy_prepare_app(app, "k = v1\n", &cfg, &init_err);
@@ -7209,8 +7256,8 @@ static void test_config_lazy_post_write_inplace_undetected(void)
 
 static void test_config_lazy_set_ini_clears_sticky(void)
 {
-	const char *inc_app = "cfglazysetstickyinc";
-	const char *comp_app = "cfglazysetstickycomp";
+	const char *inc_app = fixture_app("cfglazysetstickyinc");
+	const char *comp_app = fixture_app("cfglazysetstickycomp");
 	char *content =
 		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
 	int ok = content != NULL;
@@ -7291,7 +7338,7 @@ static void test_config_lazy_set_ini_close_failure_branches(void)
 		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
 	int ok = content != NULL;
 
-	const char *leave_app = "cfglazycloseopen";
+	const char *leave_app = fixture_app("cfglazycloseopen");
 	Config leave = { 0 };
 	ErrorResult leave_init = { 0 };
 	if (ok)
@@ -7328,7 +7375,7 @@ static void test_config_lazy_set_ini_close_failure_branches(void)
 		fun_config_destroy(&leave);
 	remove_ini_fixture_for(leave_app);
 
-	const char *reset_app = "cfglazyclosereset";
+	const char *reset_app = fixture_app("cfglazyclosereset");
 	Config reset_cfg = { 0 };
 	ErrorResult reset_init = { 0 };
 	if (ok)
@@ -7365,7 +7412,7 @@ static void test_config_lazy_set_ini_close_failure_branches(void)
 
 static void test_config_lazy_guard_inplace_refresh(void)
 {
-	const char *app = "cfglazyinplace";
+	const char *app = fixture_app("cfglazyinplace");
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
 	int ok =
@@ -7389,7 +7436,7 @@ static void test_config_lazy_guard_inplace_refresh(void)
 
 static void test_config_lazy_guard_large_shift(void)
 {
-	const char *app = "cfglazyguardshift";
+	const char *app = fixture_app("cfglazyguardshift");
 	char *before =
 		lazy_build_gap_content("first = one\n", 6144, "late = old\n");
 	char *after =
@@ -7419,7 +7466,7 @@ static void test_config_lazy_guard_large_shift(void)
 
 static void test_config_lazy_guard_atomic_replace_snapshot(void)
 {
-	const char *app = "cfglazyatomic";
+	const char *app = fixture_app("cfglazyatomic");
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
 	int ok = lazy_prepare_app(app, "key = old\n", &cfg, &init_err);
@@ -7455,7 +7502,7 @@ static void test_config_lazy_guard_atomic_replace_snapshot(void)
 
 static void test_config_lazy_guard_retired_pointers(void)
 {
-	const char *app = "cfglazyretired";
+	const char *app = fixture_app("cfglazyretired");
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
 	int ok =
@@ -7491,7 +7538,7 @@ static void test_config_lazy_guard_retired_pointers(void)
 
 static void test_config_lazy_guard_reset_alloc_failure(void)
 {
-	const char *app = "cfglazyresetfail";
+	const char *app = fixture_app("cfglazyresetfail");
 	fun_config_test_reset_ini_seams();
 	ErrorResult perm_err = ERROR_RESULT_PERMISSION_DENIED;
 	ErrorResult alloc_err = fun_error_result(
@@ -7543,7 +7590,7 @@ static void test_config_lazy_guard_reset_alloc_failure(void)
 
 static void test_config_lazy_guard_external_change_clears_sticky(void)
 {
-	const char *app = "cfglazygclear";
+	const char *app = fixture_app("cfglazygclear");
 	fun_config_test_reset_ini_seams();
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
@@ -7580,7 +7627,7 @@ static void test_config_lazy_guard_external_change_clears_sticky(void)
 
 static void test_config_lazy_guard_restart_bound(void)
 {
-	const char *app = "cfglazyrestart";
+	const char *app = fixture_app("cfglazyrestart");
 	char *content =
 		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
 	int ok = content != NULL;
@@ -7691,7 +7738,7 @@ static void test_config_lazy_destroy_close_branches(void)
 	ErrorResult reset_err = fun_error_result(ERROR_CODE_FILE_IO_FAILED,
 											 "seam destroy close after reset");
 
-	const char *leave_app = "cfglazydestroyleave";
+	const char *leave_app = fixture_app("cfglazydestroyleave");
 	Config leave = { 0 };
 	ErrorResult leave_init = { 0 };
 	int ok = lazy_prepare_app(leave_app, "key = old\n", &leave, &leave_init);
@@ -7722,7 +7769,7 @@ static void test_config_lazy_destroy_close_branches(void)
 	}
 	remove_ini_fixture_for(leave_app);
 
-	const char *reset_app = "cfglazydestroyreset";
+	const char *reset_app = fixture_app("cfglazydestroyreset");
 	Config reset_cfg = { 0 };
 	ErrorResult reset_init = { 0 };
 	if (ok)
@@ -7759,8 +7806,8 @@ static void test_config_lazy_destroy_close_branches(void)
 
 static void test_config_lazy_final_flush_entry_alloc_failure(void)
 {
-	const char *eof_app = "cfglazyfinalflush";
-	const char *cap_app = "cfglazyfinalcap";
+	const char *eof_app = fixture_app("cfglazyfinalflush");
+	const char *cap_app = fixture_app("cfglazyfinalcap");
 	fun_config_test_reset_ini_seams();
 	Config eof_cfg = { 0 };
 	ErrorResult eof_init = { 0 };
@@ -7841,8 +7888,8 @@ static void test_config_lazy_final_flush_entry_alloc_failure(void)
 
 static void test_config_lazy_stream_alloc_failure_drain_accessors(void)
 {
-	const char *has_app = "cfglazystreamhas";
-	const char *walk_app = "cfglazystreamwalk";
+	const char *has_app = fixture_app("cfglazystreamhas");
+	const char *walk_app = fixture_app("cfglazystreamwalk");
 	fun_config_test_reset_ini_seams();
 	int ok = 1;
 
@@ -7910,8 +7957,8 @@ static void test_config_lazy_stream_alloc_failure_drain_accessors(void)
 
 static void test_config_lazy_drain_stream_read_failure_sticky(void)
 {
-	const char *has_app = "cfglazydrainreadhas";
-	const char *walk_app = "cfglazydrainreadwalk";
+	const char *has_app = fixture_app("cfglazydrainreadhas");
+	const char *walk_app = fixture_app("cfglazydrainreadwalk");
 	fun_config_test_reset_ini_seams();
 	ErrorResult read_err = fun_error_result(ERROR_CODE_PERMISSION_DENIED,
 											"seam drain read failure");
@@ -7968,8 +8015,8 @@ static void test_config_lazy_drain_stream_read_failure_sticky(void)
 
 static void test_config_lazy_drain_entry_alloc_failure_sticky(void)
 {
-	const char *has_app = "cfglazydrainenthas";
-	const char *walk_app = "cfglazydrainentwalk";
+	const char *has_app = fixture_app("cfglazydrainenthas");
+	const char *walk_app = fixture_app("cfglazydrainentwalk");
 	fun_config_test_reset_ini_seams();
 	ErrorResult entry_err = fun_error_result(
 		ERROR_CODE_MEMORY_ALLOCATION_FAILED, "seam drain entry alloc failure");
@@ -8036,7 +8083,7 @@ static void test_config_lazy_drain_entry_alloc_failure_sticky(void)
 
 static void test_config_lazy_guard_retired_pairs_alloc_failure(void)
 {
-	const char *app = "cfglazyresetpairs";
+	const char *app = fixture_app("cfglazyresetpairs");
 	fun_config_test_reset_ini_seams();
 	ErrorResult perm_err = ERROR_RESULT_PERMISSION_DENIED;
 	ErrorResult alloc_err =
@@ -8134,7 +8181,7 @@ static bool lazy_snapshot_reentrant_visitor(String key, String value,
 
 static void test_config_lazy_for_each_snapshot_reentrant_reset(void)
 {
-	const char *app = "cfglazysnapshot";
+	const char *app = fixture_app("cfglazysnapshot");
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
 	int ok =
@@ -8160,7 +8207,7 @@ static void test_config_lazy_for_each_snapshot_reentrant_reset(void)
 
 static void test_config_lazy_for_each_snapshot_alloc_failure(void)
 {
-	const char *app = "cfglazysnapshotalloc";
+	const char *app = fixture_app("cfglazysnapshotalloc");
 	fun_config_test_reset_ini_seams();
 	ErrorResult alloc_err = fun_error_result(
 		ERROR_CODE_MEMORY_ALLOCATION_FAILED, "seam snapshot alloc failure");
@@ -8209,7 +8256,7 @@ static void test_config_lazy_for_each_snapshot_alloc_failure(void)
 
 static void test_config_lazy_for_each_snapshot_overflow(void)
 {
-	const char *app = "cfglazysnapshotoverflow";
+	const char *app = fixture_app("cfglazysnapshotoverflow");
 	fun_config_test_reset_ini_seams();
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
@@ -9375,7 +9422,7 @@ static void test_config_remove_ini_metadata_preserved(void)
 
 static void test_config_lazy_remove_ini_zero_stream_and_stale(void)
 {
-	const char *app = "cfglazyrmsingle";
+	const char *app = fixture_app("cfglazyrmsingle");
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
 	int ok = lazy_prepare_app(app, "keep = yes\n", &cfg, &init_err);
@@ -9424,7 +9471,7 @@ static void test_config_lazy_remove_ini_zero_stream_and_stale(void)
 
 static void test_config_lazy_remove_ini_incomplete_reopen(void)
 {
-	const char *app = "cfglazyrmreopen";
+	const char *app = fixture_app("cfglazyrmreopen");
 	char *content =
 		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
 	Config cfg = { 0 };
@@ -9462,7 +9509,7 @@ static void test_config_lazy_remove_ini_sticky_clear(void)
 	int ok = content != NULL;
 
 	/* Incomplete cache with sticky error: no-match remove clears sticky. */
-	const char *inc_app = "cfglazyrmstickyinc";
+	const char *inc_app = fixture_app("cfglazyrmstickyinc");
 	Config inc = { 0 };
 	ErrorResult inc_err = { 0 };
 	if (ok)
@@ -9495,7 +9542,7 @@ static void test_config_lazy_remove_ini_sticky_clear(void)
 	remove_ini_fixture_for(inc_app);
 
 	/* Complete cache with sticky error: no-match remove drops sticky only. */
-	const char *comp_app = "cfglazyrmstickycomp";
+	const char *comp_app = fixture_app("cfglazyrmstickycomp");
 	Config comp = { 0 };
 	ErrorResult comp_err = { 0 };
 	if (ok)
@@ -9534,7 +9581,7 @@ static void test_config_lazy_remove_ini_failed_untouched(void)
 {
 	char *content =
 		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
-	const char *app = "cfglazyrmfailed";
+	const char *app = fixture_app("cfglazyrmfailed");
 	Config cfg = { 0 };
 	ErrorResult init_err = { 0 };
 	int ok = content && lazy_prepare_app(app, content, &cfg, &init_err);
@@ -9611,7 +9658,7 @@ static void test_config_lazy_remove_ini_close_failure_branches(void)
 	int ok = content != NULL;
 
 	/* Mode 1: handle left open; close error sticky; later remove retries. */
-	const char *leave_app = "cfglazyrmcloseopen";
+	const char *leave_app = fixture_app("cfglazyrmcloseopen");
 	Config leave = { 0 };
 	ErrorResult leave_init = { 0 };
 	if (ok)
@@ -9648,7 +9695,7 @@ static void test_config_lazy_remove_ini_close_failure_branches(void)
 	remove_ini_fixture_for(leave_app);
 
 	/* Mode 2: handle reset closed; incomplete cache resets, no close retry. */
-	const char *reset_app = "cfglazyrmclosereset";
+	const char *reset_app = fixture_app("cfglazyrmclosereset");
 	Config reset_cfg = { 0 };
 	ErrorResult reset_init = { 0 };
 	if (ok)
@@ -9683,7 +9730,7 @@ static void test_config_lazy_remove_ini_close_failure_branches(void)
 	remove_ini_fixture_for(reset_app);
 
 	/* Mode 2 with complete cache: normal invalidation keeps complete/stale. */
-	const char *comp_app = "cfglazyrmclosecomp";
+	const char *comp_app = fixture_app("cfglazyrmclosecomp");
 	Config comp_cfg = { 0 };
 	ErrorResult comp_init = { 0 };
 	if (ok)
@@ -10103,7 +10150,7 @@ static int scan_ignored_is(const ScanRec *r, size_t line,
 
 static void test_config_for_each_ini_line_records_order_and_stop(void)
 {
-	const char *app = "cfglineorder";
+	const char *app = fixture_app("cfglineorder");
 	const char *content = "; comment\n"
 						  "\n"
 						  "name = demo\n"
@@ -10147,7 +10194,7 @@ static void test_config_for_each_ini_line_records_order_and_stop(void)
 
 static void test_config_for_each_ini_line_duplicates_and_case(void)
 {
-	const char *app = "cfglinedups";
+	const char *app = fixture_app("cfglinedups");
 	const char *content = "Host = localhost\n"
 						  "host = remote\n"
 						  "Host = again\n"
@@ -10169,7 +10216,7 @@ static void test_config_for_each_ini_line_duplicates_and_case(void)
 
 static void test_config_for_each_ini_line_ignored_reasons(void)
 {
-	const char *app = "cfglineignored";
+	const char *app = fixture_app("cfglineignored");
 	size_t cap = 12000;
 	char *content = (char *)fun_memory_allocate(cap).value;
 	if (!content) {
@@ -10229,7 +10276,7 @@ static void test_config_for_each_ini_line_ignored_reasons(void)
 
 static void test_config_for_each_ini_line_final_edges(void)
 {
-	const char *app = "cfglinefinal";
+	const char *app = fixture_app("cfglinefinal");
 	int ok = 1;
 
 	ScanLog log;
@@ -10300,7 +10347,7 @@ static void test_config_for_each_ini_line_final_edges(void)
 
 static void test_config_for_each_ini_line_cap(void)
 {
-	const char *app = "cfglinecap";
+	const char *app = fixture_app("cfglinecap");
 	size_t cap = (size_t)CONFIG_INI_MAX_BYTES;
 	size_t extra = 16;
 	char *content = (char *)fun_memory_allocate(cap + extra).value;
@@ -10344,7 +10391,7 @@ static void test_config_for_each_ini_line_cap(void)
 static void test_config_for_each_ini_line_lazy_and_absence(void)
 {
 	/* Lazy open: nothing opened at init; atomic replace before scan seen. */
-	const char *app = "cfglazylinereplace";
+	const char *app = fixture_app("cfglazylinereplace");
 	init_mock_env();
 	fun_arch_set_envp(mock_env);
 	int ok = write_ini_fixture_content_for(app, "old = 1\n");
@@ -10540,7 +10587,7 @@ static void test_config_for_each_ini_line_lazy_and_absence(void)
 
 static void test_config_for_each_ini_line_isolation_and_copies(void)
 {
-	const char *app = "cfglazylineiso";
+	const char *app = fixture_app("cfglazylineiso");
 	fun_config_test_reset_ini_seams();
 	char *content =
 		lazy_build_gap_content("first = one\n", 6144, "second = two\n");
@@ -10593,7 +10640,7 @@ static void test_config_for_each_ini_line_isolation_and_copies(void)
 	print_result("test_config_for_each_ini_line_state_isolation", ok);
 
 	/* Retired pointers from an in-place lazy reload stay intact. */
-	const char *old_app = "cfglazylineold";
+	const char *old_app = fixture_app("cfglazylineold");
 	Config old_cfg = { 0 };
 	init_err = (ErrorResult){ 0 };
 	ok = lazy_prepare_app(old_app, "key = oldval\nother = keep\n", &old_cfg,
@@ -10635,7 +10682,7 @@ static void test_config_for_each_ini_line_isolation_and_copies(void)
 	print_result("test_config_for_each_ini_line_retired_pointers", ok);
 
 	/* Record strings copied in the callback survive later records. */
-	const char *copy_app = "cfglinecopy";
+	const char *copy_app = fixture_app("cfglinecopy");
 	ScanCopyCtx copy_ctx;
 	fun_memory_copy((Memory)(const unsigned char[sizeof(copy_ctx)]){ 0 },
 					(Memory)(&copy_ctx), sizeof(copy_ctx));
@@ -10665,7 +10712,7 @@ static void test_config_for_each_ini_line_isolation_and_copies(void)
 
 static void test_config_for_each_ini_line_seams(void)
 {
-	const char *app = "cfgline";
+	const char *app = fixture_app("cfgline");
 	ErrorResult setup_err = fun_error_result(
 		ERROR_CODE_MEMORY_ALLOCATION_FAILED, "seam scan setup");
 	ErrorResult read_err =
@@ -10904,7 +10951,7 @@ static int validate_fixture_cstr(const char *app, const char *content,
 
 static void test_config_validate_ini_issues_and_clean(void)
 {
-	const char *app = "cfgvalidate";
+	const char *app = fixture_app("cfgvalidate");
 	size_t cap = 12000;
 	char *content = (char *)fun_memory_allocate(cap).value;
 	if (!content) {
@@ -11017,7 +11064,7 @@ static void test_config_validate_ini_issues_and_clean(void)
 
 static void test_config_validate_ini_absent_and_errors(void)
 {
-	const char *app = "cfgvalabs";
+	const char *app = fixture_app("cfgvalabs");
 	IssueLog log;
 	size_tResult result = { 0 };
 
@@ -11164,7 +11211,7 @@ static void test_config_validate_ini_absent_and_errors(void)
 
 static void test_config_validate_ini_seams(void)
 {
-	const char *app = "cfgvalseam";
+	const char *app = fixture_app("cfgvalseam");
 	ErrorResult setup_err = fun_error_result(
 		ERROR_CODE_MEMORY_ALLOCATION_FAILED, "seam validate setup");
 	ErrorResult read_err =
@@ -11322,7 +11369,7 @@ static void test_config_validate_ini_seams(void)
 
 static void test_config_validate_ini_isolation_and_lifetime(void)
 {
-	const char *app = "cfglazyvaliso";
+	const char *app = fixture_app("cfglazyvaliso");
 	fun_config_test_reset_ini_seams();
 	char *content = lazy_build_gap_content("first = one\n", 6144,
 										   "second = two\nsecond = three\n");
@@ -11375,7 +11422,7 @@ static void test_config_validate_ini_isolation_and_lifetime(void)
 	print_result("test_config_validate_ini_state_isolation", ok);
 
 	/* Retired INI pointers stay valid after reload and validation. */
-	const char *old_app = "cfglazyvalold";
+	const char *old_app = fixture_app("cfglazyvalold");
 	Config old_cfg = { 0 };
 	init_err = (ErrorResult){ 0 };
 	ok = lazy_prepare_app(old_app, "key = oldval\nother = keep\n", &old_cfg,
@@ -11417,7 +11464,7 @@ static void test_config_validate_ini_isolation_and_lifetime(void)
 	print_result("test_config_validate_ini_retired_pointers", ok);
 
 	/* Copied issue key survives later issues and callback return. */
-	const char *copy_app = "cfgvalcopy";
+	const char *copy_app = fixture_app("cfgvalcopy");
 	IssueLog copy_log;
 	size_tResult copy_res = { 0 };
 	int copy_ok = validate_fixture_cstr(copy_app, "dup = 1\ndup = 2\ndup = 3\n",

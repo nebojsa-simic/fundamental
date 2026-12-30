@@ -295,6 +295,12 @@ int fun_test_ini_write_make_near_limit_dir(const char *base_dir,
 	if (base_len == 0 || base_len >= target_len || target_len + 1 > out_size ||
 		target_len + 1 > 4096)
 		return 0;
+	char pid_text[32];
+	if (fun_error_is_error(fun_string_from_int((int64_t)getpid(), 10, pid_text,
+											   sizeof(pid_text))
+							   .error))
+		return 0;
+	size_t pid_len = (size_t)fun_string_length(pid_text);
 	size_t pos = base_len;
 	fun_memory_copy((Memory)base_dir, (Memory)out, base_len);
 	if (out[pos - 1] != '/') {
@@ -303,12 +309,19 @@ int fun_test_ini_write_make_near_limit_dir(const char *base_dir,
 		out[pos++] = '/';
 	}
 	size_t remaining = target_len - pos;
+	int first_component = 1;
 	while (remaining > 0) {
 		size_t comp_len = remaining > 255 ? 200 : remaining;
 		if (pos + comp_len >= out_size)
 			return 0;
 		for (size_t i = 0; i < comp_len; i++)
 			out[pos + i] = 'a';
+		if (first_component) {
+			if (comp_len < pid_len)
+				return 0;
+			fun_memory_copy((Memory)pid_text, (Memory)(out + pos), pid_len);
+			first_component = 0;
+		}
 		pos += comp_len;
 		remaining -= comp_len;
 		if (remaining > 0) {

@@ -333,6 +333,16 @@ bool test_archive_seam_relative_fixture_name(char *out, size_t out_size)
 	return seam_unique_component("fun_ar_rel_", out, out_size);
 }
 
+bool test_archive_seam_unique_relative_dir(const char *prefix, char *out,
+										   size_t out_size)
+{
+	if (out == NULL || out_size == 0)
+		return false;
+	if (prefix == NULL || prefix[0] == '\0')
+		prefix = "fun_ar_tmp_";
+	return seam_unique_component(prefix, out, out_size);
+}
+
 bool test_archive_seam_root_fixture_paths(TestArchiveFixtureKind kind,
 										  char *dir_out, size_t dir_size,
 										  char *file_out, size_t file_size)

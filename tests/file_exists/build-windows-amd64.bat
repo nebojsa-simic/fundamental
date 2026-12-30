@@ -16,6 +16,7 @@ set CFLAGS=-I%PROJECT_ROOT%\include -I%PROJECT_ROOT%\arch\filesystem\windows-amd
 REM Source files
 set SOURCES=^
     %SCRIPT_DIR%test_file_exists.c ^
+    %SCRIPT_DIR%test_file_exists_seam_windows-amd64.c ^
     %PROJECT_ROOT%\tests\file_fixture_windows-amd64.c ^
     %PROJECT_ROOT%\src\filesystem\file_exists.c ^
     %PROJECT_ROOT%\src\filesystem\directory.c ^
