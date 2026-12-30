@@ -84,6 +84,11 @@ int test_process_spawn_failure_handle_check(void)
 	return 1;
 }
 
+int test_process_spawn_failed_branch_check(void)
+{
+	return 1;
+}
+
 int test_process_command_line_boundary_check(void)
 {
 	return 1;

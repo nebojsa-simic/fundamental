@@ -167,7 +167,7 @@ static void test_process_buffer_truncation(void)
 	print_test_result("test_process_buffer_truncation", passed);
 }
 
-static int append_text(char *buffer, size_t capacity, const char *text)
+int test_process_append_text(char *buffer, size_t capacity, const char *text)
 {
 	size_t used = (size_t)fun_string_length(buffer);
 	size_t text_length = (size_t)fun_string_length(text);
@@ -197,14 +197,14 @@ static int build_helper_transcript(const char **args, char *out,
 							   .error))
 		return 0;
 
-	if (!append_text(out, capacity, "argc=") ||
-		!append_text(out, capacity, count_text) ||
-		!append_text(out, capacity, "\n"))
+	if (!test_process_append_text(out, capacity, "argc=") ||
+		!test_process_append_text(out, capacity, count_text) ||
+		!test_process_append_text(out, capacity, "\n"))
 		return 0;
 	for (int i = 1; args != NULL && args[i] != NULL; i++) {
-		if (!append_text(out, capacity, "arg=") ||
-			!append_text(out, capacity, args[i]) ||
-			!append_text(out, capacity, "\n"))
+		if (!test_process_append_text(out, capacity, "arg=") ||
+			!test_process_append_text(out, capacity, args[i]) ||
+			!test_process_append_text(out, capacity, "\n"))
 			return 0;
 	}
 	return 1;
@@ -264,6 +264,7 @@ static void test_process_argv_corpus(void)
 								 "\\\\"
 								 "b c",
 								 "C:\\dir with space\\",
+								 "C:\\dir with space\\\\",
 								 "",
 								 "a@b=c&d;e(f)g",
 								 NULL };
@@ -345,6 +346,14 @@ static void test_process_spawn_failure_handle_leak(void)
 	print_test_result("test_process_spawn_failure_handle_leak", passed);
 }
 
+static void test_process_spawn_failed_branch(void)
+{
+	int passed = 1;
+	if (test_process_command_line_limit_applies())
+		passed = test_process_spawn_failed_branch_check();
+	print_test_result("test_process_spawn_failed_branch", passed);
+}
+
 static void test_process_command_line_boundary(void)
 {
 	int passed = 1;
@@ -386,6 +395,7 @@ int cli_main(int argc, const char **argv)
 	test_process_null_args();
 	test_process_failed_spawn_handle_cleared();
 	test_process_spawn_failure_handle_leak();
+	test_process_spawn_failed_branch();
 	test_process_command_line_boundary();
 	test_process_argv_executable_space();
 	test_process_startup_argv();

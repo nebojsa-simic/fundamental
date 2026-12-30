@@ -44,18 +44,6 @@ AsyncResult test_process_spawn_many_lines_cmd(ProcessResult *proc)
 	return fun_process_spawn("cmd.exe", arguments, NULL, proc);
 }
 
-static int win_append_text(char *buffer, size_t capacity, const char *text)
-{
-	size_t used = (size_t)fun_string_length(buffer);
-	size_t text_length = (size_t)fun_string_length(text);
-	if (used + text_length + 1 > capacity)
-		return 0;
-	return fun_error_is_ok(
-			   fun_string_copy(text, buffer + used, capacity - used).error) ?
-			   1 :
-			   0;
-}
-
 static void win_fill_repeated(char *buffer, size_t count, char value)
 {
 	for (size_t i = 0; i < count; i++)
@@ -116,11 +104,13 @@ static int win_process_warmup(const char *executable, const char **args,
 	proc._handle = (void *)&proc;
 
 	AsyncResult ar = fun_process_spawn(executable, args, NULL, &proc);
-	if (ar.status != ASYNC_ERROR || ar.error.code != expected_code)
-		return 0;
-	if (proc._handle != NULL || proc.stdout_length != 0)
-		return 0;
-	return 1;
+	int passed = ar.status == ASYNC_ERROR && ar.error.code == expected_code &&
+				 proc._handle == NULL && proc.stdout_length == 0;
+	if (!passed && proc._handle != NULL) {
+		fun_async_await(&ar, -1);
+		fun_process_free(&proc);
+	}
+	return passed;
 }
 
 static int win_process_failure_attempt(const char *executable,
@@ -264,10 +254,12 @@ int test_process_command_line_boundary_check(void)
 			char expected[8192];
 			expected[0] = '\0';
 			int built =
-				win_append_text(expected, sizeof(expected), "argc=1\n") &&
-				win_append_text(expected, sizeof(expected), "arg=") &&
-				win_append_text(expected, sizeof(expected), exact_arg) &&
-				win_append_text(expected, sizeof(expected), "\n");
+				test_process_append_text(expected, sizeof(expected),
+										 "argc=1\n") &&
+				test_process_append_text(expected, sizeof(expected), "arg=") &&
+				test_process_append_text(expected, sizeof(expected),
+										 exact_arg) &&
+				test_process_append_text(expected, sizeof(expected), "\n");
 			size_t expected_length = (size_t)fun_string_length(expected);
 			exact_passed =
 				built && proc.stdout_length == expected_length &&
@@ -422,11 +414,12 @@ int test_process_argv_executable_space_check(void)
 			if (ar.status == ASYNC_COMPLETED && proc.exit_code == 0) {
 				char expected[512];
 				expected[0] = '\0';
-				int built =
-					win_append_text(expected, sizeof(expected), "argc=1\n") &&
-					win_append_text(expected, sizeof(expected), "arg=") &&
-					win_append_text(expected, sizeof(expected),
-									"arg with space\n");
+				int built = test_process_append_text(expected, sizeof(expected),
+													 "argc=1\n") &&
+							test_process_append_text(expected, sizeof(expected),
+													 "arg=") &&
+							test_process_append_text(expected, sizeof(expected),
+													 "arg with space\n");
 				size_t expected_length = (size_t)fun_string_length(expected);
 				passed = built && proc.stdout_length == expected_length &&
 						 fun_memory_compare(out_buf, expected, expected_length)
@@ -538,6 +531,38 @@ static int win_build_temp_dir_path(const char *prefix, char *out,
 	return fun_error_is_ok(fun_string_join(temp, part, out, capacity).error);
 }
 
+int test_process_spawn_failed_branch_check(void)
+{
+	char dir_path[1024];
+	if (!win_build_temp_dir_path("fundamental spawn fail probe ", dir_path,
+								 sizeof(dir_path)))
+		return 0;
+	if (!CreateDirectoryA(dir_path, NULL))
+		return 0;
+
+	int passed = 1;
+	const char *args[] = { dir_path, NULL };
+	if (!win_process_warmup(dir_path, args, ERROR_CODE_PROCESS_SPAWN_FAILED)) {
+		passed = 0;
+	} else {
+		DWORD baseline = 0;
+		if (!win_process_record_baseline(&baseline)) {
+			passed = 0;
+		} else {
+			for (int i = 0; i < 64 && passed; i++) {
+				if (!win_process_failure_attempt(
+						dir_path, args, ERROR_CODE_PROCESS_SPAWN_FAILED,
+						baseline))
+					passed = 0;
+			}
+		}
+	}
+
+	if (!win_remove_dir_a_tolerant(dir_path))
+		passed = 0;
+	return passed;
+}
+
 static int win_create_dir_utf8(const char *path)
 {
 	wchar_t wide[2048];
@@ -595,18 +620,18 @@ static int win_build_startup_transcript(const char *argv0,
 											   10, argc_text, sizeof(argc_text))
 							   .error))
 		return 0;
-	if (!win_append_text(out, capacity, "argc=") ||
-		!win_append_text(out, capacity, argc_text) ||
-		!win_append_text(out, capacity, "\n"))
+	if (!test_process_append_text(out, capacity, "argc=") ||
+		!test_process_append_text(out, capacity, argc_text) ||
+		!test_process_append_text(out, capacity, "\n"))
 		return 0;
-	if (!win_append_text(out, capacity, "argv0=") ||
-		!win_append_text(out, capacity, argv0) ||
-		!win_append_text(out, capacity, "\n"))
+	if (!test_process_append_text(out, capacity, "argv0=") ||
+		!test_process_append_text(out, capacity, argv0) ||
+		!test_process_append_text(out, capacity, "\n"))
 		return 0;
 	for (int i = 0; i < argument_count; i++) {
-		if (!win_append_text(out, capacity, "arg=") ||
-			!win_append_text(out, capacity, arguments[i]) ||
-			!win_append_text(out, capacity, "\n"))
+		if (!test_process_append_text(out, capacity, "arg=") ||
+			!test_process_append_text(out, capacity, arguments[i]) ||
+			!test_process_append_text(out, capacity, "\n"))
 			return 0;
 	}
 	return 1;
@@ -671,6 +696,7 @@ static int win_run_startup_corpus(const char *executable,
 						   "\\\\"
 						   "b c",
 						   "C:\\dir with space\\",
+						   "C:\\dir with space\\\\",
 						   "",
 						   "a@b=c&d;e(f)g",
 						   NULL };

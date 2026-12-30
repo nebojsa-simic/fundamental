@@ -13,10 +13,14 @@ AsyncResult test_process_spawn_stderr_cmd(ProcessResult *proc);
 AsyncResult test_process_spawn_sleep_cmd(ProcessResult *proc);
 AsyncResult test_process_spawn_many_lines_cmd(ProcessResult *proc);
 
+/* Shared transcript buffer helper. */
+int test_process_append_text(char *buffer, size_t capacity, const char *text);
+
 /* Platform-specific argument quoting and capacity checks. */
 int test_process_argv_child_path(char *out, size_t capacity);
 int test_process_command_line_limit_applies(void);
 int test_process_spawn_failure_handle_check(void);
+int test_process_spawn_failed_branch_check(void);
 int test_process_command_line_boundary_check(void);
 int test_process_argv_executable_space_check(void);
 
