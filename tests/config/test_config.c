@@ -930,27 +930,39 @@ static void test_config_has_does_not_return_value(void)
 
 /* Fixture app names are suffixed with the process id so concurrent suite runs
  * never share the INI files written next to the test binary. */
-#define FIXTURE_APP_SLOTS 160
+#define FIXTURE_APP_SLOTS 256
 static char g_fixture_app_names[FIXTURE_APP_SLOTS][64];
 static const char *g_fixture_app_bases[FIXTURE_APP_SLOTS];
 static unsigned g_fixture_app_count;
 
+/* Never fall back to the shared base name: a failure to derive a unique name
+ * is reported as a test failure and yields an invalid app name that cannot
+ * resolve to a shared INI file. */
+static const char *fixture_app_failure(const char *base)
+{
+	fun_console_write(RED_CROSS);
+	fun_console_write(" fixture_app unavailable for ");
+	fun_console_write_line(base != NULL ? base : "(null)");
+	failed++;
+	return "fixture/app/error";
+}
+
 static const char *fixture_app(const char *base)
 {
 	if (base == NULL)
-		return base;
+		return fixture_app_failure(base);
 	for (unsigned i = 0; i < g_fixture_app_count; i++) {
 		if (fun_string_compare(g_fixture_app_bases[i], base) == 0)
 			return g_fixture_app_names[i];
 	}
 	if (g_fixture_app_count >= FIXTURE_APP_SLOTS)
-		return base;
+		return fixture_app_failure(base);
 	char pid_text[32];
 	if (fun_error_is_error(
 			fun_string_from_int((int64_t)fun_test_ini_write_current_pid(), 10,
 								pid_text, sizeof(pid_text))
 				.error))
-		return base;
+		return fixture_app_failure(base);
 	unsigned slot = g_fixture_app_count;
 	StringTemplateParam params[] = {
 		{ "base", { .stringValue = base } },
@@ -960,7 +972,7 @@ static const char *fixture_app(const char *base)
 		"${base}_${pid}", params, 2, g_fixture_app_names[slot],
 		sizeof(g_fixture_app_names[slot]));
 	if (fun_error_is_error(templated.error))
-		return base;
+		return fixture_app_failure(base);
 	g_fixture_app_bases[slot] = base;
 	g_fixture_app_count++;
 	return g_fixture_app_names[slot];

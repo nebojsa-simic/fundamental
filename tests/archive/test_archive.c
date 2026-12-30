@@ -388,6 +388,26 @@ static int archive_make_target(char *target, size_t target_size)
 												 target_size);
 }
 
+static int archive_require_dir(const char *prefix, char *target,
+							   size_t target_size, const char *name)
+{
+	if (target_size > 0)
+		target[0] = '\0';
+	int ok = test_archive_seam_unique_relative_dir(prefix, target, target_size);
+	expect(ok, name);
+	return ok;
+}
+
+static int archive_require_target(char *target, size_t target_size,
+								  const char *name)
+{
+	if (target_size > 0)
+		target[0] = '\0';
+	int ok = archive_make_target(target, target_size);
+	expect(ok, name);
+	return ok;
+}
+
 static int archive_target_path(const char *target, const char *suffix,
 							   char *out, size_t out_size)
 {
@@ -399,7 +419,9 @@ static int archive_target_path(const char *target, const char *suffix,
 static void test_extract_basic(void)
 {
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target),
+								"extract_basic_fixture"))
+		return;
 	TarBuffer buffer = { 0 };
 	build_extract_fixture(&buffer);
 
@@ -438,10 +460,8 @@ static void test_extract_basic(void)
 									  &length) &&
 			   length == 0,
 		   "extract_empty_file");
-	expect(!test_archive_file_exists(
-			   archive_target_path(target, "out\\link", path, sizeof(path)) ?
-				   path :
-				   target),
+	expect(archive_target_path(target, "out\\link", path, sizeof(path)) &&
+			   !test_archive_file_exists(path),
 		   "extract_skip_symlink");
 	test_archive_remove_tree(target);
 }
@@ -449,7 +469,9 @@ static void test_extract_basic(void)
 static void test_extract_overwrite(void)
 {
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target),
+								"extract_overwrite_fixture"))
+		return;
 	char path[512];
 	char out_dir[512];
 	int prepared = test_archive_create_directory(target);
@@ -505,7 +527,9 @@ static bool filter_sub(StringWithLength path, void *context)
 static void test_extract_filter(void)
 {
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target),
+								"extract_filter_fixture"))
+		return;
 	TarBuffer buffer = { 0 };
 	build_extract_fixture(&buffer);
 
@@ -559,7 +583,9 @@ static ErrorResult map_strip(StringWithLength alternate, StringWithLength name,
 static void test_extract_mapper(void)
 {
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target),
+								"extract_mapper_fixture"))
+		return;
 	TarBuffer buffer = { 0 };
 	build_extract_fixture(&buffer);
 
@@ -604,7 +630,9 @@ static ErrorResult fail_map(StringWithLength alternate, StringWithLength name,
 static void test_extract_map_error(void)
 {
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target),
+								"extract_map_error_fixture"))
+		return;
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, "a.txt", NULL, "x", 1);
 	add_end(&buffer);
@@ -624,7 +652,9 @@ static void test_extract_map_error(void)
 static void test_empty_mapped_path(void)
 {
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target),
+								"extract_empty_mapped_path_fixture"))
+		return;
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, "a.txt", NULL, "x", 1);
 	add_end(&buffer);
@@ -646,7 +676,8 @@ static void check_unsafe(const char *name, const char *path, const char *data,
 						 size_t size)
 {
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target), "unsafe_fixture"))
+		return;
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, path, NULL, data, size);
 	add_end(&buffer);
@@ -672,7 +703,9 @@ static void test_unsafe_paths(void)
 	check_unsafe("unsafe_unc", "\\\\server\\share\\evil.txt", "x", 1);
 
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target),
+								"unsafe_symlink_fixture"))
+		return;
 	TarBuffer buffer = { 0 };
 	add_symlink(&buffer, "../evil-link");
 	add_end(&buffer);
@@ -718,7 +751,9 @@ static boolResult fake_next(void *state, FunArchiveEntry *entry)
 static void test_generic_reader(void)
 {
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target),
+								"generic_reader_fixture"))
+		return;
 	static const FunArchiveReaderVTable vtable = { .next = fake_next };
 	FakeReaderState state = { 0 };
 	FunArchiveReader reader = { .vtable = &vtable, .state = &state };
@@ -751,9 +786,16 @@ static void test_create_file(void)
 {
 	char target[256];
 	char path_text[512];
-	test_archive_seam_unique_relative_dir("fun_ar_cf_", target, sizeof(target));
+	if (!archive_require_dir("fun_ar_cf_", target, sizeof(target),
+							 "create_file_fixture"))
+		return;
 	test_archive_create_directory(target);
-	archive_target_path(target, "file.txt", path_text, sizeof(path_text));
+	if (!archive_target_path(target, "file.txt", path_text,
+							 sizeof(path_text))) {
+		expect(0, "create_file_fixture_path");
+		test_archive_remove_tree(target);
+		return;
+	}
 
 	char buffer[256];
 	const char *components[FUN_PATH_MAX_COMPONENTS];
@@ -780,11 +822,18 @@ static void test_create_file(void)
 
 	char missing_target[256];
 	char missing_text[512];
-	missing_target[0] = '\0';
-	test_archive_seam_unique_relative_dir("fun_ar_cfmiss_", missing_target,
-										  sizeof(missing_target));
-	archive_target_path(missing_target, "file.txt", missing_text,
-						sizeof(missing_text));
+	if (!archive_require_dir("fun_ar_cfmiss_", missing_target,
+							 sizeof(missing_target),
+							 "create_file_missing_fixture")) {
+		test_archive_remove_tree(target);
+		return;
+	}
+	if (!archive_target_path(missing_target, "file.txt", missing_text,
+							 sizeof(missing_text))) {
+		expect(0, "create_file_missing_fixture_path");
+		test_archive_remove_tree(target);
+		return;
+	}
 	Path missing = { .components = components,
 					 .count = 0,
 					 .is_absolute = false,
@@ -821,7 +870,8 @@ static void test_pax_malformed(void)
 static void test_hardlink_skipped(void)
 {
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target), "hardlink_fixture"))
+		return;
 	TarBuffer buffer = { 0 };
 	add_hardlink(&buffer, "link.txt");
 	add_end(&buffer);
@@ -845,7 +895,9 @@ static void test_hardlink_skipped(void)
 static void test_default_alternate(void)
 {
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target),
+								"default_alternate_fixture"))
+		return;
 	uint8_t record[128];
 	size_t record_length = pax_record(record, "path", "pax/name.txt");
 
@@ -881,7 +933,9 @@ static bool reject_all(StringWithLength path, void *context)
 static void test_unsafe_filtered(void)
 {
 	char target[256];
-	archive_make_target(target, sizeof(target));
+	if (!archive_require_target(target, sizeof(target),
+								"unsafe_filtered_fixture"))
+		return;
 	TarBuffer buffer = { 0 };
 	add_file(&buffer, "../evil.txt", NULL, "x", 1);
 	add_end(&buffer);
@@ -1261,9 +1315,10 @@ static void test_create_file_invalid_shapes(void)
 
 	if (test_archive_seam_hooks_supported()) {
 		char unresolved[128];
-		unresolved[0] = '\0';
-		test_archive_seam_unique_relative_dir("fun_ar_unresolved_", unresolved,
-											  sizeof(unresolved));
+		if (!archive_require_dir("fun_ar_unresolved_", unresolved,
+								 sizeof(unresolved),
+								 "create_file_unresolved_fixture"))
+			return;
 		const char *rootless_comps[] = { unresolved, "leaf" };
 		Path rootless = { rootless_comps, 2, true, 2, NULL };
 		test_archive_seam_set_current_root_failure(true);

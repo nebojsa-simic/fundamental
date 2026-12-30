@@ -57,6 +57,7 @@ static int init_fixture_root(void)
 	g_fixture_counter++;
 	char pid_text[32];
 	char counter_text[32];
+	char pid_prefix[128];
 	char prefix[128];
 	if (fun_error_is_error(
 			fun_string_from_int((int64_t)test_file_exists_seam_process_id(), 10,
@@ -67,10 +68,10 @@ static int init_fixture_root(void)
 											   sizeof(counter_text))
 							   .error) ||
 		fun_error_is_error(fun_string_join("test_output_file_exists_", pid_text,
-										   prefix, sizeof(prefix))
+										   pid_prefix, sizeof(pid_prefix))
 							   .error) ||
 		fun_error_is_error(
-			fun_string_join(prefix, "_", prefix, sizeof(prefix)).error) ||
+			fun_string_join(pid_prefix, "_", prefix, sizeof(prefix)).error) ||
 		fun_error_is_error(fun_string_join(prefix, counter_text, g_fixture_root,
 										   sizeof(g_fixture_root))
 							   .error))
