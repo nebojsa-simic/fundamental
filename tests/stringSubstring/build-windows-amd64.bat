@@ -11,11 +11,11 @@ REM Compiler
 set CC=gcc
 
 REM Compiler flags
-set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -O0
+set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -Os
 
 echo Building stringSubstring tests...
 %CC% %CFLAGS% ^
-    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     %SCRIPT_DIR%test.c ^
     %PROJECT_ROOT%\src\string\stringOperations.c ^
     %PROJECT_ROOT%\src\string\stringValidation.c ^

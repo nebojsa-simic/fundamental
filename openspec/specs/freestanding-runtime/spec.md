@@ -92,32 +92,6 @@ assumed by the Linux memory allocator, without calling libc.
   that uses `get_page_size()`
 - **THEN** the link SHALL succeed with no undefined reference to `sysconf`
 
-### Requirement: Freestanding runtime regression coverage
-
-The repository SHALL contain a freestanding regression test that exercises the
-clock, arch-owned thread-local storage and startup memory intrinsics from a
-`-nostdlib -ffreestanding` binary on Linux and Windows, and that test SHALL be
-run by the platform test runners.
-
-#### Scenario: Linux regression test passes
-
-- **WHEN** `tests/freestanding/build-linux-amd64.sh` builds the test and the
-  binary runs
-- **THEN** every check SHALL pass and the process SHALL exit 0
-
-#### Scenario: Windows regression test passes
-
-- **WHEN** `tests/freestanding/build-windows-amd64.bat` builds the test and the
-  binary runs
-- **THEN** every check SHALL pass and the process SHALL exit 0
-
-#### Scenario: Memory intrinsic regression passes
-
-- **WHEN** the freestanding regression test invokes all four startup-provided
-  symbols through asm-label wrappers and checks fill, copy, overlap move and
-  compare results
-- **THEN** every check SHALL pass and the binary links without libc or libgcc
-
 ### Requirement: Freestanding filesystem size probe links without libc
 
 `fun_platform_file_size` SHALL obtain a file's size with a direct `stat` syscall
@@ -141,53 +115,6 @@ SHALL be unchanged.
 
 - **WHEN** `fun_file_size` is called for a directory
 - **THEN** it SHALL fail with `ERROR_CODE_PATH_INVALID`
-
-### Requirement: Freestanding startup provides compiler-emitted memory intrinsics
-
-On both platforms the arch startup object SHALL define `memcpy`, `memset`,
-`memmove` and `memcmp` with standard semantics so compiler-emitted or direct
-calls in any `-nostdlib -ffreestanding` binary linking it resolve without
-libgcc/libc. `memmove` SHALL handle overlapping ranges; all four SHALL have
-standard semantics and SHALL NOT self-call; the freestanding regression SHALL
-call each symbol directly and verify behavior.
-
-#### Scenario: Windows test link resolves memory intrinsics
-
-- **WHEN** a Windows freestanding test or demo links the startup object without
-  libc or libgcc and compiled code emits or calls `memcpy`/`memset`
-- **THEN** the link resolves the symbols from the startup object and succeeds
-
-#### Scenario: Linux test link resolves memory intrinsics
-
-- **WHEN** a Linux freestanding test or demo links the startup object without
-  libc or libgcc and compiled code emits or calls `memcpy`, `memset`,
-  `memmove` or `memcmp`
-- **THEN** the link resolves the symbols from the startup object and succeeds
-
-#### Scenario: Direct symbol-reference regression proves all four symbols
-
-- **WHEN** the freestanding regression test declares
-  `test_startup_memcpy`/`test_startup_memset`/`test_startup_memmove`/
-  `test_startup_memcmp` with GCC asm labels `memcpy`/`memset`/`memmove`/
-  `memcmp` and calls all four
-- **THEN** each call resolves to the startup-provided symbol and missing any
-  symbol fails the link
-- **AND** the test fails if any implementation returns wrong bytes or compare
-  order
-
-#### Scenario: Memory intrinsic semantics are correct
-
-- **WHEN** a freestanding binary zero-fills, copies, moves overlapping ranges
-  forward or backward, and compares equal or differing byte ranges
-- **THEN** the filled bytes are all zero, the moved overlap preserves the
-  overlap semantics, and comparison returns the correct sign/zero relation
-
-#### Scenario: Startup intrinsic implementations do not self-call
-
-- **WHEN** the startup units are compiled with `-ffreestanding` at `-Os` and
-  `-O0` and inspected with `nm`/`objdump -dr`
-- **THEN** all four symbols are defined and no relocation in their bodies
-  targets themselves or libc/libgcc
 
 ### Requirement: Linux freestanding test links capture startup environment
 
@@ -265,3 +192,58 @@ classified as a seam, and SHALL NOT be vendored or linked into hosted builds.
   (`arch`, `src`, `include`, `.opencode/skills`) into its vendor directory
 - **THEN** `vendor/fundamental` contains no `tests/test_sys_linux-amd64.c`,
   no `tests/` scaffolding and no test-only build scripts
+
+### Requirement: Freestanding startup defines no memory intrinsics
+
+The Windows and Linux arch startup units SHALL NOT define `memcpy`, `memset`,
+`memmove` or `memcmp`. A `-nostdlib -ffreestanding` link that needs one of
+those symbols SHALL fail without libc or libgcc rather than resolve it from the
+startup object.
+
+#### Scenario: Windows startup object defines no memory intrinsics
+
+- **WHEN** `arch/startup/windows-amd64/windows.c` is compiled with
+  `-ffreestanding` and inspected with `nm`
+- **THEN** none of `memcpy`, `memset`, `memmove` or `memcmp` SHALL be defined
+  by the startup object
+
+#### Scenario: Linux startup object defines no memory intrinsics
+
+- **WHEN** `arch/startup/linux-amd64/linux.c` is compiled with
+  `-ffreestanding` and inspected with `nm`
+- **THEN** none of `memcpy`, `memset`, `memmove` or `memcmp` SHALL be defined
+  by the startup object
+
+#### Scenario: Link needing a memory intrinsic fails
+
+- **WHEN** a freestanding binary that references one of the four memory
+  intrinsic symbols is linked with `-nostdlib` and the arch startup unit
+- **THEN** the link SHALL fail with an undefined reference to that symbol
+- **AND** no libgcc or libc fallback SHALL resolve it
+
+### Requirement: Freestanding runtime regression covers clock TLS and thread pool
+
+The repository SHALL contain a freestanding regression test that exercises the
+clock, arch-owned thread-local storage and thread pool from a
+`-nostdlib -ffreestanding` binary on Linux and Windows, and that test SHALL be
+run by the platform test runners without startup memory intrinsics.
+
+#### Scenario: Linux regression test passes
+
+- **WHEN** `tests/freestanding/build-linux-amd64.sh` builds the test and the
+  binary runs
+- **THEN** every check SHALL pass and the process SHALL exit 0
+
+#### Scenario: Windows regression test passes
+
+- **WHEN** `tests/freestanding/build-windows-amd64.bat` builds the test and the
+  binary runs
+- **THEN** every check SHALL pass and the process SHALL exit 0
+
+#### Scenario: Startup memory wrappers are absent from the regression
+
+- **WHEN** `tests/freestanding/test.c` is inspected
+- **THEN** it SHALL contain no asm-label wrappers or checks for startup
+  `memcpy`, `memset`, `memmove` or `memcmp`
+- **AND** the clock, TLS isolation and thread-pool checks SHALL still run and
+  the binary SHALL link without libc or libgcc

@@ -4,7 +4,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$SCRIPT_DIR/../.."
 gcc --std=c17 -D_POSIX_C_SOURCE=200809L -Os \
-    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
     -I "$ROOT/include" \
     "$SCRIPT_DIR/test_crypto.c" \
     "$ROOT/src/crypto/sha256.c" \

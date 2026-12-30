@@ -3,8 +3,8 @@
 set PROJECT_ROOT=..\..
 
 gcc ^
-    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
-    --std=c17 -O0 -g ^
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
+    --std=c17 -Os -g ^
     -I %PROJECT_ROOT%/include ^
     -I %PROJECT_ROOT%/tests ^
     test_http.c ^

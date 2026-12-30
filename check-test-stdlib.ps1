@@ -97,6 +97,9 @@ public static class PolicyGate
     {
         public string HostedEntryPoint = "main";
         public string CompileRequiredFlag = "";
+        public string CompileRequiredOptimizationFlag = "";
+        public string CompileRequiredNoBuiltinFlag = "";
+        public string CompileRequiredNoTreeLoopDistributePatternsFlag = "";
         public string LinkRequiredFlag = "";
         public string LinkRequiredFlagWindows = "";
         public string LinkRequiredStartupWindows = "";
@@ -124,7 +127,11 @@ public static class PolicyGate
 
     private static readonly HashSet<string> KnownKeys = new HashSet<string>(StringComparer.Ordinal)
     {
-        "hosted_entry_point", "build_compile_required_flag", "build_link_required_flag",
+        "hosted_entry_point", "build_compile_required_flag",
+        "build_compile_required_optimization_flag",
+        "build_compile_required_no_builtin_flag",
+        "build_compile_required_no_tree_loop_distribute_patterns_flag",
+        "build_link_required_flag",
         "build_link_required_flag_windows", "build_link_required_startup_source_windows",
         "build_link_required_startup_source_linux", "build_link_required_env_source_linux",
         "build_allowed_import_lib", "build_forbidden_flag",
@@ -136,7 +143,11 @@ public static class PolicyGate
 
     private static readonly HashSet<string> SingleValuedKeys = new HashSet<string>(StringComparer.Ordinal)
     {
-        "hosted_entry_point", "build_compile_required_flag", "build_link_required_flag",
+        "hosted_entry_point", "build_compile_required_flag",
+        "build_compile_required_optimization_flag",
+        "build_compile_required_no_builtin_flag",
+        "build_compile_required_no_tree_loop_distribute_patterns_flag",
+        "build_link_required_flag",
         "build_link_required_flag_windows", "build_link_required_startup_source_windows",
         "build_link_required_startup_source_linux", "build_link_required_env_source_linux"
     };
@@ -188,6 +199,9 @@ public static class PolicyGate
             {
                 case "hosted_entry_point": rules.HostedEntryPoint = val; break;
                 case "build_compile_required_flag": rules.CompileRequiredFlag = val; break;
+                case "build_compile_required_optimization_flag": rules.CompileRequiredOptimizationFlag = val; break;
+                case "build_compile_required_no_builtin_flag": rules.CompileRequiredNoBuiltinFlag = val; break;
+                case "build_compile_required_no_tree_loop_distribute_patterns_flag": rules.CompileRequiredNoTreeLoopDistributePatternsFlag = val; break;
                 case "build_link_required_flag": rules.LinkRequiredFlag = val; break;
                 case "build_link_required_flag_windows": rules.LinkRequiredFlagWindows = val; break;
                 case "build_link_required_startup_source_windows": rules.LinkRequiredStartupWindows = val; break;
@@ -1343,6 +1357,11 @@ public static class PolicyGate
                         unsup = true;
                         return;
                     }
+                    if (!quoted)
+                    {
+                        unsup = true;
+                        return;
+                    }
                     TokExpandArray(name, quoted);
                     return;
                 }
@@ -1532,6 +1551,14 @@ public static class PolicyGate
                     i++;
                     continue;
                 }
+                if (c == '{' || c == '}')
+                {
+                    unsup = true;
+                    cur += c;
+                    curStarted = true;
+                    i++;
+                    continue;
+                }
                 if (c == '*' || c == '?' || c == '[')
                 {
                     unsup = true;
@@ -1693,6 +1720,63 @@ public static class PolicyGate
             return cmd.Substring(0, Math.Min(i, len));
         }
 
+        private static bool ShRhsHasCommandTail(string rhs)
+        {
+            int len = rhs.Length;
+            int state = 0;
+            int i = 0;
+            while (i < len)
+            {
+                char c = rhs[i];
+                if (state == 1)
+                {
+                    if (c == '\'')
+                        state = 0;
+                    i++;
+                    continue;
+                }
+                if (state == 2)
+                {
+                    if (c == '\\')
+                    {
+                        i += 2;
+                        continue;
+                    }
+                    if (c == '"')
+                        state = 0;
+                    i++;
+                    continue;
+                }
+                if (c == '\'')
+                {
+                    state = 1;
+                    i++;
+                    continue;
+                }
+                if (c == '"')
+                {
+                    state = 2;
+                    i++;
+                    continue;
+                }
+                if (c == '\\')
+                {
+                    i += 2;
+                    continue;
+                }
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+                {
+                    int j = i + 1;
+                    while (j < len &&
+                           (rhs[j] == ' ' || rhs[j] == '\t' || rhs[j] == '\n' || rhs[j] == '\r'))
+                        j++;
+                    return j < len;
+                }
+                i++;
+            }
+            return false;
+        }
+
         private void ShProcessCommand(string cmd)
         {
             cmd = TrimWs(cmd);
@@ -1716,6 +1800,16 @@ public static class PolicyGate
                         return;
                     }
                     string rhs = cmd.Substring(i + 1);
+                    if (name == "IFS")
+                    {
+                        AddRule("build-unsupported-construct");
+                        return;
+                    }
+                    if (arrayVars.Contains(name) && !rhs.StartsWith("(", StringComparison.Ordinal))
+                    {
+                        AddRule("build-unsupported-construct");
+                        return;
+                    }
                     if (name == "SCRIPT_DIR" && ShIsScriptDirCanon(rhs))
                     {
                         scalarVars[name] = Sent + "/tests/" + suite;
@@ -1798,6 +1892,11 @@ public static class PolicyGate
                         arrayVals[name] = new List<string>(tokens);
                         return;
                     }
+                    if (ShRhsHasCommandTail(rhs))
+                    {
+                        AddRule("build-unsupported-construct");
+                        return;
+                    }
                     unsup = false;
                     ShParseValue(rhs, false);
                     if (unsup)
@@ -1817,13 +1916,31 @@ public static class PolicyGate
                 AddRule("build-unsupported-construct");
                 return;
             }
-            if (tokens.Count < 1 || tokens[0] != "gcc")
+            if (tokens.Count != 1 ||
+                tokens[0].IndexOfAny(new char[] { ' ', '\t', '\n', '\r' }) >= 0)
+            {
+                AddRule("build-unsupported-construct");
                 return;
+            }
             unsup = false;
             ShParseValue(cmd, true);
             if (unsup)
+            {
                 AddRule("build-unsupported-construct");
-            CheckInvocation();
+                return;
+            }
+            if (tokens.Count < 1)
+                return;
+            if (tokens[0] == "gcc")
+            {
+                CheckInvocation();
+                return;
+            }
+            string cmdWord = tokens[0].ToLowerInvariant();
+            if (!(cmdWord == "echo" || cmdWord == "exit" || cmdWord == "strip" ||
+                  cmdWord == "set" || cmdWord == "chmod" || cmdWord == "cd" ||
+                  cmdWord == "true" || cmdWord == "false" || cmdWord == ":"))
+                AddRule("build-unsupported-construct");
         }
 
         private string ShSkipHeredocs(string text)
@@ -2111,27 +2228,68 @@ public static class PolicyGate
             commands.Add(line);
         }
 
-        private static List<string> BatSplitCommands(string text)
+        private static bool BatIsRemLine(string line)
+        {
+            int len = line.Length;
+            int i = 0;
+            while (i < len && (line[i] == ' ' || line[i] == '\t'))
+                i++;
+            if (i < len && line[i] == '@')
+                i++;
+            if (i + 3 > len)
+                return false;
+            if (line.Substring(i, 3).ToLowerInvariant() != "rem")
+                return false;
+            if (i + 3 == len)
+                return true;
+            char next = line[i + 3];
+            return next == ' ' || next == '\t';
+        }
+
+        private List<string> BatSplitCommands(string text)
         {
             List<string> commands = new List<string>();
             string[] raw = text.Split('\n');
             string curLine = "";
+            bool quote = false;
             foreach (string l in raw)
             {
                 string line = l;
-                int p = line.Length - 1;
-                while (p >= 0 && (line[p] == ' ' || line[p] == '\t'))
-                    p--;
-                if (p >= 0 && line[p] == '^')
+                bool cont = false;
+                if (BatIsRemLine(line))
                 {
-                    line = line.Substring(0, p);
-                    curLine += line;
+                    if (BatBadCaretOrQuote(line))
+                        AddRule("build-unsupported-construct");
                 }
-                else
+                else if (line.Length > 0)
                 {
-                    curLine += line;
+                    for (int k = 0; k < line.Length - 1; k++)
+                    {
+                        if (line[k] == '"')
+                            quote = !quote;
+                    }
+                    char last = line[line.Length - 1];
+                    if (last == '^' && !quote)
+                    {
+                        cont = true;
+                        line = line.Substring(0, line.Length - 1);
+                        if (BatBadCaretOrQuote(line))
+                            AddRule("build-unsupported-construct");
+                    }
+                    else
+                    {
+                        if (last == '"')
+                            quote = !quote;
+                        if (BatBadCaretOrQuote(line))
+                            AddRule("build-unsupported-construct");
+                    }
+                }
+                curLine += line;
+                if (!cont)
+                {
                     BatAddCommand(commands, curLine);
                     curLine = "";
+                    quote = false;
                 }
             }
             if (curLine.Length != 0)
@@ -2155,6 +2313,14 @@ public static class PolicyGate
                     i++;
                     continue;
                 }
+                if (c == '^')
+                {
+                    if (!quote)
+                        unsup = true;
+                    val += c;
+                    i++;
+                    continue;
+                }
                 if (c == '!')
                 {
                     unsup = true;
@@ -2162,7 +2328,8 @@ public static class PolicyGate
                     i++;
                     continue;
                 }
-                if (c == '>' || c == '<' || c == '|' || c == '&')
+                if (c == '>' || c == '<' || c == '|' || c == '&' ||
+                    c == '(' || c == ')')
                 {
                     if (!quote)
                         unsup = true;
@@ -2222,6 +2389,8 @@ public static class PolicyGate
                 val += c;
                 i++;
             }
+            if (quote)
+                unsup = true;
             return val;
         }
 
@@ -2269,7 +2438,8 @@ public static class PolicyGate
                     i++;
                     continue;
                 }
-                if (!quote && (c == '>' || c == '<' || c == '|' || c == '&'))
+                if (!quote && (c == '>' || c == '<' || c == '|' || c == '&' ||
+                               c == '(' || c == ')'))
                 {
                     unsup = true;
                     if (curStarted)
@@ -2287,15 +2457,132 @@ public static class PolicyGate
                 TokFlush();
         }
 
+        private static bool BatHasForbiddenWord(string t)
+        {
+            return Regex.IsMatch(t, "(^|[^a-z0-9_])(gcc|call|eval|cmd|powershell|pwsh|start|sh|bash|wsl)([^a-z0-9_]|$)");
+        }
+
+        private static bool BatBadCaretOrQuote(string text)
+        {
+            bool quote = false;
+            bool caret = false;
+            foreach (char c in text)
+            {
+                if (c == '"')
+                    quote = !quote;
+                else if (c == '^' && !quote)
+                    caret = true;
+            }
+            return caret;
+        }
+
+        private static bool BatHasUnquotedMeta(string text)
+        {
+            bool quote = false;
+            foreach (char c in text)
+            {
+                if (c == '"')
+                {
+                    quote = !quote;
+                    continue;
+                }
+                if (!quote && (c == '&' || c == '|' || c == '>' || c == '<' ||
+                               c == '(' || c == ')'))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool BatCheckIf(string cmd)
+        {
+            int len = cmd.Length;
+            bool quote = false;
+            int lp = -1;
+            int oc = 0;
+            int cc = 0;
+            bool bad = false;
+            for (int i = 0; i < len; i++)
+            {
+                char c = cmd[i];
+                if (c == '"')
+                {
+                    quote = !quote;
+                    continue;
+                }
+                if (quote)
+                    continue;
+                if (c == '(')
+                {
+                    oc++;
+                    if (lp < 0)
+                        lp = i;
+                }
+                else if (c == ')')
+                {
+                    cc++;
+                }
+                else if (c == '&' || c == '|' || c == '<' || c == '>')
+                {
+                    bad = true;
+                }
+            }
+            if (bad)
+                return false;
+            if (oc == 0 && cc == 0)
+            {
+                string tl = cmd.ToLowerInvariant();
+                if (Regex.IsMatch(tl, @"^if[ \t]+%errorlevel%[ \t]+(equ|neq|lss|leq|gtr|geq)[ \t]+[0-9]+[ \t]+exit[ \t]+/b[ \t]+[0-9]+[ \t]*$"))
+                    return true;
+                if (Regex.IsMatch(tl, @"^if[ \t]+%errorlevel%[ \t]+(equ|neq|lss|leq|gtr|geq)[ \t]+[0-9]+[ \t]+echo[ \t]+[^%&|<>()^""]+$"))
+                    return true;
+                if (Regex.IsMatch(tl, @"^if[ \t]+[^%&|<>()^""!]+[ \t]+(echo[ \t]+[^%&|<>()^""]+|exit[ \t]+/b[ \t]+[0-9]+)[ \t]*$"))
+                    return true;
+                return false;
+            }
+            if (oc == 1 && cc == 0)
+            {
+                if (TrimWs(cmd.Substring(lp + 1)).Length != 0)
+                    return false;
+                string cond = cmd.Substring(0, lp);
+                if (BatHasForbiddenWord(cond.ToLowerInvariant()))
+                    return false;
+                return true;
+            }
+            return false;
+        }
+
         private void BatProcessCommand(string cmd)
         {
             cmd = TrimWs(cmd);
             if (cmd.Length == 0)
                 return;
+            if (BatBadCaretOrQuote(cmd))
+            {
+                AddRule("build-unsupported-construct");
+                return;
+            }
+            if (cmd[0] == '@')
+            {
+                AddRule("build-unsupported-construct");
+                return;
+            }
             string firstRaw = BatExtractFirstWord(cmd);
             string firstWord = TrimWs(firstRaw).ToLowerInvariant();
+            if (firstWord == "if")
+            {
+                if (!BatCheckIf(cmd))
+                    AddRule("build-unsupported-construct");
+                return;
+            }
+            if (cmd == ")")
+                return;
             if (firstWord == "set")
             {
+                if (BatHasUnquotedMeta(cmd))
+                {
+                    AddRule("build-unsupported-construct");
+                    return;
+                }
                 string rest = cmd;
                 int p = 0;
                 while (p < rest.Length && (rest[p] == ' ' || rest[p] == '\t'))
@@ -2325,11 +2612,28 @@ public static class PolicyGate
                 }
                 left = left.ToLowerInvariant();
                 string value = rest.Substring(eq + 1);
+                if (value.IndexOf('"') >= 0 || value.IndexOf('^') >= 0)
+                {
+                    AddRule("build-unsupported-construct");
+                    return;
+                }
                 unsup = false;
                 string expanded = BatExpandString(value);
                 if (unsup)
+                {
                     AddRule("build-unsupported-construct");
+                    return;
+                }
                 scalarVars[left] = expanded;
+                return;
+            }
+            if (firstWord == "echo" || firstWord == "exit" || firstWord == "strip" ||
+                firstWord == "setlocal" || firstWord == "chmod" || firstWord == "cd" ||
+                firstWord == "true" || firstWord == "false" ||
+                firstWord == "nm" || firstWord == "findstr")
+            {
+                if (BatHasUnquotedMeta(cmd))
+                    AddRule("build-unsupported-construct");
                 return;
             }
             unsup = false;
@@ -2340,15 +2644,30 @@ public static class PolicyGate
                 return;
             }
             firstExpanded = firstExpanded.Replace("\"", "");
-            if (TrimWs(firstExpanded).ToLowerInvariant() != "gcc")
+            firstExpanded = TrimWs(firstExpanded);
+            if (firstExpanded.IndexOfAny(new char[] { ' ', '\t', '\n', '\r' }) >= 0)
+            {
+                AddRule("build-unsupported-construct");
                 return;
+            }
+            if (firstExpanded.ToLowerInvariant() != "gcc")
+            {
+                AddRule("build-unsupported-construct");
+                return;
+            }
             unsup = false;
             string whole = BatExpandString(cmd);
             if (unsup)
+            {
                 AddRule("build-unsupported-construct");
+                return;
+            }
             BatTokenize(whole);
             if (unsup)
+            {
                 AddRule("build-unsupported-construct");
+                return;
+            }
             CheckInvocation();
         }
 
@@ -2373,6 +2692,28 @@ public static class PolicyGate
             }
             if (!string.IsNullOrEmpty(rules.CompileRequiredFlag) && !HasToken(rules.CompileRequiredFlag))
                 AddRule("build-missing-ffreestanding");
+            if (!string.IsNullOrEmpty(rules.CompileRequiredOptimizationFlag))
+            {
+                int optCount = 0;
+                string optTok = "";
+                for (int k = 0; k < tokens.Count; k++)
+                {
+                    string tok = tokens[k];
+                    if (tok.StartsWith("-O", StringComparison.Ordinal))
+                    {
+                        optCount++;
+                        optTok = tok;
+                    }
+                }
+                if (optCount != 1 || optTok != rules.CompileRequiredOptimizationFlag)
+                    AddRule("build-missing-os");
+            }
+            if (!string.IsNullOrEmpty(rules.CompileRequiredNoBuiltinFlag) &&
+                !HasToken(rules.CompileRequiredNoBuiltinFlag))
+                AddRule("build-missing-no-builtin");
+            if (!string.IsNullOrEmpty(rules.CompileRequiredNoTreeLoopDistributePatternsFlag) &&
+                !HasToken(rules.CompileRequiredNoTreeLoopDistributePatternsFlag))
+                AddRule("build-missing-no-tree-loop-distribute-patterns");
             string reqStartup = null;
             if (!isC)
             {
@@ -2416,6 +2757,11 @@ public static class PolicyGate
                     if (!string.IsNullOrEmpty(console) && !HasToken(console))
                         AddRule("build-missing-console-subsystem");
                 }
+            }
+            for (int k = 0; k < tokens.Count; k++)
+            {
+                if (tokens[k].StartsWith("@", StringComparison.Ordinal))
+                    AddRule("build-unsupported-construct");
             }
             for (int k = 0; k < tokens.Count; k++)
             {

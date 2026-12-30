@@ -1,6 +1,6 @@
 @echo off
 gcc ^
-    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     test.c ^

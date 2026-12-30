@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 gcc --std=c17 -D_POSIX_C_SOURCE=200809L -Os \
-    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
     -I ../../include \
     test_tls.c \
     ../../src/tls/tls_prf.c \

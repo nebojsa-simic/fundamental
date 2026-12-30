@@ -3,6 +3,9 @@
 # Single-valued keys appear at most once; list-valued categories may repeat.
 hosted_entry_point=main
 build_compile_required_flag=-ffreestanding
+build_compile_required_optimization_flag=-Os
+build_compile_required_no_builtin_flag=-fno-builtin
+build_compile_required_no_tree_loop_distribute_patterns_flag=-fno-tree-loop-distribute-patterns
 build_link_required_flag=-nostdlib
 build_link_required_flag_windows=-Wl,--subsystem,console
 build_link_required_startup_source_windows=arch/startup/windows-amd64/windows.c
@@ -17,6 +20,8 @@ build_forbidden_flag=-static-libgcc
 build_forbidden_flag=-shared-libgcc
 build_forbidden_flag=-mwindows
 build_forbidden_flag=-Wl,--subsystem,windows
+build_forbidden_flag=-fbuiltin
+build_forbidden_flag=-ftree-loop-distribute-patterns
 banned_c_header=assert.h
 banned_c_header=ctype.h
 banned_c_header=math.h

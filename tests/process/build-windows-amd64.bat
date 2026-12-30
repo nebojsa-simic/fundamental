@@ -2,7 +2,7 @@
 
 REM Compile helper child
 gcc ^
-    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     argv_child.c ^
@@ -20,7 +20,7 @@ if errorlevel 1 exit /b 1
 
 REM Compile freestanding startup argv helper (links arch startup parser)
 gcc ^
-    --std=c17 -Os -nostdlib -ffreestanding -Wl,--subsystem,console ^
+    --std=c17 -Os -nostdlib -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -Wl,--subsystem,console ^
     -I ../../include ^
     startup_argv_child_windows-amd64.c ^
     ../../arch/startup/windows-amd64/windows.c ^
@@ -39,7 +39,7 @@ if errorlevel 1 exit /b 1
 
 REM Compile
 gcc ^
-    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os ^
     -I ../../include ^
     test_process.c ^

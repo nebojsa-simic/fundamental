@@ -1,2 +1,2 @@
 cat > test << 'EOF'
-gcc hosted.c -o test
+gcc -ffreestanding -Os -fno-builtin -fno-tree-loop-distribute-patterns hosted.c -o test

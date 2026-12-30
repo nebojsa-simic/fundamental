@@ -1,0 +1,2 @@
+set Q="
+gcc -ffreestanding -Os -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console test.c ..\..\arch\startup\windows-amd64\windows.c -lkernel32 "-f%Q%^builtin"" -o test.exe

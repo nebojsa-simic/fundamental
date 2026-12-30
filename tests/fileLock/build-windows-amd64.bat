@@ -1,6 +1,6 @@
 @echo off
 set CC=gcc
-set CFLAGS=-I../../include -std=c11 -Wall -Wextra -g
+set CFLAGS=-I../../include -std=c11 -Wall -Wextra -g -Os
 set INCLUDES=-I../../include
 set SOURCES=test.c ../file_fixture_windows-amd64.c
 set ARCH_FILES=../../arch/file/windows-amd64/fileLock.c ../../arch/file/windows-amd64/fileHandle.c
@@ -11,4 +11,4 @@ set CONSOLE_DEPS=../../src/console/console.c ../../arch/console/windows-amd64/co
 set OUTPUT=test.exe
 set LIBS=-lkernel32 -ladvapi32
 
-%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %INCLUDES% %SOURCES% %ARCH_FILES% %DEPENDENCIES% %OTHER_DEPS% %STRING_DEPS% %CONSOLE_DEPS% %LIBS% -o %OUTPUT%
+%CC% -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %INCLUDES% %SOURCES% %ARCH_FILES% %DEPENDENCIES% %OTHER_DEPS% %STRING_DEPS% %CONSOLE_DEPS% %LIBS% -o %OUTPUT%

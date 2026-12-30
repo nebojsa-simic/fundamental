@@ -1,0 +1,2 @@
+echo start "x^
+gcc -ffreestanding -Os -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console test.c ..\..\arch\startup\windows-amd64\windows.c -lkernel32 -fbuiltin -o test.exe

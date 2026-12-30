@@ -7,7 +7,7 @@ PROJECT_ROOT="$SCRIPT_DIR/../.."
 
 # Compiler flags
 CC=gcc
-CFLAGS="-I$PROJECT_ROOT/include -DFUN_INI_TEST_SEAMS -Wall -Wextra -g -O0"
+CFLAGS="-I$PROJECT_ROOT/include -DFUN_INI_TEST_SEAMS -Wall -Wextra -g -Os"
 
 # Source files
 SOURCES=(
@@ -53,6 +53,6 @@ SOURCES=(
 
 # Build
 echo "Building config tests..."
-$CC -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../tests/test_sys_linux-amd64.c $CFLAGS "${SOURCES[@]}" -o "$SCRIPT_DIR/test"
+$CC -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../tests/test_sys_linux-amd64.c $CFLAGS "${SOURCES[@]}" -o "$SCRIPT_DIR/test"
 
 echo "Build successful!"

@@ -1,4 +1,4 @@
 DIR=../../arch
-FLAG=-ffreestanding
+FLAG="-ffreestanding -Os -fno-builtin -fno-tree-loop-distribute-patterns"
 LINK=-nostdlib
 gcc $FLAG $LINK test.c ${DIR}/startup/linux-amd64/linux.c $DIR/config/linux-amd64/env.c -o test

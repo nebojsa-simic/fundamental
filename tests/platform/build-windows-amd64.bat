@@ -8,7 +8,7 @@ set SCRIPT_DIR=%~dp0
 set PROJECT_ROOT=%SCRIPT_DIR%..\..
 
 REM Compiler flags
-set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -O0
+set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -Os
 
 REM Source files
 set SOURCES=^
@@ -24,7 +24,7 @@ set SOURCES=^
 
 REM Build
 echo Building platform tests...
-gcc -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe -lkernel32
+gcc -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe -lkernel32
 
 if %ERRORLEVEL% neq 0 (
     echo Build failed!

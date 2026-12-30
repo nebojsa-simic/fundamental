@@ -1,5 +1,5 @@
 FLAGS="
-    -ffreestanding -nostdlib
+    -ffreestanding -Os -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib
 "
 SOURCES="
     test.c

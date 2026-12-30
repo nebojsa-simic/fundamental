@@ -3,7 +3,7 @@
 PROJECT_ROOT="../.."
 
 gcc \
-    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../tests/test_sys_linux-amd64.c \
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../tests/test_sys_linux-amd64.c \
     --std=c17 -Os -D_POSIX_C_SOURCE=199309L \
     -I $PROJECT_ROOT/include \
     test.c \

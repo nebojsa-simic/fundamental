@@ -1,1 +1,1 @@
-gcc -ffreestanding -nostdlib -I${PROJECT_ROOT}/arch/file/linux-amd64 test.c ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c
+gcc -ffreestanding -Os -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -I${PROJECT_ROOT}/arch/file/linux-amd64 test.c ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c

@@ -218,7 +218,8 @@ Every suite-built `.c`/`.h` file under `tests/` follows the source policy
   repo root with `gcc --std=c17 -I include tools/math/debug_q8.c src/math/math_scalar.c src/math/math_kernels.c src/math/math_init.c arch/math/linux-amd64/cpu_features.c arch/math/scalar/vector.c arch/math/scalar/vector_mxfp4.c -lm -o <temp>/debug_q8`.
 - **Freestanding test binaries**: every suite executable and helper built
   from `tests/` is a freestanding binary: compiled with `-ffreestanding`,
-  linked with `-nostdlib` and the platform arch startup unit
+  `-Os`, `-fno-builtin` and `-fno-tree-loop-distribute-patterns`, linked with
+  `-nostdlib` and the platform arch startup unit
   (`arch/startup/windows-amd64/windows.c` or
   `arch/startup/linux-amd64/linux.c`), and entered through
   `int cli_main(int argc, const char **argv)` (never a hosted `main`). On
@@ -229,11 +230,20 @@ Every suite-built `.c`/`.h` file under `tests/` follows the source policy
   only). Helpers (`argv_child`, `startup_argv_child`, the three `path_type`
   binaries) follow the same rules. No hosted test binary and no hosted "pure
   API suite" exception exists.
-- **Startup memory intrinsics**: both startup units define `memcpy`,
-  `memset`, `memmove` and `memcmp` with standard semantics so compiler-emitted
-  calls resolve without libc/libgcc; the implementations use volatile loops
-  and do not self-call. `tests/freestanding` exercises all four startup
-  symbols through asm-label wrappers (`test_startup_*`).
+- **Startup memory intrinsics**: neither arch startup unit defines `memcpy`,
+  `memset`, `memmove` or `memcmp`; a `-nostdlib -ffreestanding` link that needs
+  one of those symbols fails rather than resolving it from the startup object.
+  Every real test build script compiles with all three canonical flags `-Os`,
+  `-fno-builtin` and `-fno-tree-loop-distribute-patterns` so GCC cannot
+  synthesize byte loops in tests or `fun_memory_*` implementations into
+  unresolved `mem*` calls. The positive synthesis-enabling flags `-fbuiltin`
+  and `-ftree-loop-distribute-patterns` are forbidden (`build-forbidden-flag`)
+  even alongside the required negative flags, because GCC applies the last
+  option and they would re-enable the synthesis. If a test still fails to link
+  with an undefined `mem*` reference at `-Os`, rewrite the test source to use
+  the matching `fun_memory_*` primitive (`fun_memory_copy`, `fun_memory_fill`
+  or `fun_memory_compare`), never reintroduce startup memory intrinsics.
+  `tests/freestanding` covers only the clock, TLS isolation and thread pool.
 - **Linux raw-syscall support unit**: `tests/test_sys_linux-amd64.c` is a
   test-only seam unit supplying the closed POSIX symbol surface used by Linux
   test seams (files, process, clone/futex/TLS threads, `getdents64`
@@ -249,35 +259,70 @@ Every suite-built `.c`/`.h` file under `tests/` follows the source policy
   create/write/delete/read-only handling instead of POSIX `open`/`write`/
   `close`/`unlink`/`chmod`.
 - **Bounded build-script grammar**: every `tests/*/build-*-amd64*.sh`/`.bat`
-  must stay within the policy gate's bounded grammar. Shell normalization
+  line (including inert commands, assignments and non-compiler commands) must
+  stay within the policy gate's strict script-wide grammar. Shell normalization
   strips `#` comments, removes backslash-newline continuations outside single
   quotes, joins quoted strings across lines, and skips only the confined
   `cat > <target> << 'DELIM'` / `<< DELIM` heredoc form; batch normalization
-  removes leading `@`, drops `REM`/`::` lines, joins `^` continuations, and
-  tokenizes in order. Top-level shell commands split on `;`, `&&`, `||` and
-  logical newlines; assignments evaluated in script order support shell
-  scalars and arrays (`NAME=(...)`, expanded as `"${NAME[@]}"`/`${NAME[*]}`)
-  and batch `set NAME=value` with recursive `%NAME%` substitution. Supported
-  expansions are `$NAME`/`${NAME}`, `%NAME%`, `%~dp0`, canonical
-  `SCRIPT_DIR`/`PROJECT_ROOT` forms and script variables derived from them;
-  shell `SCRIPT_DIR`/`%SCRIPT_DIR%` separator conventions are deterministic
-  (shell `$SCRIPT_DIR` has no trailing slash; batch `%~dp0`/`%SCRIPT_DIR%`
-  include the trailing separator so `%SCRIPT_DIR%test.exe` and
-  `%SCRIPT_DIR%..\..\arch\...` concatenate correctly). Required
-  source/include paths normalize textually without filesystem existence
-  checks; variable-expanded tokens are scan-root-anchored and never
-  double-prefixed with `tests/<suite>`, raw relative tokens resolve against
-  `tests/<suite>`. Compiler invocations are top-level `gcc` / `$CC` / `%CC%`
-  commands with `-c` detected as object-only; redirection/pipes/background
-  metacharacters, globs, command substitutions/backticks and unsupported
-  parameter or variable forms are reported as `build-unsupported-construct`
-  even when no compiler invocation follows. Inert commands (`echo`, `strip`,
-  `cd`, `chmod`, `setlocal`, `if`, `exit`, etc.) are ignored. A script with
-  zero compiler invocations and no unsupported assignment/construct is a no-op
-  placeholder (the five Linux-only Windows placeholders stay unchanged).
+  strips one leading `@`, drops `REM`/`::` lines, joins only an unquoted final
+  `^` line-continuation character (no trailing spaces/tabs), and tokenizes in
+  order. Any other unquoted inline `^` on any batch line (including `REM`/`::`
+  comment lines, inert lines, or `^` followed by trailing whitespace) is
+  rejected as `build-unsupported-construct`; a trailing caret inside an open
+  double quote is literal, not a continuation, and quoted `^` stays literal.
+  A `REM` line is a complete physical line (never joined to the next line);
+  its trailing unquoted `^` is rejected while the next line is audited
+  separately. Top-level shell commands split on `;`, `&&`, `||` and logical
+  newlines; unquoted single `&` or `|` is rejected. Unquoted `>`/`<` are
+  accepted only in the confined heredoc form; unquoted `(`/`)` only in
+  supported shell arrays (`NAME=(...)`/`[@]`) and canonical
+  `SCRIPT_DIR`/`PROJECT_ROOT` `"$(cd ... && pwd)"` assignments, or supported
+  batch inert `if ... (` block opener/standalone `)` closer lines. Shell
+  unquoted `{`/`}` outside `${...}` is rejected (quoted braces are literal).
+  Shell assignment-prefixed commands (any unquoted whitespace followed by a
+  command tail after an assignment RHS, e.g. `A=1 $C ...` or
+  `CFLAGS=-O2 cc ...`) and assignments to `IFS` are rejected; pure scalar
+  assignments require no unquoted whitespace after the RHS. Unquoted shell
+  array expansion (`${ARR[@]}`/`${ARR[*]}`) is rejected—only quoted
+  `"${ARR[@]}"`/`"${ARR[*]}"` is allowed—and reassigning a name previously
+  assigned as an array to a scalar is rejected. Batch scalar `set` values
+  containing `^` or `"` and expansions leaving unbalanced quote state are
+  rejected, and a variable-expanded command word must be exactly one token
+  (multi-token `%CC%`/`$CC` forms are rejected). Batch single-line `if` command
+  tails are accepted only for literal safe `echo ...` or `exit /b <N>` forms
+  (block opener `if ... (` remains allowed and its body lines are audited
+  normally); variable-expanded or compiler tails are rejected. Assignments
+  evaluated in
+  script order support shell scalars and arrays (`NAME=(...)`, expanded only as
+  quoted `"${NAME[@]}"`/`"${NAME[*]}"`) and batch `set NAME=value` with
+  recursive `%NAME%` substitution. Supported expansions are `$NAME`/`${NAME}`, `%NAME%`,
+  `%~dp0`, canonical `SCRIPT_DIR`/`PROJECT_ROOT` forms and script variables
+  derived from them; shell `SCRIPT_DIR`/`%SCRIPT_DIR%` separator conventions
+  are deterministic (shell `$SCRIPT_DIR` has no trailing slash; batch
+  `%~dp0`/`%SCRIPT_DIR%` include the trailing separator so
+  `%SCRIPT_DIR%test.exe` and `%SCRIPT_DIR%..\..\arch\...` concatenate
+  correctly). Required source/include paths normalize textually without
+  filesystem existence checks; variable-expanded tokens are scan-root-anchored
+  and never double-prefixed with `tests/<suite>`, raw relative tokens resolve
+  against `tests/<suite>`. Compiler invocations are top-level `gcc` / `$CC` /
+  `%CC%` commands with `-c` detected as object-only; globs, command
+  substitutions/backticks, extra leading `@`, and command-executing wrappers
+  (`call`, `eval`, `source`, `.`, `exec`, nested `cmd`/shells) are reported as
+  `build-unsupported-construct` even when no compiler invocation follows. A
+  shell or batch compiler invocation token starting with `@` (a GCC response
+  file such as `@flags.rsp`) is also reported as `build-unsupported-construct`;
+  response files cannot be audited without expansion. Inert commands (`echo`,
+  `strip`, `cd`, `chmod`, `setlocal`, `if`, `exit`, `nm`, etc.) are ignored
+  only after their line syntax is validated. A script with zero compiler
+  invocations and no unsupported assignment/construct is a no-op placeholder
+  (the five Linux-only Windows placeholders stay unchanged).
 - **Canonical rule table**: `scripts/test-stdlib-policy.txt` is LF-pinned and
   read by both gates. Single-valued keys (`hosted_entry_point`,
-  `build_compile_required_flag`, `build_link_required_flag`,
+  `build_compile_required_flag`,
+  `build_compile_required_optimization_flag`,
+  `build_compile_required_no_builtin_flag`,
+  `build_compile_required_no_tree_loop_distribute_patterns_flag`,
+  `build_link_required_flag`,
   `build_link_required_flag_windows`,
   `build_link_required_startup_source_windows`,
   `build_link_required_startup_source_linux`,
@@ -286,7 +331,8 @@ Every suite-built `.c`/`.h` file under `tests/` follows the source policy
   both gates. List-valued keys may repeat and accumulate: existing source
   lists plus `build_allowed_import_lib` (`kernel32`, `advapi32`, `ws2_32`,
   `mswsock`) and `build_forbidden_flag` (`-pthread`, `-static-libgcc`,
-  `-shared-libgcc`, `-mwindows`, `-Wl,--subsystem,windows`). `exempt_file` is
+  `-shared-libgcc`, `-mwindows`, `-Wl,--subsystem,windows`, `-fbuiltin`,
+  `-ftree-loop-distribute-patterns`). `exempt_file` is
   removed. Alternate tables use `--rules <file>` / `-Rules <file>` (including
   CRLF copies) without modifying the canonical file.
 - **Policy gate**: `./check-test-stdlib.sh` (Linux/WSL/Git Bash) and
@@ -296,14 +342,18 @@ Every suite-built `.c`/`.h` file under `tests/` follows the source policy
   whole-word `main` followed by `(` in code (comments/strings ignored, no
   exemption). Build-script findings use the canonical names
   `build-unsupported-construct`, `build-missing-ffreestanding`,
-  `build-missing-nostdlib`, `build-missing-startup-source`,
-  `build-missing-env-source`, `build-missing-console-subsystem`,
-  `build-forbidden-flag` and `build-forbidden-import-lib`. Options
+  `build-missing-os`, `build-missing-no-builtin`,
+  `build-missing-no-tree-loop-distribute-patterns`, `build-missing-nostdlib`,
+  `build-missing-startup-source`, `build-missing-env-source`,
+  `build-missing-console-subsystem`, `build-forbidden-flag` and
+  `build-forbidden-import-lib`. Options
   `--root <dir>` / `-Root <dir>` and optional `--parity [<cases-dir>]` /
   `-Parity [<cases-dir>]` support alternate scan roots and the checked-in
   parity fixture corpus (default `scripts/test-stdlib-policy-cases/`);
-  fixture payloads use `.fixture` (outside the format gate, bytes pinned with
-  `scripts/test-stdlib-policy-cases/** -text` in `.gitattributes`).
+  every payload file (including build-script payloads) uses the `.fixture`
+  suffix, contains literal script syntax, and is outside the format gate with
+  bytes pinned by `scripts/test-stdlib-policy-cases/** -text` in
+  `.gitattributes`.
 - **Output**: findings are deduplicated per `(path, rule)` and sorted
   byte-wise/ordinal as `<path>:<rule>` lines; a clean scan prints
   `Test source policy check passed (<n> files audited, <m> build scripts audited)`,

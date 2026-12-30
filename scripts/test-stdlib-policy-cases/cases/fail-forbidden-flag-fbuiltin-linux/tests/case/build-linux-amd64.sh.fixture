@@ -1,0 +1,1 @@
+gcc -ffreestanding -Os -fno-builtin -fbuiltin -fno-tree-loop-distribute-patterns -nostdlib test.c ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c -o test

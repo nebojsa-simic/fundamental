@@ -3,7 +3,7 @@ REM Freestanding runtime regression test - Windows AMD64.
 REM Built without libc/libgcc/CRT: arch TLS uses TlsAlloc and the clock uses
 REM QueryPerformanceCounter, so no C runtime is needed.
 
-gcc --std=c17 -Os -nostdlib -ffreestanding -Wl,--subsystem,console ^
+gcc --std=c17 -Os -nostdlib -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -Wl,--subsystem,console ^
     -I ../../include ^
     test.c ^
     ../../arch/startup/windows-amd64/windows.c ^

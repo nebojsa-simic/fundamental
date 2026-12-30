@@ -1,6 +1,6 @@
 #!/bin/sh
 gcc \
-    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
     --std=c17 -Os \
     -I ../../include \
     test.c \

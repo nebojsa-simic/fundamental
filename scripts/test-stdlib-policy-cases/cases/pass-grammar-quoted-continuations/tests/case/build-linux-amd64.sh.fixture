@@ -1,4 +1,7 @@
 gcc "-ffreestanding" \
+    "-Os" \
+    "-fno-builtin" \
+    "-fno-tree-loop-distribute-patterns" \
     "-nostdlib" \
     "test.c" \
     "../../arch/startup/linux-amd64/linux.c" \

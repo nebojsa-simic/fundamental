@@ -4,7 +4,7 @@ set -e
 
 # Compile helper child
 gcc \
-    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
     --std=c17 -Os \
     -I ../../include \
     argv_child.c \
@@ -19,7 +19,7 @@ strip --strip-unneeded argv_child
 
 # Compile
 gcc \
-    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../tests/test_sys_linux-amd64.c \
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../tests/test_sys_linux-amd64.c \
     --std=c17 -Os \
     -I ../../include \
     test_process.c \

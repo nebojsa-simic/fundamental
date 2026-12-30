@@ -5,7 +5,7 @@ setlocal enabledelayedexpansion
 set SCRIPT_DIR=%~dp0
 set PROJECT_ROOT=%SCRIPT_DIR%..\..
 set CC=gcc
-set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -O0
+set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -Os
 
 set SOURCES=^
     %PROJECT_ROOT%\src\filesystem\path.c ^
@@ -19,14 +19,23 @@ set SOURCES=^
 
 echo Building path_type tests...
 
-%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SCRIPT_DIR%test_path_conversion.c %SOURCES% -o %SCRIPT_DIR%test.exe -lkernel32
-if %ERRORLEVEL% neq 0 ( echo Build failed! & exit /b 1 )
+%CC% -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SCRIPT_DIR%test_path_conversion.c %SOURCES% -o %SCRIPT_DIR%test.exe -lkernel32
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
 
-%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SCRIPT_DIR%test_path_operations.c %SOURCES% -o %SCRIPT_DIR%test_path_operations.exe -lkernel32
-if %ERRORLEVEL% neq 0 ( echo Build failed! & exit /b 1 )
+%CC% -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SCRIPT_DIR%test_path_operations.c %SOURCES% -o %SCRIPT_DIR%test_path_operations.exe -lkernel32
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
 
-%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SCRIPT_DIR%test_path_component_access.c %SOURCES% -o %SCRIPT_DIR%test_path_component_access.exe -lkernel32
-if %ERRORLEVEL% neq 0 ( echo Build failed! & exit /b 1 )
+%CC% -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SCRIPT_DIR%test_path_component_access.c %SOURCES% -o %SCRIPT_DIR%test_path_component_access.exe -lkernel32
+if %ERRORLEVEL% neq 0 (
+    echo Build failed!
+    exit /b 1
+)
 
 echo Build successful!
 exit /b 0

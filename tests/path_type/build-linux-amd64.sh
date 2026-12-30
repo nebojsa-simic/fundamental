@@ -12,7 +12,7 @@ ARCH_DIR="../../arch"
 
 # Compiler flags
 CC=gcc
-CFLAGS="-Wall -Wextra -I${INCLUDE_DIR}"
+CFLAGS="-Wall -Wextra -I${INCLUDE_DIR} -Os"
 
 # Common sources
 COMMON_SRCS="\
@@ -30,7 +30,7 @@ ${ARCH_DIR}/filesystem/linux-amd64/path.c"
 # Compile test_path_conversion.c
 echo "Compiling test_path_conversion.c..."
 ${CC} ${CFLAGS} \
-    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
    test_path_conversion.c \
    $COMMON_SRCS \
    -o test_conversion
@@ -38,7 +38,7 @@ ${CC} ${CFLAGS} \
 # Compile test_path_operations.c
 echo "Compiling test_path_operations.c..."
 ${CC} ${CFLAGS} \
-    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
    test_path_operations.c \
    $COMMON_SRCS \
    -o test_operations
@@ -46,7 +46,7 @@ ${CC} ${CFLAGS} \
 # Compile test_path_component_access.c
 echo "Compiling test_path_component_access.c..."
 ${CC} ${CFLAGS} \
-    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
    test_path_component_access.c \
    $COMMON_SRCS \
    -o test_component_access

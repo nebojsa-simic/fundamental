@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 gcc \
-    -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
     --std=c17 -Os \
     -D_POSIX_C_SOURCE=200809L \
     -I ../../include \

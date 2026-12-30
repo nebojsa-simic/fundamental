@@ -8,7 +8,7 @@ PROJECT_ROOT="$SCRIPT_DIR/../.."
 
 # Compiler flags
 CC=gcc
-CFLAGS="-I$PROJECT_ROOT/include -I$PROJECT_ROOT/arch/filesystem/linux-amd64 -Wall -Wextra -g -O0"
+CFLAGS="-I$PROJECT_ROOT/include -I$PROJECT_ROOT/arch/filesystem/linux-amd64 -Wall -Wextra -g -Os"
 
 # Source files
 SOURCES=(
@@ -34,6 +34,6 @@ SOURCES=(
 
 # Build
 echo "Building filesystem tests..."
-$CC -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c ../../tests/test_sys_linux-amd64.c $CFLAGS "${SOURCES[@]}" -o "$SCRIPT_DIR/test"
+$CC -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c ../../tests/test_sys_linux-amd64.c $CFLAGS "${SOURCES[@]}" -o "$SCRIPT_DIR/test"
 
 echo "Build successful!"

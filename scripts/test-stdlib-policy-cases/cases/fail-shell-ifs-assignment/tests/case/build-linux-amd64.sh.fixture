@@ -1,0 +1,3 @@
+IFS=,
+X="-fbuiltin,"
+gcc -ffreestanding -Os -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib test.c ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c $X -o test

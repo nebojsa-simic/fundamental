@@ -1,10 +1,10 @@
 @echo off
-gcc -ffreestanding -c --std=c17 -Os -fno-math-errno -mavx512f -mavx512bw -mavx512dq -mavx512vl -mfma -I ../../include ../../arch/math/avx512/vector.c -o vector_avx512.o
+gcc -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -c --std=c17 -Os -fno-math-errno -mavx512f -mavx512bw -mavx512dq -mavx512vl -mfma -I ../../include ../../arch/math/avx512/vector.c -o vector_avx512.o
 
-gcc -ffreestanding -c --std=c17 -Os -fno-math-errno -mavx2 -mfma -I ../../include ../../arch/math/avx2/vector.c -o vector_avx2.o
+gcc -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -c --std=c17 -Os -fno-math-errno -mavx2 -mfma -I ../../include ../../arch/math/avx2/vector.c -o vector_avx2.o
 
 gcc ^
-    -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
+    -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
     --std=c17 -Os -fno-math-errno -mavx512f -mavx512bw -mavx512dq -mavx512vl -mfma ^
     -I ../../include ^
     test_main.c ^

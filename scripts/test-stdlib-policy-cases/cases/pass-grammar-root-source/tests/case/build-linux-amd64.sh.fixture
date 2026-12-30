@@ -1,4 +1,4 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$SCRIPT_DIR/../.."
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-gcc -ffreestanding -nostdlib test.c $ROOT/arch/startup/linux-amd64/linux.c $PROJECT_ROOT/arch/config/linux-amd64/env.c -o test
+gcc -ffreestanding -Os -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib test.c $ROOT/arch/startup/linux-amd64/linux.c $PROJECT_ROOT/arch/config/linux-amd64/env.c -o test

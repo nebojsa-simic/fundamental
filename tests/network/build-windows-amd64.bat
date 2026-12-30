@@ -11,7 +11,7 @@ REM Compiler (use gcc from mingw which has its own toolchain)
 set CC=gcc
 
 REM Compiler flags
-set CFLAGS=-I%PROJECT_ROOT%\include -I%PROJECT_ROOT%\tests -Wall -Wextra -g -O0
+set CFLAGS=-I%PROJECT_ROOT%\include -I%PROJECT_ROOT%\tests -Wall -Wextra -g -Os
 
 REM Source files
 set SOURCES=^
@@ -71,7 +71,7 @@ set SOURCES=^
 
 REM Build
 echo Building network tests...
-%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe -lws2_32 -lmswsock -ladvapi32 -lkernel32
+%CC% -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe -lws2_32 -lmswsock -ladvapi32 -lkernel32
 
 if %ERRORLEVEL% neq 0 (
     echo Build failed!

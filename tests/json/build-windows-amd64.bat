@@ -5,7 +5,7 @@ set SCRIPT_DIR=%~dp0
 set PROJECT_ROOT=%SCRIPT_DIR%..\..
 
 set CC=gcc
-set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -O0
+set CFLAGS=-I%PROJECT_ROOT%\include -Wall -Wextra -g -Os
 
 set SOURCES=^
     %SCRIPT_DIR%test_json.c ^
@@ -18,7 +18,7 @@ set SOURCES=^
     %PROJECT_ROOT%\arch\timing\windows-amd64\timing.c
 
 echo Building json tests...
-%CC% -ffreestanding -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe -lkernel32
+%CC% -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c %CFLAGS% %SOURCES% -o %SCRIPT_DIR%test.exe -lkernel32
 if errorlevel 1 exit /b 1
 
 echo Build complete: test.exe

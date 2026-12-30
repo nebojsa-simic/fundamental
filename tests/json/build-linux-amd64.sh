@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$SCRIPT_DIR/../.."
 
 CC=gcc
-CFLAGS="-I$PROJECT_ROOT/include -Wall -Wextra -g -O0"
+CFLAGS="-I$PROJECT_ROOT/include -Wall -Wextra -g -Os"
 
 SOURCES=(
     "$SCRIPT_DIR/test_json.c"
@@ -20,6 +20,6 @@ SOURCES=(
 )
 
 echo "Building json tests..."
-$CC -ffreestanding -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c $CFLAGS "${SOURCES[@]}" -o "$SCRIPT_DIR/test"
+$CC -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c $CFLAGS "${SOURCES[@]}" -o "$SCRIPT_DIR/test"
 
 echo "Build successful!"

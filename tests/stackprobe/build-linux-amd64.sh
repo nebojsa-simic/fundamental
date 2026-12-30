@@ -5,7 +5,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$SCRIPT_DIR/../.."
 
-gcc --std=c17 -Os -nostdlib -ffreestanding \
+gcc --std=c17 -Os -nostdlib -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
     -I "$ROOT/include" \
     "$SCRIPT_DIR/test.c" \
     "$ROOT/arch/startup/linux-amd64/linux.c" \

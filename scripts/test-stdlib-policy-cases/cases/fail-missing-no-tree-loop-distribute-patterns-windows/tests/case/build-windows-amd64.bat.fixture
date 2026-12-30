@@ -1,0 +1,1 @@
+gcc -ffreestanding -Os -fno-builtin -nostdlib -Wl,--subsystem,console test.c ..\..\arch\startup\windows-amd64\windows.c -lkernel32 -o test.exe

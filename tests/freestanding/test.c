@@ -14,25 +14,11 @@
 #include "fundamental/arch/tls.h"
 #include "fundamental/console/console.h"
 #include "fundamental/error/error.h"
-#include "fundamental/memory/memory.h"
 #include "fundamental/thread_pool/thread_pool.h"
 #include "fundamental/timing/timing.h"
 
 #define GREEN_CHECK "\033[0;32m\u2713\033[0m"
 #define MAIN_TLS_VALUE 0xAAAA0000ULL
-
-/*
- * The target symbol names stay inside string literals so the test-source
- * policy scanner sees only the test_startup_* wrapper identifiers.
- */
-extern void *test_startup_memcpy(void *dst, const void *src,
-								 size_t n) __asm__("memcpy");
-extern void *test_startup_memset(void *dst, int value,
-								 size_t n) __asm__("memset");
-extern void *test_startup_memmove(void *dst, const void *src,
-								  size_t n) __asm__("memmove");
-extern int test_startup_memcmp(const void *a, const void *b,
-							   size_t n) __asm__("memcmp");
 
 static int g_failures;
 static int g_worker_failures;
@@ -92,76 +78,10 @@ static void run_tls_pool(int64_t value)
 		__atomic_add_fetch(&g_worker_failures, 1, __ATOMIC_RELAXED);
 }
 
-static void run_startup_memory_tests(void)
-{
-	unsigned char buffer[64];
-	unsigned char copy[64];
-	unsigned char source[64];
-	volatile size_t size = 33;
-	bool ok;
-
-	for (size_t i = 0; i < sizeof(buffer); i++)
-		buffer[i] = 0x5A;
-	ok = test_startup_memset(buffer, 0xA5, size) == buffer;
-	for (size_t i = 0; ok && i < sizeof(buffer); i++)
-		ok = buffer[i] == ((i < size) ? 0xA5 : 0x5A);
-	expect(ok, "startup memset fills the requested range");
-
-	for (size_t i = 0; i < sizeof(source); i++)
-		source[i] = (unsigned char)(i * 7u + 3u);
-	for (size_t i = 0; i < sizeof(copy); i++)
-		copy[i] = 0xCC;
-	ok = test_startup_memcpy(copy, source, size) == copy;
-	for (size_t i = 0; ok && i < sizeof(copy); i++)
-		ok = copy[i] == ((i < size) ? source[i] : (unsigned char)0xCC);
-	expect(ok, "startup memcpy copies exact bytes");
-
-	for (size_t i = 0; i < sizeof(buffer); i++)
-		buffer[i] = (unsigned char)i;
-	ok = test_startup_memmove(buffer + 4, buffer, 16) == buffer + 4;
-	for (size_t i = 0; ok && i < sizeof(buffer); i++) {
-		unsigned char expected = (i >= 4 && i < 20) ? (unsigned char)(i - 4) :
-													  (unsigned char)i;
-		ok = buffer[i] == expected;
-	}
-	expect(ok, "startup memmove preserves forward overlap");
-
-	for (size_t i = 0; i < sizeof(buffer); i++)
-		buffer[i] = (unsigned char)i;
-	ok = test_startup_memmove(buffer, buffer + 4, 16) == buffer;
-	for (size_t i = 0; ok && i < sizeof(buffer); i++) {
-		unsigned char expected = (i < 16) ? (unsigned char)(i + 4) :
-											(unsigned char)i;
-		ok = buffer[i] == expected;
-	}
-	expect(ok, "startup memmove preserves backward overlap");
-
-	ok = test_startup_memcmp(source, source, size) == 0;
-	expect(ok, "startup memcmp reports equal ranges as zero");
-
-	for (size_t i = 0; i < size; i++)
-		copy[i] = source[i];
-	copy[0] = (unsigned char)(copy[0] + 1u);
-	ok = test_startup_memcmp(source, copy, size) < 0 &&
-		 test_startup_memcmp(copy, source, size) > 0;
-	expect(ok, "startup memcmp reports ordering sign");
-
-	copy[0] = source[0];
-	copy[size - 1] = (unsigned char)(copy[size - 1] + 1u);
-	ok = test_startup_memcmp(source, copy, size) < 0 &&
-		 test_startup_memcmp(copy, source, size) > 0;
-	expect(ok, "startup memcmp reports ordering at the last byte");
-
-	ok = test_startup_memcmp(source, copy, 0) == 0;
-	expect(ok, "startup memcmp compares zero bytes as equal");
-}
-
 int cli_main(int argc, const char **argv)
 {
 	(void)argc;
 	(void)argv;
-
-	run_startup_memory_tests();
 
 	int64_t unix_seconds = fun_timing_now_unix();
 	/* 2020-01-01 .. 2100-01-01 */

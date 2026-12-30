@@ -1,0 +1,1 @@
+gcc -ffreestanding -c -fno-builtin -fno-tree-loop-distribute-patterns test.c -o test.o

@@ -1,1 +1,1 @@
-gcc -ffreestanding -nostdlib test.c ..\..\arch\startup\windows-amd64\windows.c -lkernel32 -o test.exe
+gcc -ffreestanding -Os -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib test.c ..\..\arch\startup\windows-amd64\windows.c -lkernel32 -o test.exe
