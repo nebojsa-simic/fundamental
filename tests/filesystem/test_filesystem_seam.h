@@ -63,6 +63,19 @@ bool test_filesystem_seam_root_available(TestFilesystemFixtureKind kind);
 bool test_filesystem_seam_native_exists(const char *path);
 bool test_filesystem_seam_native_remove_dir(const char *path);
 
+/* Creation mode/umask probes (Linux only; unsupported on Windows). */
+bool test_filesystem_seam_file_mode_supported(void);
+bool test_filesystem_seam_set_umask(unsigned int mask, unsigned int *previous);
+bool test_filesystem_seam_file_mode(const char *path, unsigned int *mode);
+
+/* Direct platform NULL-path probe (Linux only). */
+bool test_filesystem_seam_platform_file_create_null_supported(void);
+bool test_filesystem_seam_platform_file_create_null_rejected(void);
+
+/* Compile-time close-failure hook probe (Linux only). */
+bool test_filesystem_seam_platform_file_create_close_failure_supported(void);
+bool test_filesystem_seam_set_platform_file_create_close_failure(bool enabled);
+
 /* Working directory save/set/restore (Windows; unsupported on POSIX). */
 bool test_filesystem_seam_cwd_supported(void);
 bool test_filesystem_seam_get_cwd(char *out, size_t out_size);

@@ -199,10 +199,11 @@ Every suite-built `.c`/`.h` file under `tests/` follows the source policy
   fixture create/stat/listing and file deletion (`unlink`/`DeleteFileA`), and
   unexposed metadata. Use implemented semantically matching library primitives
   (`fun_filesystem_create_directory`/`remove_directory`/`list_directory`,
-  `fun_file_size`, `fun_file_exists`, `fun_file_open`/`fun_write_memory_to_file`/
+  `fun_file_size`, `fun_file_exists`, `fun_filesystem_create_file`,
+  `fun_file_open`/`fun_write_memory_to_file`/
   `fun_read_file_in_memory`, `fun_filesystem_walk_*`) where they exist;
-  `fun_filesystem_create_file` is not required (no Linux backend; Windows
-  truncates). The banned C stdlib set still applies in seams.
+  `fun_filesystem_create_file` creates or truncates a zero-length file on both
+  Linux and Windows. The banned C stdlib set still applies in seams.
 - **No test-source exemptions**: every `.c`/`.h` under `tests/` is audited,
   including anything placed under `tests/math/tools/`. There is no
   `exempt_file` rule table category or exempt path.
@@ -246,7 +247,7 @@ Every suite-built `.c`/`.h` file under `tests/` follows the source policy
   `tests/freestanding` covers only the clock, TLS isolation and thread pool.
 - **Linux raw-syscall support unit**: `tests/test_sys_linux-amd64.c` is a
   test-only seam unit supplying the closed POSIX symbol surface used by Linux
-  test seams (files, process, clone/futex/TLS threads, `getdents64`
+  test seams (files, `umask`, process, clone/futex/TLS threads, `getdents64`
   directories, raw sockets/select/byte order, errno, `usleep`, `mkdtemp`) with
   raw x86-64 syscalls and no banned C stdlib headers/calls. It lives under
   `tests/` and is never vendored. The 18 seam suites link it; the

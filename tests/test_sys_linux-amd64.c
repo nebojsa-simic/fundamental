@@ -76,6 +76,7 @@ static inline long test_sys_raw(long n, long a1, long a2, long a3, long a4,
 #define SYS_chmod 90
 #define SYS_fchmod 91
 #define SYS_chown 92
+#define SYS_umask 95
 #define SYS_getuid 102
 #define SYS_getgid 104
 #define SYS_geteuid 107
@@ -217,6 +218,11 @@ int fchmod(int fd, mode_t mode)
 {
 	return (int)test_sys_result(
 		test_sys_raw(SYS_fchmod, (long)fd, (long)mode, 0, 0, 0, 0));
+}
+
+mode_t umask(mode_t mask)
+{
+	return (mode_t)test_sys_raw(SYS_umask, (long)mask, 0, 0, 0, 0, 0);
 }
 
 int chown(const char *path, uid_t owner, gid_t group)

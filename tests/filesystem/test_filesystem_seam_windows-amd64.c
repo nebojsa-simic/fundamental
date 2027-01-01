@@ -622,6 +622,47 @@ bool test_filesystem_seam_root_available(TestFilesystemFixtureKind kind)
 	return ok;
 }
 
+bool test_filesystem_seam_file_mode_supported(void)
+{
+	return false;
+}
+
+bool test_filesystem_seam_set_umask(unsigned int mask, unsigned int *previous)
+{
+	(void)mask;
+	(void)previous;
+	return false;
+}
+
+bool test_filesystem_seam_file_mode(const char *path, unsigned int *mode)
+{
+	(void)path;
+	if (mode != NULL)
+		*mode = 0;
+	return false;
+}
+
+bool test_filesystem_seam_platform_file_create_null_supported(void)
+{
+	return false;
+}
+
+bool test_filesystem_seam_platform_file_create_null_rejected(void)
+{
+	return false;
+}
+
+bool test_filesystem_seam_platform_file_create_close_failure_supported(void)
+{
+	return false;
+}
+
+bool test_filesystem_seam_set_platform_file_create_close_failure(bool enabled)
+{
+	(void)enabled;
+	return false;
+}
+
 bool test_filesystem_seam_cwd_supported(void)
 {
 	return true;

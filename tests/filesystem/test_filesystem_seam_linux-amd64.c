@@ -8,9 +8,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef FUNDAMENTAL_TEST_FILE_CREATE_SEAMS
+#include "file_create_test_hooks.h"
+#endif
+
 #define SEAM_CAPACITY 1024
 
 extern const char **fun_arch_get_envp(void);
+extern int fun_platform_file_create(const char *path);
 
 static unsigned long g_fixture_counter;
 static int g_posix_probe_state = -1;
@@ -269,6 +274,60 @@ bool test_filesystem_seam_native_exists(const char *path)
 bool test_filesystem_seam_native_remove_dir(const char *path)
 {
 	return rmdir(path) == 0;
+}
+
+bool test_filesystem_seam_file_mode_supported(void)
+{
+	return true;
+}
+
+bool test_filesystem_seam_set_umask(unsigned int mask, unsigned int *previous)
+{
+	mode_t old_mask = umask((mode_t)mask);
+	if (previous != NULL)
+		*previous = (unsigned int)old_mask;
+	return true;
+}
+
+bool test_filesystem_seam_file_mode(const char *path, unsigned int *mode)
+{
+	if (path == NULL || mode == NULL)
+		return false;
+	struct stat info;
+	if (stat(path, &info) != 0)
+		return false;
+	*mode = (unsigned int)(info.st_mode & 0777);
+	return true;
+}
+
+bool test_filesystem_seam_platform_file_create_null_supported(void)
+{
+	return true;
+}
+
+bool test_filesystem_seam_platform_file_create_null_rejected(void)
+{
+	return fun_platform_file_create(NULL) == -1;
+}
+
+bool test_filesystem_seam_platform_file_create_close_failure_supported(void)
+{
+#ifdef FUNDAMENTAL_TEST_FILE_CREATE_SEAMS
+	return true;
+#else
+	return false;
+#endif
+}
+
+bool test_filesystem_seam_set_platform_file_create_close_failure(bool enabled)
+{
+#ifdef FUNDAMENTAL_TEST_FILE_CREATE_SEAMS
+	fun_test_file_create_set_close_failure(enabled ? 1 : 0);
+	return true;
+#else
+	(void)enabled;
+	return false;
+#endif
 }
 
 bool test_filesystem_seam_cwd_supported(void)
