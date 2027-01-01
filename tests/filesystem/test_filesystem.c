@@ -2737,13 +2737,16 @@ static void test_walk_child_path_too_long(void)
 		passed = 0;
 	while (passed && fun_string_length(root_text) < target_root_len) {
 		size_t current_len = (size_t)fun_string_length(root_text);
-		size_t needed = target_root_len - current_len;
+		size_t needed = target_root_len - current_len - 1;
 		size_t max_chunk = 200;
-		/* append adds a separator before the chunk; keep the chunk
-		 * non-empty when one character short of the target length. */
-		size_t chunk_len = needed > 1 ? needed - 1 : 1;
-		if (chunk_len > max_chunk)
-			chunk_len = max_chunk;
+		if (needed == 0) {
+			passed = 0;
+			break;
+		}
+		size_t chunk_len = needed > max_chunk ? max_chunk : needed;
+		size_t after = target_root_len - (current_len + 1 + chunk_len);
+		if (after == 1 && chunk_len > 1)
+			chunk_len--;
 		for (size_t i = 0; i < chunk_len; i++)
 			chunk[i] = 'a';
 		chunk[chunk_len] = '\0';
@@ -2761,7 +2764,8 @@ static void test_walk_child_path_too_long(void)
 	if (passed && !test_filesystem_seam_append(root_text, long_name, file_text,
 											   sizeof(file_text)))
 		passed = 0;
-	if (passed && (fun_string_length(root_text) >= FUN_WALK_PATH_SIZE ||
+	if (passed && (fun_string_length(root_text) != target_root_len ||
+				   fun_string_length(root_text) >= FUN_WALK_PATH_SIZE ||
 				   fun_string_length(file_text) <= FUN_WALK_PATH_SIZE))
 		passed = 0;
 	if (passed && create_dir_text(root_text).code != ERROR_CODE_NO_ERROR)
