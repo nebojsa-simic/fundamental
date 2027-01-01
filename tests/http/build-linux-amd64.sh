@@ -5,7 +5,7 @@ PROJECT_ROOT=../..
 
 gcc \
     -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../tests/test_sys_linux-amd64.c \
-    --std=c17 -D_POSIX_C_SOURCE=200809L -Os -g \
+    --std=c17 -D_POSIX_C_SOURCE=200809L -Os -g -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
     -I "$PROJECT_ROOT/include" \
     -I "$PROJECT_ROOT/tests" \
     test_http.c \
@@ -45,6 +45,6 @@ gcc \
     "$PROJECT_ROOT/arch/timing/linux-amd64/timing.c" \
     "$PROJECT_ROOT/src/console/console.c" \
     "$PROJECT_ROOT/arch/console/linux-amd64/console.c" \
-    -o test
+    -no-pie -o test
 
 echo "Build successful!"

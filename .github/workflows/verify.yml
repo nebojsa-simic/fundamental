@@ -1,0 +1,233 @@
+name: verify
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_call:
+    inputs:
+      ref:
+        description: Optional ref to verify (empty verifies the caller's event ref/SHA)
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: verify-windows
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Record checked-out commit
+        shell: pwsh
+        env:
+          VERIFY_REF: ${{ inputs.ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = (git rev-parse HEAD).Trim()
+          Write-Output "Checked-out commit: $head"
+          $ref = $env:VERIFY_REF
+          if (-not [string]::IsNullOrWhiteSpace($ref)) {
+            $expected = $null
+            foreach ($candidate in @("$ref^{commit}", "refs/remotes/origin/$ref^{commit}")) {
+              $resolved = git rev-parse --verify $candidate 2>$null
+              if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($resolved)) {
+                $expected = ($resolved | Select-Object -First 1).Trim()
+                break
+              }
+            }
+            if (-not $expected) {
+              Write-Error "Could not resolve ref '$ref' to a commit."
+              exit 1
+            }
+            Write-Output "Resolved ref commit: $expected"
+            if ($head -ne $expected) {
+              Write-Error "Checked-out commit $head does not match ref '$ref' ($expected)."
+              exit 1
+            }
+          }
+
+      - name: Provision PowerShell 7.7.1
+        shell: pwsh
+        env:
+          PWSH_ZIP_SHA256: "8F4C3878C8DA9A5A599C23294FD585AB3C4269A4EC140CF18B7904CDCA132A48"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'PowerShell-7.7.1-win-x64.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'powershell-7.7.1'
+          Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip' -OutFile $zip
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+          if ($actual -ine $env:PWSH_ZIP_SHA256) {
+            Write-Error "PowerShell 7.7.1 zip SHA-256 mismatch: expected $env:PWSH_ZIP_SHA256, got $actual."
+            exit 1
+          }
+          Write-Output "PowerShell 7.7.1 zip SHA-256 verified: $actual"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          if (-not (Test-Path -LiteralPath (Join-Path $dir 'pwsh.exe'))) {
+            Write-Error "Provisioned pwsh.exe not found in $dir."
+            exit 1
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+
+      - name: Provision winlibs MinGW GCC 16.2.0 r3
+        shell: pwsh
+        env:
+          GCC_ZIP_SHA256: "1f04e482797dc5f71fe2875cf2b743bfb9f5fd1de0955fdd3118438c0432ba5f"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'winlibs-mingw-gcc-16.2.0-r3.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'winlibs-mingw-gcc-16.2.0-r3'
+          Invoke-WebRequest -Uri 'https://github.com/brechtsanders/winlibs_mingw/releases/download/16.2.0posix-23.1.3-14.0.0-ucrt-r3/winlibs-x86_64-posix-seh-gcc-16.2.0-llvm-23.1.3-mingw-w64ucrt-14.0.0-r3.zip' -OutFile $zip
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+          if ($actual -ine $env:GCC_ZIP_SHA256) {
+            Write-Error "winlibs MinGW GCC 16.2.0 r3 zip SHA-256 mismatch: expected $env:GCC_ZIP_SHA256, got $actual."
+            exit 1
+          }
+          Write-Output "winlibs MinGW GCC 16.2.0 r3 zip SHA-256 verified: $actual"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $bin = Get-ChildItem -Path $dir -Directory |
+            ForEach-Object { Join-Path $_.FullName 'bin' } |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_ 'gcc.exe') } |
+            Select-Object -First 1
+          if (-not $bin) {
+            Write-Error "Provisioned gcc.exe not found under $dir."
+            exit 1
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+
+      - name: Log tool versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pwsh --version; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gcc --version; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git --version; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run tests
+        shell: pwsh
+        run: pwsh -NoProfile -File ./run-tests-windows-amd64.ps1
+
+      - name: Check test source policy (parity)
+        shell: pwsh
+        run: pwsh -NoProfile -File ./check-test-stdlib.ps1 -Parity
+
+      - name: Run demos
+        shell: pwsh
+        run: pwsh -NoProfile -File ./run-demos-windows-amd64.ps1
+
+  linux:
+    name: verify-linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Record checked-out commit
+        shell: bash
+        env:
+          VERIFY_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          echo "Checked-out commit: $head"
+          ref="${VERIFY_REF:-}"
+          if [ -n "$ref" ]; then
+            expected=""
+            if git rev-parse --verify "${ref}^{commit}" >/dev/null 2>&1; then
+              expected="$(git rev-parse --verify "${ref}^{commit}")"
+            elif git rev-parse --verify "refs/remotes/origin/${ref}^{commit}" >/dev/null 2>&1; then
+              expected="$(git rev-parse --verify "refs/remotes/origin/${ref}^{commit}")"
+            fi
+            if [ -z "$expected" ]; then
+              echo "::error::Could not resolve ref '$ref' to a commit"
+              exit 1
+            fi
+            echo "Resolved ref commit: $expected"
+            if [ "$head" != "$expected" ]; then
+              echo "::error::Checked-out commit $head does not match ref '$ref' ($expected)"
+              exit 1
+            fi
+          fi
+
+      - name: Provision clang-format 22.1.8
+        shell: bash
+        run: |
+          set -euo pipefail
+          req="$RUNNER_TEMP/clang-format-requirements.txt"
+          printf '%s\n' 'clang-format==22.1.8 --hash=sha256:b00cff6bfd1f1686f073a4fdf1cb937dbd58bf7510c659477805c03afdea0816' > "$req"
+          python3 -m pip install --user --break-system-packages --no-deps --only-binary=:all: --require-hashes -r "$req"
+          user_bin="$(python3 -m site --user-base)/bin"
+          if [ ! -d "$user_bin" ]; then
+            echo "::error::pip user bin directory not found: $user_bin"
+            exit 1
+          fi
+          echo "$user_bin" >> "$GITHUB_PATH"
+          export PATH="$user_bin:$PATH"
+          command -v clang-format
+          clang-format --version
+
+      - name: Assert and log tool versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cf_out="$(clang-format --version)"
+          echo "$cf_out"
+          cf_version="$(printf '%s\n' "$cf_out" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+          if [ "$cf_version" != "22.1.8" ]; then
+            echo "::error::Expected clang-format 22.1.8, got: $cf_out"
+            exit 1
+          fi
+          gcc --version
+          bash --version
+          git --version
+
+      - name: Run tests
+        shell: bash
+        run: bash ./run-tests-linux-amd64.sh
+
+      - name: Check test source policy (parity)
+        shell: bash
+        run: bash ./check-test-stdlib.sh --parity
+
+      - name: Check build scripts
+        shell: bash
+        run: bash ./check-build-scripts.sh
+
+      - name: Check format
+        shell: bash
+        run: bash ./check-format.sh
+
+      - name: Run demos
+        shell: bash
+        run: bash ./run-demos-linux-amd64.sh
+
+  verify:
+    name: verify
+    needs: [windows, linux]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check platform job results
+        shell: bash
+        env:
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          LINUX_RESULT: ${{ needs.linux.result }}
+        run: |
+          set -euo pipefail
+          echo "windows=$WINDOWS_RESULT"
+          echo "linux=$LINUX_RESULT"
+          if [ "$WINDOWS_RESULT" != "success" ] || [ "$LINUX_RESULT" != "success" ]; then
+            echo "::error::Verification failed: windows=$WINDOWS_RESULT linux=$LINUX_RESULT"
+            exit 1
+          fi

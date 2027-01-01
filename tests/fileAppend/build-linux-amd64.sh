@@ -20,6 +20,6 @@ gcc \
     ../../src/string/stringConversion.c \
     ../../src/string/stringOperations.c \
     ../../src/string/stringTemplate.c \
-    -o test
+    -no-pie -o test
 
 strip --strip-unneeded test

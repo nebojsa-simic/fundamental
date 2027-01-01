@@ -20,7 +20,7 @@ gcc \
     ../../arch/async/linux-amd64/async.c \
     ../../src/console/console.c \
     ../../arch/console/linux-amd64/console.c \
-    -o test || exit 1
+    -no-pie -o test || exit 1
 
 strip --strip-unneeded test || exit 1
 

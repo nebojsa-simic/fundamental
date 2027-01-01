@@ -18,4 +18,4 @@ gcc \
     ../../src/console/console.c \
     ../../arch/console/linux-amd64/console.c \
     ../../arch/memory/linux-amd64/memory.c \
-    -o test
+    -no-pie -o test

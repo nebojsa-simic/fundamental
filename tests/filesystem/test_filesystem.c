@@ -2739,11 +2739,14 @@ static void test_walk_child_path_too_long(void)
 		size_t current_len = (size_t)fun_string_length(root_text);
 		size_t needed = target_root_len - current_len - 1;
 		size_t max_chunk = 200;
-		size_t chunk_len = needed > max_chunk ? max_chunk : needed;
-		if (chunk_len == 0) {
+		if (needed == 0) {
 			passed = 0;
 			break;
 		}
+		size_t chunk_len = needed > max_chunk ? max_chunk : needed;
+		size_t after = target_root_len - (current_len + 1 + chunk_len);
+		if (after == 1 && chunk_len > 1)
+			chunk_len--;
 		for (size_t i = 0; i < chunk_len; i++)
 			chunk[i] = 'a';
 		chunk[chunk_len] = '\0';
@@ -2761,7 +2764,8 @@ static void test_walk_child_path_too_long(void)
 	if (passed && !test_filesystem_seam_append(root_text, long_name, file_text,
 											   sizeof(file_text)))
 		passed = 0;
-	if (passed && (fun_string_length(root_text) >= FUN_WALK_PATH_SIZE ||
+	if (passed && (fun_string_length(root_text) != target_root_len ||
+				   fun_string_length(root_text) >= FUN_WALK_PATH_SIZE ||
 				   fun_string_length(file_text) <= FUN_WALK_PATH_SIZE))
 		passed = 0;
 	if (passed && create_dir_text(root_text).code != ERROR_CODE_NO_ERROR)
@@ -2965,12 +2969,20 @@ static void test_walk_root_only_bases(void)
 			Path p2 = { slots2, 0, false, 4, NULL };
 			ErrorResult c1 = fun_path_from_string(b1, &p1);
 			ErrorResult c2 = fun_path_from_string(b2, &p2);
-			char expected_root[128];
-			test_filesystem_seam_expected_root(TEST_FS_FIXTURE_DRIVE_ROOT,
-											   expected_root,
-											   sizeof(expected_root));
+			char cwd[1024] = { 0 };
+			char expected_root[4] = { 0 };
+			int have_expected_root = 0;
+			if (test_filesystem_seam_get_cwd(cwd, sizeof(cwd)) &&
+				((cwd[0] >= 'A' && cwd[0] <= 'Z') ||
+				 (cwd[0] >= 'a' && cwd[0] <= 'z')) &&
+				cwd[1] == ':') {
+				expected_root[0] = cwd[0];
+				expected_root[1] = ':';
+				expected_root[2] = '\0';
+				have_expected_root = 1;
+			}
 			int ok = c1.code == ERROR_CODE_NO_ERROR &&
-					 c2.code == ERROR_CODE_NO_ERROR;
+					 c2.code == ERROR_CODE_NO_ERROR && have_expected_root;
 			int had1 = 0;
 			int had2 = 0;
 			if (ok) {

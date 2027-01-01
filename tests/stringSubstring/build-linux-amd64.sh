@@ -19,6 +19,6 @@ $CC $CFLAGS \
     "$PROJECT_ROOT/src/string/stringTemplate.c" \
     "$PROJECT_ROOT/src/console/console.c" \
     "$PROJECT_ROOT/arch/console/linux-amd64/console.c" \
-    -o "$SCRIPT_DIR/test"
+    -no-pie -o "$SCRIPT_DIR/test"
 
 echo "Build complete!"

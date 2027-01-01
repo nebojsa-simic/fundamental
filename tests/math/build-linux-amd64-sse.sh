@@ -1,7 +1,7 @@
 #!/bin/bash
 gcc \
     -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
-    --std=c17 -Os -fno-math-errno \
+    --std=c17 -Os -fno-math-errno -DFUN_MATH_TEST_ISA_SCALAR=1 \
     -I ../../include \
     test_main.c \
     test_scalar_accuracy.c \
@@ -22,7 +22,7 @@ gcc \
     ../../arch/memory/linux-amd64/memory.c \
     ../../src/string/stringConversion.c \
     ../../src/string/stringOperations.c \
-    -o test || exit 1
+    -no-pie -o test || exit 1
 
 echo "Build complete: test"
 exit 0

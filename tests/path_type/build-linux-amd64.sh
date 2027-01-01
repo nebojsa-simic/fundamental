@@ -33,7 +33,7 @@ ${CC} ${CFLAGS} \
     -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
    test_path_conversion.c \
    $COMMON_SRCS \
-   -o test_conversion
+   -no-pie -o test_conversion
 
 # Compile test_path_operations.c
 echo "Compiling test_path_operations.c..."
@@ -41,7 +41,7 @@ ${CC} ${CFLAGS} \
     -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
    test_path_operations.c \
    $COMMON_SRCS \
-   -o test_operations
+   -no-pie -o test_operations
 
 # Compile test_path_component_access.c
 echo "Compiling test_path_component_access.c..."
@@ -49,7 +49,7 @@ ${CC} ${CFLAGS} \
     -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c \
    test_path_component_access.c \
    $COMMON_SRCS \
-   -o test_component_access
+   -no-pie -o test_component_access
 
 # Create wrapper test script
 cat > test << 'EOF'

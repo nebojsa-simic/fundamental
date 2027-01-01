@@ -14,6 +14,6 @@ gcc \
     ../../src/string/stringConversion.c \
     ../../src/string/stringTemplate.c \
     ../../arch/memory/linux-amd64/memory.c \
-    -o test
+    -no-pie -o test
 
 echo "Build successful!"
