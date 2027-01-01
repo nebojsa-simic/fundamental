@@ -14,15 +14,15 @@
 #define TEST_DIR "./"
 #define TEST_FILE_PATH ".\\test_read_file.tmp"
 
-#include <windows.h>
-
 /*
  * White-box include: the read suite checks the completion registry's
  * cancel/reap contract directly, because a genuinely pending ring transfer
- * cannot be produced through the public API.
+ * cannot be produced through the public API. Pin the Windows version macros
+ * before <windows.h> so winbase.h and ioringcompat.h agree on the
+ * FILE_WRITE_FLAGS / FILE_FLUSH_MODE declarations.
  */
-#undef NTDDI_VERSION
-#define NTDDI_VERSION NTDDI_WIN10_NI
+#include "../../arch/file/windows-amd64/ring_ntddi.h"
+#include <windows.h>
 #include "../../arch/file/windows-amd64/ring_shared.h"
 
 typedef struct {
