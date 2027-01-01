@@ -75,11 +75,6 @@ void fun_http_test_tls_set_stall(int stall)
 	g_tls_stall = stall ? 1 : 0;
 }
 
-int fun_http_test_tls_stall(void)
-{
-	return g_tls_stall;
-}
-
 size_t fun_http_test_tls_hostname_count(void)
 {
 	return g_tls_host_count;

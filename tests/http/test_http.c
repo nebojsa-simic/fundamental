@@ -889,6 +889,52 @@ static void test_same_host_explicit_port_ignored(void)
 		  "same-host explicit port ignored");
 }
 
+static void test_same_host_explicit_port_ignored_plain(void)
+{
+	TestPeer *peer;
+	uint16_t port = 0;
+	char body[64] = { 0 };
+	HttpResponse resp = { 0 };
+	AsyncResult r;
+	PeerState *st = &g_ps;
+	char loc[64] = { 0 };
+	char port_str[16];
+	char other_str[16];
+	char expected_host[64] = { 0 };
+	size_t pos = 0;
+	uint16_t other_port = 8080;
+
+	peer_init(st, PEER_RESP_REDIRECT_THEN_FINAL, 302, NULL, 1, 0, 0);
+	peer = start_scripted_peer(st, &port);
+	if (!peer) {
+		CHECK(0, "same-host explicit port ignored plain HTTP");
+		return;
+	}
+	if (port == other_port)
+		other_port = 8081;
+	fun_string_from_int((int64_t)port, 10, port_str, sizeof(port_str));
+	fun_string_from_int((int64_t)other_port, 10, other_str, sizeof(other_str));
+	append_str(loc, &pos, sizeof(loc), "http://127.0.0.1:");
+	append_str(loc, &pos, sizeof(loc), other_str);
+	append_str(loc, &pos, sizeof(loc), "/next");
+	st->location = loc;
+	pos = 0;
+	append_str(expected_host, &pos, sizeof(expected_host), "127.0.0.1:");
+	append_str(expected_host, &pos, sizeof(expected_host), port_str);
+
+	r = await_local_get(port, "127.0.0.1", "/start", 0, NULL, body,
+						sizeof(body), &resp);
+	fun_test_peer_stop(peer);
+	CHECK(r.status == ASYNC_COMPLETED && resp.status_code == 200 &&
+			  resp.redirects_followed == 1 && st->requests == 2 &&
+			  fun_http_test_dns_call_count() == 0 &&
+			  str_is(st->paths[1], "/next") &&
+			  str_is(st->hosts[0], expected_host) &&
+			  str_is(st->hosts[1], expected_host) &&
+			  body_is(body, resp.body_length, "final-body"),
+		  "same-host explicit port ignored plain HTTP");
+}
+
 static void test_mixed_case_same_host_extra_headers(void)
 {
 	TestPeer *peer;
@@ -1086,6 +1132,51 @@ static void test_cross_host_https_explicit_default_port(void)
 			  str_is(st->paths[1], "/path") &&
 			  str_is(st->hosts[1], "other.example"),
 		  "explicit default port omitted from Host");
+}
+
+static void test_cross_host_https_ipv4_literal(void)
+{
+	TestPeer *peer;
+	uint16_t port = 0;
+	char body[64] = { 0 };
+	HttpResponse resp = { 0 };
+	AsyncResult r;
+	PeerState *st = &g_ps;
+	char loc[64] = { 0 };
+	char port_str[16];
+	char expected_host[64] = { 0 };
+	size_t pos = 0;
+
+	peer_init(st, PEER_RESP_REDIRECT_THEN_FINAL, 302, NULL, 1, 0, 1);
+	peer = start_scripted_peer(st, &port);
+	if (!peer) {
+		CHECK(0, "cross-host HTTPS IPv4-literal redirect");
+		return;
+	}
+	fun_string_from_int((int64_t)port, 10, port_str, sizeof(port_str));
+	append_str(loc, &pos, sizeof(loc), "https://127.0.0.1:");
+	append_str(loc, &pos, sizeof(loc), port_str);
+	append_str(loc, &pos, sizeof(loc), "/v4");
+	st->location = loc;
+	pos = 0;
+	append_str(expected_host, &pos, sizeof(expected_host), "127.0.0.1:");
+	append_str(expected_host, &pos, sizeof(expected_host), port_str);
+
+	r = await_local_get(port, "origin.example", "/start", 0, NULL, body,
+						sizeof(body), &resp);
+	fun_test_peer_stop(peer);
+	CHECK(r.status == ASYNC_COMPLETED && resp.status_code == 200 &&
+			  resp.redirects_followed == 1 &&
+			  body_is(body, resp.body_length, "final-body") &&
+			  st->requests == 2 && st->connections == 2 &&
+			  fun_http_test_dns_call_count() == 1 &&
+			  str_is(fun_http_test_dns_host_at(0), "127.0.0.1") &&
+			  fun_http_test_dns_port_at(0) == port &&
+			  fun_http_test_tls_hostname_count() == 1 &&
+			  str_is(fun_http_test_tls_hostname_at(0), "127.0.0.1") &&
+			  str_is(st->paths[1], "/v4") &&
+			  str_is(st->hosts[1], expected_host),
+		  "cross-host HTTPS IPv4-literal redirect");
 }
 
 static void test_cross_host_https_empty_path_and_query(void)
@@ -1872,16 +1963,33 @@ int cli_main(int argc, const char **argv)
 		300, "bad#loc", "300 with malformed Location returned final");
 	test_non_redirect_3xx_with_location(
 		303, "not-a-location", "303 with malformed Location returned final");
+	test_non_redirect_3xx_with_location(
+		300, "/next", "300 with valid Location returned final");
+	test_non_redirect_3xx_with_location(
+		303, "/next", "303 with valid Location returned final");
+	test_non_redirect_3xx_with_location(
+		304, "/next", "304 with valid Location returned final");
+	test_non_redirect_3xx_with_location(
+		300, "https://other.example/next",
+		"300 with valid absolute Location returned final");
+	test_non_redirect_3xx_with_location(
+		303, "https://other.example/next",
+		"303 with valid absolute Location returned final");
+	test_non_redirect_3xx_with_location(
+		304, "https://other.example/next",
+		"304 with valid absolute Location returned final");
 	test_redirect_limit_exhaustion();
 	test_redirect_validation_matrix();
 	test_same_host_absolute_plain();
 	test_same_host_explicit_port_ignored();
+	test_same_host_explicit_port_ignored_plain();
 	test_mixed_case_same_host_extra_headers();
 	test_uppercase_http_same_host();
 	test_same_host_empty_path_and_protocol_relative();
 	test_cross_host_https_default_port();
 	test_cross_host_https_explicit_port();
 	test_cross_host_https_explicit_default_port();
+	test_cross_host_https_ipv4_literal();
 	test_cross_host_https_empty_path_and_query();
 	test_uppercase_https_and_host_case();
 	test_at_and_brackets_in_path_query();

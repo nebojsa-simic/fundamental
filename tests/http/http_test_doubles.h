@@ -18,7 +18,6 @@ void fun_http_test_reset(void);
 
 /* TLS handshake doubles: pending while stall is set, otherwise immediate. */
 void fun_http_test_tls_set_stall(int stall);
-int fun_http_test_tls_stall(void);
 
 /* Recorded hostnames passed to fun_tls_handshake_create() (SNI/cert name). */
 size_t fun_http_test_tls_hostname_count(void);
