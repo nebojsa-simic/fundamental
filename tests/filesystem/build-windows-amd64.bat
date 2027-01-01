@@ -18,12 +18,14 @@ set SOURCES=^
     %SCRIPT_DIR%test_filesystem.c ^
     %PROJECT_ROOT%\tests\filesystem\test_filesystem_seam_windows-amd64.c ^
     %PROJECT_ROOT%\src\filesystem\directory.c ^
+    %PROJECT_ROOT%\src\filesystem\file_create.c ^
     %PROJECT_ROOT%\src\filesystem\file_exists.c ^
     %PROJECT_ROOT%\src\filesystem\file_size.c ^
     %PROJECT_ROOT%\src\filesystem\path.c ^
     %PROJECT_ROOT%\src\filesystem\walk.c ^
     %PROJECT_ROOT%\src\tsv\tsv.c ^
     %PROJECT_ROOT%\arch\filesystem\windows-amd64\directory.c ^
+    %PROJECT_ROOT%\arch\filesystem\windows-amd64\file_create.c ^
     %PROJECT_ROOT%\arch\filesystem\windows-amd64\file_exists.c ^
     %PROJECT_ROOT%\arch\filesystem\windows-amd64\file_size.c ^
     %PROJECT_ROOT%\arch\filesystem\windows-amd64\path.c ^

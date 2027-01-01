@@ -189,7 +189,7 @@ The filesystem module SHALL provide function to list directory contents using Pa
 - **THEN** the native path preserves the respective `\\?\<drive>:` or `\\.\<drive>:` root and the entries are listed in TSV format
 
 ### Requirement: Create empty file
-The system SHALL create or truncate a zero-length regular file at a caller path, preserving any Path root and rejecting invalid root shapes, and SHALL return an error when the file cannot be created.
+The system SHALL create or truncate a zero-length regular file at a caller path, preserving any Path root and rejecting invalid root shapes, and SHALL return an error when the file cannot be created. It SHALL report an error, without rolling back the created or truncated file, when the platform reports a close failure. On Linux, a newly created file SHALL use mode 0644 subject to the process umask.
 
 #### Scenario: Create a new empty file
 - **WHEN** an empty file is created at a path whose parent directory exists
@@ -237,6 +237,23 @@ The system SHALL create or truncate a zero-length regular file at a caller path,
 - **WHEN** `fun_filesystem_create_file` is called with a Path whose `components == NULL` (including count 0)
 - **THEN** it returns `ERROR_CODE_NULL_POINTER` per validation precedence
 - **AND** no file is created or truncated
+
+#### Scenario: Create file on Linux applies creation mode
+- **WHEN** `fun_filesystem_create_file` creates a new file on Linux while the process umask is `022`
+- **THEN** the file exists as a zero-length regular file with mode `0644`
+
+#### Scenario: Create file on Linux uses creation mode with permissive umask
+- **WHEN** `fun_filesystem_create_file` creates a new file on Linux while the process umask is `000`
+- **THEN** the file exists as a zero-length regular file with mode `0644`
+
+#### Scenario: Create file on Linux honors restrictive umask
+- **WHEN** `fun_filesystem_create_file` creates a new file on Linux while the process umask is `077`
+- **THEN** the file exists as a zero-length regular file with mode `0600`
+
+#### Scenario: Create file on Linux reports platform close failure
+- **WHEN** `fun_filesystem_create_file` is called on Linux while the platform close failure is forced via the test-only file-create seam hook
+- **THEN** it returns `ERROR_CODE_PERMISSION_DENIED`
+- **AND** the zero-length file has been created at the target path
 
 ### Requirement: Windows Rooted Path Resolution for Directory Operations
 On Windows, create, remove and list operations SHALL resolve an absolute Path with no explicit root (such as `\foo` or `/foo`) at the I/O boundary against the current drive, or the current UNC share when the current directory is UNC. If the current root cannot be determined the operation SHALL return `ERROR_CODE_PATH_INVALID` and perform no filesystem change.

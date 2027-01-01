@@ -10,6 +10,25 @@
 #define RED_CROSS "\033[0;31m✗\033[0m"
 #define MAX_PATH_COMPONENTS 32
 #define CANARY ((const char *)0xA5A5)
+#define CREATE_FILE_NEW_PATH "test_output/create_file_new.txt"
+#define CREATE_FILE_TRUNCATE_PATH "test_output/create_file_truncate.txt"
+#define CREATE_FILE_MISSING_PARENT_PATH \
+	"test_output/create_file_missing_parent/file.txt"
+#define CREATE_FILE_CANARY_PATH "test_output/create_file_canary.txt"
+#define CREATE_FILE_INVALID_TARGET_PATH \
+	"test_output/create_file_invalid_root_result.txt"
+#define CREATE_FILE_MODE_PROBE_PATH "test_output/create_file_mode_probe.txt"
+#define CREATE_FILE_MODE_022_PATH "test_output/create_file_mode_022.txt"
+#define CREATE_FILE_MODE_000_PATH "test_output/create_file_mode_000.txt"
+#define CREATE_FILE_MODE_077_PATH "test_output/create_file_mode_077.txt"
+#define CREATE_FILE_CLOSE_FAILURE_PATH \
+	"test_output/create_file_close_failure.txt"
+#define MODE_FALLBACK_PATH_CAPACITY 1024
+#define MODE_FALLBACK_PATH_MAX 4
+
+static char g_mode_fallback_paths[MODE_FALLBACK_PATH_MAX]
+								 [MODE_FALLBACK_PATH_CAPACITY];
+static size_t g_mode_fallback_path_count;
 
 static int g_passed;
 static int g_failures;
@@ -78,6 +97,8 @@ static void print_test_result(const char *test_name, int passed)
 		fun_console_write_line(test_name);
 	}
 }
+
+static void print_skip_result(const char *test_name);
 
 // Test: fun_filesystem_create_directory
 static void test_fun_filesystem_create_directory(void)
@@ -756,6 +777,284 @@ static void test_remove_directory_not_empty_error_code(void)
 	// Should return DIRECTORY_NOT_EMPTY, not PERMISSION_DENIED
 	print_test_result("test_remove_directory_not_empty_error_code",
 					  result.code == ERROR_CODE_DIRECTORY_NOT_EMPTY);
+}
+
+// Test: fun_filesystem_create_file creates a new empty file
+static void test_fun_filesystem_create_file_new(void)
+{
+	const char *test_path = CREATE_FILE_NEW_PATH;
+	test_filesystem_remove_fixture(test_path);
+	Path path = make_path_from_string(test_path);
+
+	ErrorResult result = fun_filesystem_create_file(path);
+	boolResult exists = fun_file_exists(path);
+	uint64_t size = 1;
+	voidResult size_result = fun_file_size(path, &size);
+
+	test_filesystem_remove_fixture(test_path);
+
+	int passed = result.code == ERROR_CODE_NO_ERROR &&
+				 fun_error_is_ok(exists.error) && exists.value &&
+				 fun_error_is_ok(size_result.error) && size == 0;
+	print_test_result("fun_filesystem_create_file_new", passed);
+}
+
+// Test: fun_filesystem_create_file truncates an existing non-empty file
+static void test_fun_filesystem_create_file_truncate(void)
+{
+	const char *test_path = CREATE_FILE_TRUNCATE_PATH;
+	test_filesystem_remove_fixture(test_path);
+	int wrote = test_filesystem_write_fixture(test_path, "payload", 7);
+	Path path = make_path_from_string(test_path);
+	uint64_t before = 0;
+	voidResult before_result = fun_file_size(path, &before);
+
+	ErrorResult result = fun_filesystem_create_file(path);
+
+	uint64_t after = 1;
+	voidResult after_result = fun_file_size(path, &after);
+	boolResult exists = fun_file_exists(path);
+	test_filesystem_remove_fixture(test_path);
+
+	int passed = wrote && fun_error_is_ok(before_result.error) && before == 7 &&
+				 result.code == ERROR_CODE_NO_ERROR &&
+				 fun_error_is_ok(after_result.error) && after == 0 &&
+				 fun_error_is_ok(exists.error) && exists.value;
+	print_test_result("fun_filesystem_create_file_truncate", passed);
+}
+
+// Test: fun_filesystem_create_file fails when the parent directory is missing
+static void test_fun_filesystem_create_file_missing_parent(void)
+{
+	const char *test_path = CREATE_FILE_MISSING_PARENT_PATH;
+	test_filesystem_remove_fixture(test_path);
+	Path path = make_path_from_string(test_path);
+
+	ErrorResult result = fun_filesystem_create_file(path);
+	boolResult exists = fun_file_exists(path);
+
+	test_filesystem_remove_fixture(test_path);
+
+	int passed = fun_error_is_error(result) && fun_error_is_ok(exists.error) &&
+				 !exists.value;
+	print_test_result("fun_filesystem_create_file_missing_parent", passed);
+}
+
+// Test: fun_filesystem_create_file rejects an empty relative Path
+static void test_fun_filesystem_create_file_empty_relative(void)
+{
+	const char *slots[8];
+	Path relative_empty = { slots, 0, false, 8, NULL };
+	ErrorResult result = fun_filesystem_create_file(relative_empty);
+	print_test_result("fun_filesystem_create_file_empty_relative",
+					  result.code == ERROR_CODE_PATH_INVALID);
+}
+
+// Test: fun_filesystem_create_file rejects a NULL components Path
+static void test_fun_filesystem_create_file_null_components(void)
+{
+	Path null_components = { NULL, 0, false, 0, NULL };
+	Path null_components_nonzero = { NULL, 2, false, 2, NULL };
+	ErrorResult empty_result = fun_filesystem_create_file(null_components);
+	ErrorResult nonzero_result =
+		fun_filesystem_create_file(null_components_nonzero);
+	int passed = empty_result.code == ERROR_CODE_NULL_POINTER &&
+				 nonzero_result.code == ERROR_CODE_NULL_POINTER;
+	print_test_result("fun_filesystem_create_file_null_components", passed);
+}
+
+// Test: fun_filesystem_create_file rejects invalid root shapes
+static void test_fun_filesystem_create_file_invalid_roots(void)
+{
+	int passed = 1;
+	const char *canary_components[] = { "test_output",
+										"create_file_canary.txt" };
+	const char *relative_components[] = {
+		"test_output", "create_file_invalid_root_result.txt"
+	};
+
+	test_filesystem_remove_fixture(CREATE_FILE_CANARY_PATH);
+	test_filesystem_remove_fixture(CREATE_FILE_INVALID_TARGET_PATH);
+	if (!test_filesystem_write_fixture(CREATE_FILE_CANARY_PATH, "canary", 6))
+		passed = 0;
+	Path canary_path = make_path_from_string(CREATE_FILE_CANARY_PATH);
+	uint64_t canary_size = 0;
+	voidResult canary_size_result = fun_file_size(canary_path, &canary_size);
+	if (fun_error_is_error(canary_size_result.error) || canary_size != 6)
+		passed = 0;
+
+	Path bad_canary_roots[4] = {
+		{ canary_components, 2, false, 2, "C:" },
+		{ canary_components, 2, true, 2, "" },
+		{ canary_components, 2, true, 2, "C:/" },
+		{ canary_components, 2, true, 2, "C:\\" },
+	};
+	for (size_t i = 0;
+		 i < sizeof(bad_canary_roots) / sizeof(bad_canary_roots[0]); i++) {
+		if (fun_filesystem_create_file(bad_canary_roots[i]).code !=
+			ERROR_CODE_PATH_INVALID)
+			passed = 0;
+	}
+
+	uint64_t canary_size_after = 0;
+	voidResult canary_after_result =
+		fun_file_size(canary_path, &canary_size_after);
+	boolResult canary_exists = fun_file_exists(canary_path);
+	if (fun_error_is_error(canary_after_result.error) ||
+		canary_size_after != 6 || !fun_error_is_ok(canary_exists.error) ||
+		!canary_exists.value)
+		passed = 0;
+	test_filesystem_remove_fixture(CREATE_FILE_CANARY_PATH);
+
+	Path bad_relative_roots[4] = {
+		{ relative_components, 2, false, 2, "C:" },
+		{ relative_components, 2, true, 2, "" },
+		{ relative_components, 2, true, 2, "C:/" },
+		{ relative_components, 2, true, 2, "C:\\" },
+	};
+	for (size_t i = 0;
+		 i < sizeof(bad_relative_roots) / sizeof(bad_relative_roots[0]); i++) {
+		if (fun_filesystem_create_file(bad_relative_roots[i]).code !=
+			ERROR_CODE_PATH_INVALID)
+			passed = 0;
+	}
+	Path invalid_target_path =
+		make_path_from_string(CREATE_FILE_INVALID_TARGET_PATH);
+	boolResult invalid_target_exists = fun_file_exists(invalid_target_path);
+	if (!fun_error_is_ok(invalid_target_exists.error) ||
+		invalid_target_exists.value)
+		passed = 0;
+	test_filesystem_remove_fixture(CREATE_FILE_INVALID_TARGET_PATH);
+
+	print_test_result("fun_filesystem_create_file_invalid_roots", passed);
+}
+
+static int create_file_mode_dir_supports_modes(void)
+{
+	const char *probe_path = CREATE_FILE_MODE_PROBE_PATH;
+	test_filesystem_remove_fixture(probe_path);
+	Path path = make_path_from_string(probe_path);
+	unsigned int previous = 0;
+	int set_ok = test_filesystem_seam_set_umask(077, &previous);
+	ErrorResult result = fun_filesystem_create_file(path);
+	int restore_ok = test_filesystem_seam_set_umask(previous, NULL);
+	unsigned int mode = 0;
+	int mode_ok = test_filesystem_seam_file_mode(probe_path, &mode);
+	test_filesystem_remove_fixture(probe_path);
+	return set_ok && restore_ok && result.code == ERROR_CODE_NO_ERROR &&
+		   mode_ok && mode == 0600;
+}
+
+static int register_mode_fallback_path(const char *path)
+{
+	if (g_mode_fallback_path_count >= MODE_FALLBACK_PATH_MAX)
+		return 0;
+	char *slot = g_mode_fallback_paths[g_mode_fallback_path_count];
+	if (fun_error_is_error(
+			fun_string_copy(path, slot, MODE_FALLBACK_PATH_CAPACITY).error))
+		return 0;
+	g_mode_fallback_path_count++;
+	return 1;
+}
+
+static void run_create_file_mode_case(const char *test_name,
+									  const char *test_path, unsigned int mask,
+									  unsigned int expected_mode)
+{
+	if (!test_filesystem_seam_file_mode_supported()) {
+		print_skip_result(test_name);
+		return;
+	}
+	char fallback_path[1024];
+	const char *target_path = test_path;
+	if (!create_file_mode_dir_supports_modes()) {
+		if (!test_filesystem_seam_fixture_path(
+				TEST_FS_FIXTURE_POSIX_DOUBLE_SLASH, "", fallback_path,
+				sizeof(fallback_path)) ||
+			!register_mode_fallback_path(fallback_path)) {
+			print_test_result(test_name, 0);
+			return;
+		}
+		target_path = fallback_path;
+	}
+	test_filesystem_remove_fixture(target_path);
+	Path path = make_path_from_string(target_path);
+	unsigned int previous = 0;
+	int set_ok = test_filesystem_seam_set_umask(mask, &previous);
+	ErrorResult result = fun_filesystem_create_file(path);
+	int restore_ok = test_filesystem_seam_set_umask(previous, NULL);
+
+	boolResult exists = fun_file_exists(path);
+	uint64_t size = 1;
+	voidResult size_result = fun_file_size(path, &size);
+	unsigned int mode = 0;
+	int mode_ok = test_filesystem_seam_file_mode(target_path, &mode);
+	test_filesystem_remove_fixture(target_path);
+
+	int passed = set_ok && restore_ok && result.code == ERROR_CODE_NO_ERROR &&
+				 fun_error_is_ok(exists.error) && exists.value &&
+				 fun_error_is_ok(size_result.error) && size == 0 && mode_ok &&
+				 mode == expected_mode;
+	print_test_result(test_name, passed);
+}
+
+static void test_fun_filesystem_create_file_mode_022(void)
+{
+	run_create_file_mode_case("fun_filesystem_create_file_mode_022",
+							  CREATE_FILE_MODE_022_PATH, 022, 0644);
+}
+
+static void test_fun_filesystem_create_file_mode_000(void)
+{
+	run_create_file_mode_case("fun_filesystem_create_file_mode_000",
+							  CREATE_FILE_MODE_000_PATH, 000, 0644);
+}
+
+static void test_fun_filesystem_create_file_mode_077(void)
+{
+	run_create_file_mode_case("fun_filesystem_create_file_mode_077",
+							  CREATE_FILE_MODE_077_PATH, 077, 0600);
+}
+
+// Test: direct platform call rejects a NULL path on Linux
+static void test_fun_filesystem_create_file_platform_null(void)
+{
+	const char *name = "fun_filesystem_create_file_platform_null";
+	if (!test_filesystem_seam_platform_file_create_null_supported()) {
+		print_skip_result(name);
+		return;
+	}
+	print_test_result(
+		name, test_filesystem_seam_platform_file_create_null_rejected());
+}
+
+// Test: fun_filesystem_create_file reports a platform close failure
+static void test_fun_filesystem_create_file_close_failure(void)
+{
+	const char *name = "fun_filesystem_create_file_close_failure";
+	if (!test_filesystem_seam_platform_file_create_close_failure_supported()) {
+		print_skip_result(name);
+		return;
+	}
+	const char *test_path = CREATE_FILE_CLOSE_FAILURE_PATH;
+	test_filesystem_remove_fixture(test_path);
+	Path path = make_path_from_string(test_path);
+	int hook_set =
+		test_filesystem_seam_set_platform_file_create_close_failure(true);
+	ErrorResult result = fun_filesystem_create_file(path);
+	int hook_reset =
+		test_filesystem_seam_set_platform_file_create_close_failure(false);
+
+	boolResult exists = fun_file_exists(path);
+	uint64_t size = 1;
+	voidResult size_result = fun_file_size(path, &size);
+	test_filesystem_remove_fixture(test_path);
+
+	int passed = hook_set && hook_reset &&
+				 result.code == ERROR_CODE_PERMISSION_DENIED &&
+				 fun_error_is_ok(exists.error) && exists.value &&
+				 fun_error_is_ok(size_result.error) && size == 0;
+	print_test_result(name, passed);
 }
 
 // ===================================================================
@@ -3254,6 +3553,20 @@ static void cleanup_tests(void)
 	remove_dir("test_output/nested/level1");
 	remove_dir("test_output/nested");
 	cleanup_walk_test_tree();
+	test_filesystem_remove_fixture(CREATE_FILE_NEW_PATH);
+	test_filesystem_remove_fixture(CREATE_FILE_TRUNCATE_PATH);
+	test_filesystem_remove_fixture(CREATE_FILE_MISSING_PARENT_PATH);
+	remove_dir("test_output/create_file_missing_parent");
+	test_filesystem_remove_fixture(CREATE_FILE_CANARY_PATH);
+	test_filesystem_remove_fixture(CREATE_FILE_INVALID_TARGET_PATH);
+	test_filesystem_remove_fixture(CREATE_FILE_MODE_PROBE_PATH);
+	test_filesystem_remove_fixture(CREATE_FILE_MODE_022_PATH);
+	test_filesystem_remove_fixture(CREATE_FILE_MODE_000_PATH);
+	test_filesystem_remove_fixture(CREATE_FILE_MODE_077_PATH);
+	test_filesystem_remove_fixture(CREATE_FILE_CLOSE_FAILURE_PATH);
+	for (size_t i = 0; i < g_mode_fallback_path_count; i++)
+		test_filesystem_remove_fixture(g_mode_fallback_paths[i]);
+	g_mode_fallback_path_count = 0;
 	remove_dir("test_output");
 }
 
@@ -3290,6 +3603,19 @@ int cli_main(int argc, const char **argv)
 	// Error handling
 	test_fun_filesystem_null_parameters();
 	test_fun_filesystem_inconsistent_path();
+
+	// Create file tests
+	test_fun_filesystem_create_file_new();
+	test_fun_filesystem_create_file_truncate();
+	test_fun_filesystem_create_file_missing_parent();
+	test_fun_filesystem_create_file_empty_relative();
+	test_fun_filesystem_create_file_null_components();
+	test_fun_filesystem_create_file_invalid_roots();
+	test_fun_filesystem_create_file_mode_022();
+	test_fun_filesystem_create_file_mode_000();
+	test_fun_filesystem_create_file_mode_077();
+	test_fun_filesystem_create_file_platform_null();
+	test_fun_filesystem_create_file_close_failure();
 
 	// Walk tests
 	test_fun_filesystem_walk_all();
