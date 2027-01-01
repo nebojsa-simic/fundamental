@@ -1,7 +1,7 @@
 @echo off
 gcc ^
     -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
-    --std=c17 -Os -fno-math-errno ^
+    --std=c17 -Os -fno-math-errno -DFUN_MATH_TEST_ISA_SCALAR=1 ^
     -I ../../include ^
     test_main.c ^
     test_scalar_accuracy.c ^

@@ -24,6 +24,6 @@ gcc --std=c17 -Os \
     "$ROOT/src/console/console.c" \
     "$ROOT/arch/console/linux-amd64/console.c" \
     "$ROOT/src/string/stringOperations.c" \
-    -o "$SCRIPT_DIR/test"
+    -no-pie -o "$SCRIPT_DIR/test"
 
 echo "Build successful!"

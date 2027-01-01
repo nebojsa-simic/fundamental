@@ -23,6 +23,6 @@ gcc --std=c17 -Os -nostdlib -ffreestanding -fno-builtin -fno-tree-loop-distribut
     "$ROOT/src/string/stringConversion.c" \
     "$ROOT/src/string/stringOperations.c" \
     "$ROOT/src/string/stringTemplate.c" \
-    -o "$SCRIPT_DIR/test"
+    -no-pie -o "$SCRIPT_DIR/test"
 
 echo "Build successful!"

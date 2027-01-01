@@ -12,4 +12,4 @@ gcc \
     ../../src/string/stringTemplate.c \
     ../../src/string/stringValidation.c \
     ../../arch/memory/linux-amd64/memory.c \
-    -o test
+    -no-pie -o test

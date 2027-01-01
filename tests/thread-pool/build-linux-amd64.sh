@@ -16,6 +16,6 @@ gcc \
     ../../src/console/console.c \
     ../../arch/console/linux-amd64/console.c \
     ../../src/string/stringOperations.c \
-    -o test
+    -no-pie -o test
 
 strip --strip-unneeded test

@@ -34,6 +34,6 @@ SOURCES="
 
 # Build
 echo "Building file_exists tests..."
-$CC -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c ../../tests/test_sys_linux-amd64.c $CFLAGS $SOURCES -o "$SCRIPT_DIR/test"
+$CC -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../arch/config/linux-amd64/env.c ../../tests/test_sys_linux-amd64.c $CFLAGS $SOURCES -no-pie -o "$SCRIPT_DIR/test"
 
 echo "Build successful!"

@@ -13,7 +13,7 @@ gcc \
     ../../src/string/stringConversion.c \
     ../../src/console/console.c \
     ../../arch/console/linux-amd64/console.c \
-    -o argv_child
+    -no-pie -o argv_child
 
 strip --strip-unneeded argv_child
 
@@ -34,6 +34,6 @@ gcc \
     ../../src/string/stringConversion.c \
     ../../src/console/console.c \
     ../../arch/console/linux-amd64/console.c \
-    -o test
+    -no-pie -o test
 
 strip --strip-unneeded test

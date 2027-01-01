@@ -24,5 +24,5 @@ gcc --std=c17 -D_POSIX_C_SOURCE=200809L -Os \
     "$ROOT/arch/console/linux-amd64/console.c" \
     "$ROOT/src/string/stringConversion.c" \
     "$ROOT/src/string/stringOperations.c" \
-    -o "$SCRIPT_DIR/test"
+    -no-pie -o "$SCRIPT_DIR/test"
 echo "Build successful!"

@@ -12,4 +12,4 @@ gcc --std=c17 -Os -I ../../include test.c \
     ../../arch/memory/linux-amd64/memory.c \
     ../../arch/shutdown/linux-amd64/atomic.c \
     ../../arch/signals/linux-amd64/signal.c \
-    -o test
+    -no-pie -o test

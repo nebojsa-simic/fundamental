@@ -5,7 +5,7 @@ gcc -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -c --std=c17 
 
 gcc ^
     -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wl,--subsystem,console ..\..\arch\startup\windows-amd64\windows.c ^
-    --std=c17 -Os -fno-math-errno -mavx2 -mfma ^
+    --std=c17 -Os -fno-math-errno -mavx2 -mfma -DFUN_MATH_TEST_ISA_AVX2=1 ^
     -I ../../include ^
     test_main.c ^
     test_scalar_accuracy.c ^

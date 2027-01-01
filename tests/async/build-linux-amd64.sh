@@ -14,6 +14,6 @@ gcc \
     ../../src/string/stringConversion.c \
     ../../src/string/stringOperations.c \
     ../../arch/timing/linux-amd64/timing.c \
-    -o test 
+    -no-pie -o test
 
 strip --strip-unneeded test

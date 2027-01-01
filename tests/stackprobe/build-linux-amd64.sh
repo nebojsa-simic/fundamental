@@ -14,6 +14,6 @@ gcc --std=c17 -Os -nostdlib -ffreestanding -fno-builtin -fno-tree-loop-distribut
     "$ROOT/arch/console/linux-amd64/console.c" \
     "$ROOT/src/string/stringOperations.c" \
     "$ROOT/arch/memory/linux-amd64/memory.c" \
-    -o "$SCRIPT_DIR/test"
+    -no-pie -o "$SCRIPT_DIR/test"
 
 echo "Build successful!"

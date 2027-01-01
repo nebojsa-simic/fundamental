@@ -69,6 +69,6 @@ SOURCES=(
 
 # Build
 echo "Building network tests..."
-$CC -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib ../../arch/startup/linux-amd64/linux.c ../../tests/test_sys_linux-amd64.c $CFLAGS "${SOURCES[@]}" -o "$SCRIPT_DIR/test"
+$CC -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 ../../arch/startup/linux-amd64/linux.c ../../tests/test_sys_linux-amd64.c $CFLAGS "${SOURCES[@]}" -no-pie -o "$SCRIPT_DIR/test"
 
 echo "Build successful!"
