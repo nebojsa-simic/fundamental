@@ -266,6 +266,25 @@ jobs:
         shell: bash
         run: bash ./scripts/test-release-archive.sh
 
+      - name: Test release planning and publishing scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          ran=0
+          for script in \
+            ./scripts/test-release-plan.sh \
+            ./scripts/test-release-publish.sh \
+            ./scripts/test-release-workflow.sh; do
+            if [ -f "$script" ]; then
+              echo "Running $script"
+              bash "$script"
+              ran=$((ran + 1))
+            else
+              echo "Skipping $script (not present in this tree)"
+            fi
+          done
+          echo "Ran $ran release planning/publishing self-test(s)"
+
   verify:
     name: verify
     needs: [windows, linux, archive]
