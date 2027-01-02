@@ -123,7 +123,7 @@ prefix="fundamental-v${version}/"
 
 if ! git -C "$REPO_ROOT" -c core.autocrlf=false -c core.eol=lf archive \
         --format=tar --prefix="$prefix" "$commit_sha" -- \
-        arch include src .opencode/skills README.md LICENSE | gzip -n > "$tmp_archive"; then
+        arch include src .opencode/skills README.md LICENSE tests | gzip -n > "$tmp_archive"; then
     fail "failed to package '$commit_ref' ($commit_sha) into $archive"
 fi
 
