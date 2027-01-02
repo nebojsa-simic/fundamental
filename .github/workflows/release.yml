@@ -1,0 +1,118 @@
+name: release
+
+on:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: read
+  actions: read
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      candidates: ${{ steps.plan.outputs.candidates }}
+      has_candidates: ${{ steps.plan.outputs.has_candidates }}
+      plan_b64: ${{ steps.plan.outputs.plan_b64 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Plan releases
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          plan_dir="$RUNNER_TEMP/release-plan"
+          rm -rf "$plan_dir"
+          bash ./scripts/plan-release.sh "$plan_dir"
+          candidates="$(cat "$plan_dir/matrix.json")"
+          printf 'candidates=%s\n' "$candidates" >> "$GITHUB_OUTPUT"
+          if [ "$candidates" = "[]" ]; then
+            printf 'has_candidates=false\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'has_candidates=true\n' >> "$GITHUB_OUTPUT"
+          fi
+          printf 'plan_b64=%s\n' "$(base64 -w0 "$plan_dir/candidates.tsv")" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: verify-candidate
+    needs: plan
+    if: needs.plan.outputs.has_candidates == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: ${{ fromJSON(needs.plan.outputs.candidates) }}
+    uses: ./.github/workflows/verify.yml
+    with:
+      ref: ${{ matrix.candidate }}
+
+  release:
+    name: release
+    needs: [plan, verify]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Collect per-candidate verification results
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          HAS_CANDIDATES: ${{ needs.plan.outputs.has_candidates }}
+          PLAN_B64: ${{ needs.plan.outputs.plan_b64 }}
+        run: |
+          set -euo pipefail
+          work_dir="$RUNNER_TEMP/release-work"
+          mkdir -p "$work_dir"
+          if [ -n "$PLAN_B64" ]; then
+            printf '%s' "$PLAN_B64" | base64 -d > "$work_dir/candidates.tsv"
+          else
+            : > "$work_dir/candidates.tsv"
+          fi
+          if [ "$HAS_CANDIDATES" = "true" ]; then
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+              --jq '.jobs[] | [.name, (.conclusion // "none")] | @tsv' > "$work_dir/jobs.tsv"
+          else
+            : > "$work_dir/jobs.tsv"
+          fi
+          bash ./scripts/collect-release-verification.sh \
+            "$work_dir/candidates.tsv" "$work_dir/jobs.tsv" "$work_dir/verification.tsv"
+
+      - name: Tag and publish verified releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          bash ./scripts/release.sh \
+            "$RUNNER_TEMP/release-work/candidates.tsv" \
+            "$RUNNER_TEMP/release-work/verification.tsv"
