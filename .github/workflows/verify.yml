@@ -212,22 +212,78 @@ jobs:
         shell: bash
         run: bash ./run-demos-linux-amd64.sh
 
+  archive:
+    name: verify-archive
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Record checked-out commit
+        shell: bash
+        env:
+          VERIFY_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          echo "Checked-out commit: $head"
+          ref="${VERIFY_REF:-}"
+          if [ -n "$ref" ]; then
+            expected=""
+            if git rev-parse --verify "${ref}^{commit}" >/dev/null 2>&1; then
+              expected="$(git rev-parse --verify "${ref}^{commit}")"
+            elif git rev-parse --verify "refs/remotes/origin/${ref}^{commit}" >/dev/null 2>&1; then
+              expected="$(git rev-parse --verify "refs/remotes/origin/${ref}^{commit}")"
+            fi
+            if [ -z "$expected" ]; then
+              echo "::error::Could not resolve ref '$ref' to a commit"
+              exit 1
+            fi
+            echo "Resolved ref commit: $expected"
+            if [ "$head" != "$expected" ]; then
+              echo "::error::Checked-out commit $head does not match ref '$ref' ($expected)"
+              exit 1
+            fi
+          fi
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive_dir="$RUNNER_TEMP/release-archive"
+          mkdir -p "$archive_dir"
+          bash ./scripts/package-release.sh HEAD 0.0.0 "$archive_dir"
+
+      - name: Validate release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ./scripts/validate-release-archive.sh HEAD 0.0.0 "$RUNNER_TEMP/release-archive"
+
+      - name: Test release archive scripts
+        shell: bash
+        run: bash ./scripts/test-release-archive.sh
+
   verify:
     name: verify
-    needs: [windows, linux]
+    needs: [windows, linux, archive]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Check platform job results
+      - name: Check verification job results
         shell: bash
         env:
           WINDOWS_RESULT: ${{ needs.windows.result }}
           LINUX_RESULT: ${{ needs.linux.result }}
+          ARCHIVE_RESULT: ${{ needs.archive.result }}
         run: |
           set -euo pipefail
           echo "windows=$WINDOWS_RESULT"
           echo "linux=$LINUX_RESULT"
-          if [ "$WINDOWS_RESULT" != "success" ] || [ "$LINUX_RESULT" != "success" ]; then
-            echo "::error::Verification failed: windows=$WINDOWS_RESULT linux=$LINUX_RESULT"
+          echo "archive=$ARCHIVE_RESULT"
+          if [ "$WINDOWS_RESULT" != "success" ] || [ "$LINUX_RESULT" != "success" ] || [ "$ARCHIVE_RESULT" != "success" ]; then
+            echo "::error::Verification failed: windows=$WINDOWS_RESULT linux=$LINUX_RESULT archive=$ARCHIVE_RESULT"
             exit 1
           fi
